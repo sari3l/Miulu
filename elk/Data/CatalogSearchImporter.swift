@@ -17,7 +17,7 @@ enum CatalogSearchImporter {
             existing.title = result.title
             existing.duration = result.duration
             existing.artworkSeed = result.title
-            existing.artworkURL = result.directArtworkURL
+            existing.artworkURL = result.artworkReference
             existing.artists = artists
             existing.isInLibrary = false
             return existing
@@ -29,7 +29,7 @@ enum CatalogSearchImporter {
             title: result.title,
             duration: result.duration,
             artworkSeed: result.title,
-            artworkURL: result.directArtworkURL,
+            artworkURL: result.artworkReference,
             isInLibrary: false,
             artists: artists
         )

@@ -24,15 +24,18 @@ struct HomeView: View {
 #endif
 
                 Shelf(title: "最近播放", items: recentTracks) { track in
-                    MediaCard(
-                        title: track.title,
-                        subtitle: track.artistName,
-                        seed: track.coverSeed,
-                        url: track.coverURL
-                    )
-                    .onTapGesture {
+                    Button {
                         player.play(track, in: track.album?.orderedTracks ?? [track], context: modelContext)
+                    } label: {
+                        MediaCard(
+                            title: track.title,
+                            subtitle: track.artistName,
+                            seed: track.coverSeed,
+                            url: track.coverURL
+                        )
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("播放\(track.title)，\(track.artistName)")
                 }
 
                 Shelf(title: "为你精选", items: featured.filter { $0.kind != .radio }) { playlist in

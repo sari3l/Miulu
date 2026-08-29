@@ -58,7 +58,6 @@ struct SearchRequest: Hashable, Sendable {
 final class SearchState {
     var text = ""
     var selectedSource: CatalogSource?
-    private(set) var loggedInSources: [CatalogSource]
     private(set) var remoteResults: [SourceSearchResult] = []
     private(set) var isLoading = false
 
@@ -66,28 +65,23 @@ final class SearchState {
     @ObservationIgnored private let searchableSources: Set<CatalogSource>
     @ObservationIgnored private var lastLoadedRequest: SearchRequest?
 
-    init(
-        catalog: MusicCatalogService = MusicCatalogService(),
-        loggedInSources: Set<CatalogSource> = [.netease]
-    ) {
+    init(catalog: MusicCatalogService) {
         self.catalog = catalog
         self.searchableSources = catalog.availableSources
-        let sources = Self.orderedRemoteSources(
-            loggedInSources.intersection(catalog.availableSources)
-        )
-        self.loggedInSources = sources
-        self.selectedSource = sources.first
+        self.selectedSource = Self.orderedRemoteSources(catalog.availableSources).first
     }
 
     var activeSource: CatalogSource? {
-        guard let selectedSource, loggedInSources.contains(selectedSource) else {
-            return loggedInSources.first
-        }
+        guard let selectedSource, searchableSources.contains(selectedSource) else { return nil }
         return selectedSource
     }
 
     var showsSourceSwitcher: Bool {
-        loggedInSources.count > 1
+        availableSources.count > 1
+    }
+
+    var availableSources: [CatalogSource] {
+        Self.orderedRemoteSources(searchableSources)
     }
 
     var request: SearchRequest {
@@ -95,21 +89,6 @@ final class SearchState {
             query: text.trimmingCharacters(in: .whitespacesAndNewlines),
             source: activeSource
         )
-    }
-
-    /// Synchronize this after the account manager completes a login or logout.
-    func updateLoggedInSources(_ sources: Set<CatalogSource>) {
-        let orderedSources = Self.orderedRemoteSources(
-            sources.intersection(searchableSources)
-        )
-        guard orderedSources != loggedInSources else { return }
-
-        loggedInSources = orderedSources
-        if let selectedSource, orderedSources.contains(selectedSource) {
-            return
-        }
-        selectedSource = orderedSources.first
-        clearRemoteResults()
     }
 
     func refreshRemoteResults() async {

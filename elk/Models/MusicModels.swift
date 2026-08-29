@@ -5,6 +5,7 @@ nonisolated enum CatalogSource: String, Codable, CaseIterable, Identifiable, Sen
     case mock
     case netease
     case qq
+    case joox
     case spotify
 
     var id: String { rawValue }
@@ -14,20 +15,22 @@ nonisolated enum CatalogSource: String, Codable, CaseIterable, Identifiable, Sen
         case .mock: "资料库"
         case .netease: "网易云音乐"
         case .qq: "QQ 音乐"
+        case .joox: "Joox"
         case .spotify: "Spotify"
         }
     }
 
-    var gdStudioIdentifier: String? {
+    var systemImage: String {
         switch self {
-        case .mock: nil
-        case .netease: "netease"
-        case .qq: "tencent"
-        case .spotify: "spotify"
+        case .mock: "music.note.house"
+        case .netease: "waveform.circle"
+        case .qq: "music.note.tv"
+        case .joox: "music.note.list"
+        case .spotify: "dot.radiowaves.left.and.right"
         }
     }
 
-    static let remoteSources: [CatalogSource] = [.netease, .qq, .spotify]
+    static let remoteSources: [CatalogSource] = [.netease, .qq, .joox]
 }
 
 enum PlaylistKind: String, Codable, CaseIterable, Sendable {

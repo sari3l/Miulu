@@ -1,5 +1,6 @@
 import SwiftUI
 import SwiftData
+import ImageIO
 
 enum ElkGlassShape {
     case capsule
@@ -28,11 +29,26 @@ struct ArtworkView: View {
     var cornerRadius: CGFloat = 8
     var showsNote: Bool = true
 
+    @State private var loadedPyncmdArtwork: LoadedPyncmdArtwork?
+
     var body: some View {
         RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
             .fill(.clear)
             .overlay {
-                if let url, let parsed = URL(string: url) {
+                if let url, PyncmdArtworkRequest(reference: url) != nil {
+                    if let loadedPyncmdArtwork,
+                       loadedPyncmdArtwork.reference == url {
+                        Image(
+                            decorative: loadedPyncmdArtwork.image,
+                            scale: 1,
+                            orientation: .up
+                        )
+                        .resizable()
+                        .scaledToFill()
+                    } else {
+                        palette
+                    }
+                } else if let url, let parsed = URL(string: url) {
                     AsyncImage(url: parsed) { phase in
                         switch phase {
                         case .success(let image):
@@ -53,6 +69,36 @@ struct ArtworkView: View {
                 }
             }
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .task(id: url) {
+                await loadPyncmdArtwork()
+            }
+    }
+
+    private func loadPyncmdArtwork() async {
+        loadedPyncmdArtwork = nil
+        guard let reference = url,
+              let request = PyncmdArtworkRequest(reference: reference)
+        else {
+            return
+        }
+
+        do {
+            let data = try await PyncmdArtworkCache.shared.data(for: request)
+            try Task.checkCancellation()
+            guard let decoded = await ArtworkImageDecoder.decode(
+                data,
+                maxPixelSize: request.size
+            ) else {
+                return
+            }
+            try Task.checkCancellation()
+            loadedPyncmdArtwork = LoadedPyncmdArtwork(
+                reference: reference,
+                image: decoded.image
+            )
+        } catch {
+            // The palette is the intentional loading and error fallback.
+        }
     }
 
     private var palette: some View {
@@ -72,6 +118,42 @@ struct ArtworkView: View {
         let parsed = hexColors.map { Color(hex: $0.hex) }
         if parsed.count >= 4 { return Array(parsed.prefix(4)) }
         return ArtworkPalette.colors(from: seed)
+    }
+}
+
+private struct LoadedPyncmdArtwork {
+    let reference: String
+    let image: CGImage
+}
+
+nonisolated private struct SendableArtworkImage: @unchecked Sendable {
+    let image: CGImage
+}
+
+nonisolated private enum ArtworkImageDecoder {
+    static func decode(
+        _ data: Data,
+        maxPixelSize: Int
+    ) async -> SendableArtworkImage? {
+        await Task.detached(priority: .utility) {
+            guard let source = CGImageSourceCreateWithData(data as CFData, nil) else {
+                return nil
+            }
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+                kCGImageSourceShouldCacheImmediately: true,
+            ]
+            guard let image = CGImageSourceCreateThumbnailAtIndex(
+                source,
+                0,
+                options as CFDictionary
+            ) else {
+                return nil
+            }
+            return SendableArtworkImage(image: image)
+        }.value
     }
 }
 
@@ -162,13 +244,7 @@ struct TrackRow: View {
 
     var body: some View {
         Button {
-            let queue: [Track]
-            if let album = track.album {
-                queue = album.orderedTracks
-            } else {
-                queue = [track]
-            }
-            player.play(track, in: queue, context: modelContext)
+            play()
         } label: {
             HStack(spacing: 12) {
                 if let index {
@@ -210,7 +286,79 @@ struct TrackRow: View {
     private var isCurrent: Bool {
         player.currentTrack?.sourceKey == track.sourceKey
     }
+
+    private var playbackQueue: [Track] {
+        track.album?.orderedTracks ?? [track]
+    }
+
+    private func play() {
+        player.play(track, in: playbackQueue, context: modelContext)
+    }
 }
+
+#if os(macOS)
+struct PlaybackQualityMenu: View {
+    @Environment(PlayerController.self) private var player
+
+    var body: some View {
+        Menu {
+            ForEach(PlaybackQuality.allCases) { quality in
+                Button {
+                    player.selectPlaybackQuality(quality)
+                } label: {
+                    if player.preferredQuality == quality {
+                        Label(menuTitle(for: quality), systemImage: "checkmark")
+                    } else {
+                        Text(menuTitle(for: quality))
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                if player.isSwitchingQuality {
+                    ProgressView()
+                        .controlSize(.mini)
+                } else {
+                    Text(menuTitle(for: player.preferredQuality))
+                }
+            }
+            .font(.caption.weight(.medium))
+            .frame(minWidth: 38)
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .disabled(player.isSwitchingQuality)
+        .help(helpText)
+        .accessibilityLabel("播放音质")
+        .accessibilityValue(accessibilityValue)
+        .accessibilityHint("打开菜单选择播放音质")
+    }
+
+    private func menuTitle(for quality: PlaybackQuality) -> String {
+        switch quality {
+        case .standard: "标准"
+        case .higher: "较高"
+        case .high: "高品质"
+        case .lossless: "无损"
+        case .hiRes: "Hi-Res"
+        }
+    }
+
+    private var helpText: String {
+        if player.isSwitchingQuality {
+            return "正在切换到\(menuTitle(for: player.preferredQuality))"
+        }
+        return "选择播放音质"
+    }
+
+    private var accessibilityValue: String {
+        if player.isSwitchingQuality {
+            return "正在切换到\(menuTitle(for: player.preferredQuality))"
+        }
+        return "偏好\(menuTitle(for: player.preferredQuality))"
+    }
+}
+#endif
 
 struct Shelf<Item: Identifiable, Card: View>: View {
     let title: String

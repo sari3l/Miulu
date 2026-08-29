@@ -5,8 +5,8 @@ struct ContentView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(PlayerController.self) private var player
     @Environment(SearchState.self) private var search
+    @Environment(MusicAccountStore.self) private var accounts
     @State private var selection: SidebarItem? = .home
-    @State private var path: [Route] = []
     @State private var tab: AppTab = .browse
     @State private var homePath: [Route] = []
     @State private var browsePath: [Route] = []
@@ -26,6 +26,10 @@ struct ContentView: View {
         .task {
             MockCatalog.seedIfNeeded(in: modelContext)
             player.restore(from: modelContext)
+            await accounts.bootstrap()
+        }
+        .sheet(item: Bindable(accounts).pendingLoginSource) { source in
+            MusicLoginSheet(source: source)
         }
 #if os(iOS)
         .sheet(isPresented: Bindable(player).showNowPlaying) {
@@ -63,11 +67,26 @@ struct ContentView: View {
             SidebarView(selection: $selection)
                 .navigationSplitViewColumnWidth(200)
         } detail: {
-            NavigationStack(path: $path) {
+            NavigationStack {
                 detailRoot
                     .withMusicDestinations()
             }
+            .toolbar {
+                ToolbarItem(placement: .principal) {
+                    SearchToolbarControls(search: search)
+                }
+                .sharedBackgroundVisibility(.hidden)
 
+                ToolbarItem(placement: .primaryAction) {
+                    if search.showsSourceSwitcher {
+                        SearchSourceSwitcher(
+                            selection: Bindable(search).selectedSource,
+                            sources: search.availableSources
+                        )
+                    }
+                }
+                .sharedBackgroundVisibility(.hidden)
+            }
             .overlay(alignment: .bottom) {
                 MacMiniPlayerView()
             }
@@ -84,15 +103,13 @@ struct ContentView: View {
             }
             .inspectorColumnWidth(300)
             .ignoresSafeArea()
-        }
-        .toolbar {
-            ToolbarItem(placement: .principal) {
-                SearchToolbarControls(search: search)
+            .toolbar {
+                // BUG 必须要这么做，否则detailview的toolbar会入侵
+                ToolbarItem {
+                    Text("")
+                }
             }
-            .sharedBackgroundVisibility(.hidden)
-        }
-        .onChange(of: selection) { _, _ in
-            path = []
+            .toolbarItemHidden()
         }
     }
 
@@ -168,25 +185,16 @@ private struct SearchToolbarControls: View {
     @Bindable var search: SearchState
 
     var body: some View {
-        HStack(spacing: 8) {
-            HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass")
-                    .foregroundStyle(.secondary)
-                    .accessibilityHidden(true)
-                TextField("搜索", text: $search.text)
-                    .textFieldStyle(.plain)
-            }
-            .padding(.horizontal, 9)
-            .frame(width: 220, height: 28)
-            .background(.regularMaterial, in: Capsule())
-
-            if search.showsSourceSwitcher {
-                SearchSourceSwitcher(
-                    selection: $search.selectedSource,
-                    sources: search.loggedInSources
-                )
-            }
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            TextField("搜索", text: $search.text)
+                .textFieldStyle(.plain)
         }
+        .padding(.horizontal, 9)
+        .frame(width: 220, height: 28)
+        .background(.regularMaterial, in: Capsule())
     }
 }
 
@@ -229,12 +237,11 @@ struct SidebarView: View {
 }
 
 struct AccountFooter: View {
+    @Environment(MusicAccountStore.self) private var accounts
+    @State private var isShowingAccounts = false
+
     private var accountName: String {
-#if os(macOS)
-        NSUserName()
-#else
-        "未登录"
-#endif
+        accounts.primaryAccount?.nickname ?? "音乐账号"
     }
 
     private var initial: String {
@@ -242,28 +249,67 @@ struct AccountFooter: View {
     }
 
     var body: some View {
-        HStack(spacing: 10) {
-            Circle()
-                .fill(Color.secondary.opacity(0.22))
+        Button {
+            isShowingAccounts.toggle()
+        } label: {
+            HStack(spacing: 10) {
+                Group {
+                    if let avatar = accounts.primaryAccount?.avatarURL,
+                       let url = URL(string: avatar) {
+                        AsyncImage(url: url) { image in
+                            image.resizable().scaledToFill()
+                        } placeholder: {
+                            accountPlaceholder
+                        }
+                    } else {
+                        accountPlaceholder
+                    }
+                }
                 .frame(width: 28, height: 28)
-                .overlay {
-                    Text(initial)
-                        .font(.caption.weight(.semibold))
+                .clipShape(Circle())
+
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(accountName)
+                        .font(.subheadline)
+                        .lineLimit(1)
+                    Text(accounts.loggedInSources.isEmpty ? "登录音乐服务" : "管理音乐服务")
+                        .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
-            Text(accountName)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-            Spacer(minLength: 0)
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+            }
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
         .background(.bar)
+        .popover(isPresented: $isShowingAccounts, arrowEdge: .trailing) {
+            MusicAccountsPopover()
+        }
+    }
+
+    private var accountPlaceholder: some View {
+        Circle()
+            .fill(Color.secondary.opacity(0.22))
+            .overlay {
+                Text(initial)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
     }
 }
 
 #Preview {
+    let registry = MusicSourceRegistry(
+        netease: PreviewMusicSourceService(source: .netease),
+        qq: PreviewMusicSourceService(source: .qq),
+        joox: PreviewCatalogSourceService(source: .joox)
+    )
+    let catalog = MusicCatalogService(registry: registry)
     let configuration = ModelConfiguration(isStoredInMemoryOnly: true)
     let container = try! ModelContainer(
         for: Artist.self, Album.self, Track.self, Playlist.self, PlaylistEntry.self, PlayEvent.self, Genre.self,
@@ -272,6 +318,38 @@ struct AccountFooter: View {
     MockCatalog.seedIfNeeded(in: container.mainContext)
     return ContentView()
         .modelContainer(container)
-        .environment(PlayerController())
-        .environment(SearchState())
+        .environment(PlayerController(catalog: catalog))
+        .environment(MusicAccountStore(registry: registry))
+        .environment(SearchState(catalog: catalog))
+}
+
+nonisolated private struct PreviewCatalogSourceService: MusicCatalogSourceService {
+    let source: CatalogSource
+
+    func search(_ query: String, limit: Int) async throws -> [CatalogSearchTrack] { [] }
+}
+
+nonisolated private struct PreviewMusicSourceService: MusicSourceService {
+    let source: CatalogSource
+    var supportedLoginMethods: [MusicLoginMethod] {
+        source == .qq ? [.wechat, .qq] : [.serviceApp]
+    }
+
+    func restoreAccount() async -> MusicSourceAccount? { nil }
+
+    func beginQRCodeLogin(method: MusicLoginMethod) async throws -> MusicLoginTicket {
+        throw MusicServiceError.sourceUnavailable
+    }
+
+    func pollQRCodeLogin(_ ticket: MusicLoginTicket) async throws -> MusicLoginState {
+        throw MusicServiceError.sourceUnavailable
+    }
+
+    func logout() async {}
+
+    func search(_ query: String, limit: Int) async throws -> [CatalogSearchTrack] { [] }
+
+    func streamURL(for request: CatalogPlaybackRequest) async throws -> URL {
+        throw MusicServiceError.streamUnavailable
+    }
 }

@@ -5,6 +5,8 @@ struct SearchView: View {
     @Environment(SearchState.self) private var search
 
     var body: some View {
+        @Bindable var search = search
+
         ScrollView {
             if let source = search.activeSource {
                 if query.isEmpty {
@@ -19,8 +21,6 @@ struct SearchView: View {
                         isLoading: search.isLoading
                     )
                 }
-            } else {
-                NoMusicAccountPrompt()
             }
         }
         .navigationTitle("搜索")
@@ -30,8 +30,8 @@ struct SearchView: View {
                 HStack {
                     Spacer(minLength: 0)
                     SearchSourceSwitcher(
-                        selection: Bindable(search).selectedSource,
-                        sources: search.loggedInSources
+                        selection: $search.selectedSource,
+                        sources: search.availableSources
                     )
                 }
                 .padding(.horizontal, 16)
@@ -48,6 +48,7 @@ struct SearchView: View {
     private var query: String {
         search.text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
+
 }
 
 struct SearchSourceSwitcher: View {
@@ -55,34 +56,16 @@ struct SearchSourceSwitcher: View {
     let sources: [CatalogSource]
 
     var body: some View {
-        HStack(spacing: 2) {
+        Picker("音乐来源", selection: $selection) {
             ForEach(sources) { source in
-                Button {
-                    selection = source
-                } label: {
-                    Text(source.displayName)
-                        .font(.caption)
-                        .lineLimit(1)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 4)
-                        .background {
-                            if selection == source {
-                                Capsule()
-                                    .fill(.background.opacity(0.9))
-                                    .shadow(color: .black.opacity(0.1), radius: 2, y: 1)
-                            }
-                        }
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help(source.displayName)
-                .accessibilityLabel(source.displayName)
-                .accessibilityAddTraits(selection == source ? .isSelected : [])
+                Text(source.displayName)
+                    .tag(source as CatalogSource?)
             }
         }
-        .padding(3)
-        .background(.quaternary.opacity(0.55), in: Capsule())
-        .fixedSize()
+        .pickerStyle(.palette)
+        .labelsHidden()
+        .accessibilityLabel("搜索音乐来源")
+        .glassEffect()
     }
 }
 
@@ -94,17 +77,6 @@ private struct SourceSearchPrompt: View {
             "搜索\(source.displayName)",
             systemImage: source.systemImage,
             description: Text("在搜索框中输入歌曲、艺人或歌词关键词")
-        )
-        .frame(maxWidth: .infinity, minHeight: 360)
-    }
-}
-
-private struct NoMusicAccountPrompt: View {
-    var body: some View {
-        ContentUnavailableView(
-            "未登录音乐账号",
-            systemImage: "person.crop.circle.badge.exclamationmark",
-            description: Text("登录网易云音乐、QQ 音乐或 Spotify 后即可搜索")
         )
         .frame(maxWidth: .infinity, minHeight: 360)
     }
@@ -129,12 +101,7 @@ private struct SearchResultsContent: View {
             }
 
             ForEach(remoteResults) { result in
-                SearchResultSection(
-                    title: result.source.displayName,
-                    systemImage: result.source.systemImage
-                ) {
-                    RemoteSourceResults(result: result)
-                }
+                RemoteSourceResults(result: result)
             }
 
             if showsEmptyState {
@@ -142,7 +109,11 @@ private struct SearchResultsContent: View {
                     .frame(maxWidth: .infinity, minHeight: 280)
             }
 
-            GDStudioAttribution()
+            Text("搜索与播放由当前所选音乐服务提供")
+                .font(.caption)
+                .foregroundStyle(.tertiary)
+                .frame(maxWidth: .infinity, alignment: .center)
+                .padding(.top, 8)
         }
         .padding(20)
     }
@@ -151,20 +122,6 @@ private struct SearchResultsContent: View {
         guard !isLoading else { return false }
         return remoteResults.isEmpty
             || remoteResults.allSatisfy { $0.tracks.isEmpty && $0.errorMessage == nil }
-    }
-}
-
-private struct SearchResultSection<Content: View>: View {
-    let title: String
-    let systemImage: String
-    @ViewBuilder let content: Content
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Label(title, systemImage: systemImage)
-                .font(.title3.weight(.bold))
-            content
-        }
     }
 }
 
@@ -190,6 +147,33 @@ private struct RemoteSourceResults: View {
                 }
             }
         }
+        .task(id: artworkPrefetchID) {
+            let requests = artworkPrefetchRequests
+            guard !requests.isEmpty else { return }
+            await PyncmdArtworkCache.shared.prefetch(
+                requests,
+                maxConcurrent: 3
+            )
+        }
+    }
+
+    private var artworkPrefetchID: [String] {
+        artworkPrefetchRequests.compactMap(\.reference)
+    }
+
+    private var artworkPrefetchRequests: [PyncmdArtworkRequest] {
+        guard result.source == .joox else { return [] }
+
+        var seen = Set<String>()
+        return result.tracks.compactMap { track in
+            guard let reference = track.artworkReference,
+                  let request = PyncmdArtworkRequest(reference: reference),
+                  seen.insert(reference).inserted
+            else {
+                return nil
+            }
+            return request
+        }
     }
 }
 
@@ -202,11 +186,13 @@ private struct RemoteTrackRow: View {
     @State private var persistenceError = ""
 
     var body: some View {
-        Button(action: play) {
+        Button {
+            play()
+        } label: {
             HStack(spacing: 12) {
                 ArtworkView(
                     seed: "\(result.source.rawValue)-\(result.title)",
-                    url: result.directArtworkURL,
+                    url: result.artworkReference,
                     cornerRadius: 5,
                     showsNote: false
                 )
@@ -223,13 +209,6 @@ private struct RemoteTrackRow: View {
                 }
 
                 Spacer(minLength: 0)
-
-                Text(result.source.displayName)
-                    .font(.caption2.weight(.medium))
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(.quaternary, in: Capsule())
 
                 if result.duration > 0 {
                     Text(result.duration.mmss)
@@ -263,31 +242,6 @@ private struct RemoteTrackRow: View {
             modelContext.rollback()
             persistenceError = error.localizedDescription
             isShowingPersistenceError = true
-        }
-    }
-}
-
-private struct GDStudioAttribution: View {
-    var body: some View {
-        HStack(spacing: 4) {
-            Text("搜索与备用音源由")
-            Link("GD 音乐台", destination: URL(string: "https://music.gdstudio.xyz")!)
-            Text("提供")
-        }
-        .font(.caption)
-        .foregroundStyle(.tertiary)
-        .frame(maxWidth: .infinity, alignment: .center)
-        .padding(.top, 8)
-    }
-}
-
-private extension CatalogSource {
-    var systemImage: String {
-        switch self {
-        case .mock: "music.note.house"
-        case .netease: "waveform.circle"
-        case .qq: "music.note.tv"
-        case .spotify: "dot.radiowaves.left.and.right"
         }
     }
 }

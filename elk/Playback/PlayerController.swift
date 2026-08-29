@@ -19,8 +19,54 @@ enum MacChrome: Equatable {
     case nowPlaying
 }
 
+/// Internal provenance of the active stream. Unlock is a fallback pipeline,
+/// never a user-selectable catalog or playback source.
+enum PlaybackRoute: Equatable, Sendable {
+    case official
+    case unlock
+
+    var displayName: String {
+        switch self {
+        case .official: "官方渠道"
+        case .unlock: "UnlockService"
+        }
+    }
+}
+
+enum PlaybackQuality: Int, CaseIterable, Identifiable, Sendable {
+    case standard = 128
+    case higher = 192
+    case high = 320
+    case lossless = 740
+    case hiRes = 999
+
+    var id: Self { self }
+
+    var displayName: String {
+        switch self {
+        case .standard: "标准"
+        case .higher: "较高"
+        case .high: "高品质"
+        case .lossless: "无损"
+        case .hiRes: "Hi-Res"
+        }
+    }
+}
+
+nonisolated private struct PlaybackRouteError: LocalizedError, Sendable {
+    let sourceName: String
+
+    var errorDescription: String? {
+        "无法通过\(sourceName)解析播放地址"
+    }
+}
+
 @Observable
 final class PlayerController {
+    // Preserve the existing storage key so previous quality choices survive
+    // the product-facing rename from bitrate to quality.
+    private static let preferredQualityKey = "player.preferredBitrate"
+
     var currentTrack: Track?
     var queue: [Track] = []
     var queueIndex: Int = 0
@@ -37,18 +83,46 @@ final class PlayerController {
     var inspector: PlayerInspector = .lyrics
     var nowPlayingPanel: PlayerInspector? = nil
     var isResolving = false
-    var unblockSource: String?
+    var playbackProvenance: String?
     var playbackError: String?
+    var activePlaybackRoute: PlaybackRoute?
+    var actualBitrate: Int?
+    var activeStreamSize: Int64?
+    var isSwitchingQuality = false
+    var preferredQuality: PlaybackQuality = .hiRes {
+        didSet {
+            guard preferredQuality != oldValue else { return }
+            UserDefaults.standard.set(
+                preferredQuality.rawValue,
+                forKey: Self.preferredQualityKey
+            )
+        }
+    }
 
     private let engine = AVPlayer()
+    @ObservationIgnored private let catalog: MusicCatalogService
     var routePlayer: AVPlayer { engine }
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
+    private var failedEndObserver: NSObjectProtocol?
+    private var itemStatusObservation: NSKeyValueObservation?
     private var resolveTask: Task<Void, Never>?
+    private var qualitySwitchTask: Task<Void, Never>?
+    private var qualitySwitchToken: UUID?
     private var resolveGeneration = 0
+    private var runtimeFallbackGeneration: Int?
+    private var activeItemToken: UUID?
     private var itemDuration: TimeInterval = 0
 
-    init() {
+    var isUsingUnlock: Bool { activePlaybackRoute == .unlock }
+
+    init(catalog: MusicCatalogService) {
+        self.catalog = catalog
+        let defaults = UserDefaults.standard
+        if let rawQuality = defaults.object(forKey: Self.preferredQualityKey) as? NSNumber,
+           let storedQuality = PlaybackQuality(rawValue: rawQuality.intValue) {
+            preferredQuality = storedQuality
+        }
         engine.actionAtItemEnd = .pause
         engine.volume = Float(volume)
         timeObserver = engine.addPeriodicTimeObserver(
@@ -137,9 +211,9 @@ final class PlayerController {
     }
 
     var sourceCaption: String {
-        if isResolving { return "正在解锁音源…" }
+        if isResolving { return "正在准备音源…" }
         if let playbackError { return playbackError }
-        if let unblockSource { return "音源 · \(unblockSource)" }
+        if let playbackProvenance { return playbackProvenance }
         return ""
     }
 
@@ -150,6 +224,77 @@ final class PlayerController {
         queueIndex = resolved.firstIndex(where: { $0.sourceKey == track.sourceKey }) ?? 0
         context.insert(PlayEvent(playedAt: .now, track: track))
         startPlayback()
+    }
+
+    /// Stores the pyncmd quality preference. If the active item already uses pyncmd,
+    /// the replacement URL is prepared while the existing item keeps playing.
+    func selectPlaybackQuality(_ quality: PlaybackQuality) {
+        preferredQuality = quality
+        cancelQualitySwitch()
+
+        guard isUsingUnlock,
+              let track = currentTrack,
+              engine.currentItem != nil,
+              let itemToken = activeItemToken
+        else { return }
+
+        let generation = resolveGeneration
+        let trackSourceKey = track.sourceKey
+        let request = CatalogPlaybackRequest(track)
+        let query = UnblockQuery(track)
+        let cachedURL = track.source == .mock
+            ? track.streamURL.flatMap(URL.init(string:))
+            : nil
+        let switchToken = UUID()
+        qualitySwitchToken = switchToken
+        isSwitchingQuality = true
+        qualitySwitchTask = Task { [weak self] in
+            guard let self else { return }
+            let resolved = await UnblockService.resolve(query, bitrate: quality.rawValue)
+            guard !Task.isCancelled,
+                  qualitySwitchToken == switchToken
+            else { return }
+
+            guard let resolved else {
+                finishQualitySwitch(token: switchToken)
+                return
+            }
+
+            let asset = AVURLAsset(url: resolved.url)
+            let isPlayable: Bool
+            do {
+                isPlayable = try await asset.load(.isPlayable)
+            } catch {
+                guard qualitySwitchToken == switchToken else { return }
+                finishQualitySwitch(token: switchToken)
+                return
+            }
+            guard isPlayable else {
+                finishQualitySwitch(token: switchToken)
+                return
+            }
+            guard generation == resolveGeneration,
+                  itemToken == activeItemToken,
+                  currentTrack?.sourceKey == trackSourceKey,
+                  isUsingUnlock,
+                  !Task.isCancelled,
+                  qualitySwitchToken == switchToken
+            else {
+                finishQualitySwitch(token: switchToken)
+                return
+            }
+
+            replaceUnlockItemPreservingPlayback(
+                resolved,
+                preparedItem: AVPlayerItem(asset: asset),
+                request: request,
+                fallbackQuery: query,
+                cachedURL: cachedURL,
+                generation: generation,
+                trackSourceKey: trackSourceKey,
+                switchToken: switchToken
+            )
+        }
     }
 
     func toggle() {
@@ -240,6 +385,7 @@ final class PlayerController {
 
     private func startPlayback() {
         guard let track = currentTrack else { return }
+        cancelQualitySwitch()
         resolveTask?.cancel()
         resolveGeneration += 1
         let generation = resolveGeneration
@@ -247,66 +393,443 @@ final class PlayerController {
         itemDuration = track.duration
         isPlaying = true
         isResolving = true
-        unblockSource = nil
+        playbackProvenance = nil
         playbackError = nil
+        activePlaybackRoute = nil
+        actualBitrate = nil
+        activeStreamSize = nil
         engine.pause()
         engine.replaceCurrentItem(with: nil)
-        detachEndObserver()
+        detachItemObservers()
+        runtimeFallbackGeneration = nil
 
-        let query = UnblockQuery(track)
-        let cachedURL = track.streamURL.flatMap(URL.init(string:))
+        let playbackRequest = CatalogPlaybackRequest(track)
+        let fallbackQuery = UnblockQuery(track)
+        let cachedURL = track.source == .mock
+            ? track.streamURL.flatMap(URL.init(string:))
+            : nil
         resolveTask = Task {
-            await resolveAndLoad(query, cachedURL: cachedURL, generation: generation)
+            await resolveAndLoad(
+                playbackRequest,
+                fallbackQuery: fallbackQuery,
+                cachedURL: cachedURL,
+                routes: playbackRoutes(for: playbackRequest.source),
+                generation: generation
+            )
         }
     }
 
-    private func resolveAndLoad(_ query: UnblockQuery, cachedURL: URL?, generation: Int) async {
-        var url = cachedURL
-        var source: String?
+    private func playbackRoutes(for source: CatalogSource) -> [PlaybackRoute] {
+        switch source {
+        case .netease, .qq:
+            [.official, .unlock]
+        case .joox:
+            [.unlock]
+        case .mock, .spotify:
+            [.official]
+        }
+    }
 
-        if url == nil, let unblocked = await UnblockService.resolve(query) {
-            url = unblocked.url
-            source = unblocked.source
+    private func officialFallbackRoutes(for source: CatalogSource) -> [PlaybackRoute] {
+        switch source {
+        case .netease, .qq:
+            [.official]
+        case .mock, .joox, .spotify:
+            []
+        }
+    }
+
+    private func resolveAndLoad(
+        _ request: CatalogPlaybackRequest,
+        fallbackQuery: UnblockQuery,
+        cachedURL: URL?,
+        routes: [PlaybackRoute],
+        priorError: String? = nil,
+        resumeTime: CMTime? = nil,
+        generation: Int
+    ) async {
+        var resolutionError = priorError
+
+        for (index, route) in routes.enumerated() {
+            do {
+                let candidate = try await resolveCandidate(
+                    route,
+                    request: request,
+                    fallbackQuery: fallbackQuery,
+                    cachedURL: cachedURL
+                )
+                guard !Task.isCancelled, generation == resolveGeneration else { return }
+
+                isResolving = false
+                playbackProvenance = candidate.provenance
+                activePlaybackRoute = candidate.route
+                actualBitrate = candidate.actualBitrate
+                activeStreamSize = candidate.streamSize
+                let itemToken = attach(
+                    AVPlayerItem(url: candidate.url),
+                    request: request,
+                    fallbackQuery: fallbackQuery,
+                    cachedURL: cachedURL,
+                    remainingRoutes: Array(routes.dropFirst(index + 1)),
+                    provenance: candidate.provenance,
+                    route: candidate.route,
+                    actualBitrate: candidate.actualBitrate,
+                    streamSize: candidate.streamSize,
+                    fallbackResumeTime: resumeTime,
+                    terminalError: resolutionError,
+                    generation: generation
+                )
+                resumeAttachedItem(
+                    token: itemToken,
+                    generation: generation,
+                    at: resumeTime
+                )
+                return
+            } catch is CancellationError {
+                return
+            } catch {
+                resolutionError = resolutionError ?? error.localizedDescription
+            }
         }
 
         guard !Task.isCancelled, generation == resolveGeneration else { return }
         isResolving = false
-        unblockSource = source
+        playbackError = resolutionError ?? "无法获取播放地址"
+        isPlaying = false
+        activePlaybackRoute = nil
+        actualBitrate = nil
+        activeStreamSize = nil
+    }
 
-        guard let url else {
-            playbackError = "无法解锁音源"
-            isPlaying = false
-            return
-        }
+    private struct PlaybackCandidate {
+        let url: URL
+        let provenance: String
+        let route: PlaybackRoute
+        let actualBitrate: Int?
+        let streamSize: Int64?
+    }
 
-        let shouldPlay = isPlaying
-        attach(url)
-        if shouldPlay {
-            engine.play()
-            isPlaying = true
+    private func resolveCandidate(
+        _ route: PlaybackRoute,
+        request: CatalogPlaybackRequest,
+        fallbackQuery: UnblockQuery,
+        cachedURL: URL?
+    ) async throws -> PlaybackCandidate {
+        switch route {
+        case .official:
+            switch request.source {
+            case .netease, .qq:
+                return PlaybackCandidate(
+                    url: try await catalog.streamURL(for: request),
+                    provenance: request.source.displayName,
+                    route: .official,
+                    actualBitrate: nil,
+                    streamSize: nil
+                )
+            case .mock:
+                guard let cachedURL else {
+                    throw PlaybackRouteError(sourceName: route.displayName)
+                }
+                return PlaybackCandidate(
+                    url: cachedURL,
+                    provenance: request.source.displayName,
+                    route: .official,
+                    actualBitrate: nil,
+                    streamSize: nil
+                )
+            case .joox, .spotify:
+                throw PlaybackRouteError(sourceName: route.displayName)
+            }
+        case .unlock:
+            guard let resolved = await UnblockService.resolve(
+                fallbackQuery,
+                bitrate: preferredQuality.rawValue
+            ) else {
+                try Task.checkCancellation()
+                throw PlaybackRouteError(sourceName: route.displayName)
+            }
+            return PlaybackCandidate(
+                url: resolved.url,
+                provenance: resolved.channel.displayName,
+                route: .unlock,
+                actualBitrate: resolved.bitrate,
+                streamSize: resolved.size
+            )
         }
     }
 
-    private func attach(_ url: URL) {
-        let item = AVPlayerItem(url: url)
-        detachEndObserver()
+    private func attach(
+        _ item: AVPlayerItem,
+        request: CatalogPlaybackRequest,
+        fallbackQuery: UnblockQuery,
+        cachedURL: URL?,
+        remainingRoutes: [PlaybackRoute],
+        provenance: String,
+        route: PlaybackRoute,
+        actualBitrate: Int?,
+        streamSize: Int64?,
+        fallbackResumeTime: CMTime?,
+        terminalError: String?,
+        generation: Int
+    ) -> UUID {
+        detachItemObservers()
+        let itemToken = UUID()
+        activeItemToken = itemToken
         endObserver = NotificationCenter.default.addObserver(
             forName: .AVPlayerItemDidPlayToEndTime,
             object: item,
             queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
-                self?.next()
+                guard let self,
+                      generation == self.resolveGeneration,
+                      itemToken == self.activeItemToken
+                else { return }
+                self.next()
+            }
+        }
+        failedEndObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemFailedToPlayToEndTime,
+            object: item,
+            queue: .main
+        ) { [weak self] notification in
+            MainActor.assumeIsolated {
+                let error = notification.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey]
+                    as? Error
+                self?.handleItemPlaybackFailure(
+                    errorMessage: error?.localizedDescription,
+                    request: request,
+                    fallbackQuery: fallbackQuery,
+                    cachedURL: cachedURL,
+                    remainingRoutes: remainingRoutes,
+                    resumeTime: fallbackResumeTime,
+                    provenance: provenance,
+                    terminalError: terminalError,
+                    generation: generation,
+                    itemToken: itemToken
+                )
+            }
+        }
+        itemStatusObservation = item.observe(\.status, options: [.new]) { [weak self] item, _ in
+            guard item.status == .failed else { return }
+            let message = item.error?.localizedDescription
+            Task { @MainActor [weak self] in
+                self?.handleItemPlaybackFailure(
+                    errorMessage: message,
+                    request: request,
+                    fallbackQuery: fallbackQuery,
+                    cachedURL: cachedURL,
+                    remainingRoutes: remainingRoutes,
+                    resumeTime: fallbackResumeTime,
+                    provenance: provenance,
+                    terminalError: terminalError,
+                    generation: generation,
+                    itemToken: itemToken
+                )
             }
         }
         engine.replaceCurrentItem(with: item)
         engine.volume = Float(volume)
+        activePlaybackRoute = route
+        self.actualBitrate = actualBitrate
+        activeStreamSize = streamSize
+        return itemToken
     }
 
-    private func detachEndObserver() {
+    private func handleItemPlaybackFailure(
+        errorMessage: String?,
+        request: CatalogPlaybackRequest,
+        fallbackQuery: UnblockQuery,
+        cachedURL: URL?,
+        remainingRoutes: [PlaybackRoute],
+        resumeTime: CMTime?,
+        provenance: String,
+        terminalError: String?,
+        generation: Int,
+        itemToken: UUID
+    ) {
+        guard generation == resolveGeneration,
+              itemToken == activeItemToken
+        else { return }
+
+        let failureSeconds = engine.currentTime().seconds
+        let effectiveResumeTime = failureSeconds.isFinite && failureSeconds > 0
+            ? CMTime(seconds: failureSeconds, preferredTimescale: 600)
+            : resumeTime
+        cancelQualitySwitch()
+
+        guard !remainingRoutes.isEmpty else {
+            playbackError = errorMessage
+                ?? terminalError
+                ?? "\(provenance)播放失败"
+            isResolving = false
+            isPlaying = false
+            engine.pause()
+            detachItemObservers()
+            activePlaybackRoute = nil
+            actualBitrate = nil
+            activeStreamSize = nil
+            return
+        }
+        guard runtimeFallbackGeneration != generation else { return }
+
+        runtimeFallbackGeneration = generation
+        isResolving = true
+        playbackError = nil
+        engine.pause()
+        engine.replaceCurrentItem(with: nil)
+        detachItemObservers()
+        activePlaybackRoute = nil
+        actualBitrate = nil
+        activeStreamSize = nil
+
+        let primaryError = errorMessage ?? "\(provenance)播放失败"
+        resolveTask?.cancel()
+        resolveTask = Task { [weak self] in
+            guard let self else { return }
+            await resolveAndLoad(
+                request,
+                fallbackQuery: fallbackQuery,
+                cachedURL: cachedURL,
+                routes: remainingRoutes,
+                priorError: primaryError,
+                resumeTime: effectiveResumeTime,
+                generation: generation
+            )
+        }
+    }
+
+    private func replaceUnlockItemPreservingPlayback(
+        _ resolved: UnblockService.Resolved,
+        preparedItem: AVPlayerItem,
+        request: CatalogPlaybackRequest,
+        fallbackQuery: UnblockQuery,
+        cachedURL: URL?,
+        generation: Int,
+        trackSourceKey: String,
+        switchToken: UUID
+    ) {
+        let seconds = engine.currentTime().seconds
+        let resumeTime = seconds.isFinite && seconds > 0
+            ? CMTime(seconds: seconds, preferredTimescale: 600)
+            : .zero
+
+        // This is an explicit retry with a new unlock URL. NetEase and QQ get
+        // one fresh official retry; Joox remains unlock-only.
+        let remainingRoutes = officialFallbackRoutes(for: request.source)
+        runtimeFallbackGeneration = nil
+        playbackProvenance = resolved.channel.displayName
+        playbackError = nil
+        engine.pause()
+        let replacementToken = attach(
+            preparedItem,
+            request: request,
+            fallbackQuery: fallbackQuery,
+            cachedURL: cachedURL,
+            remainingRoutes: remainingRoutes,
+            provenance: resolved.channel.displayName,
+            route: .unlock,
+            actualBitrate: resolved.bitrate,
+            streamSize: resolved.size,
+            fallbackResumeTime: resumeTime,
+            terminalError: nil,
+            generation: generation
+        )
+        currentTime = resumeTime.seconds
+
+        engine.seek(
+            to: resumeTime,
+            toleranceBefore: .zero,
+            toleranceAfter: .zero
+        ) { [weak self] finished in
+            Task { @MainActor [weak self] in
+                guard let self,
+                      generation == self.resolveGeneration,
+                      replacementToken == self.activeItemToken,
+                      self.currentTrack?.sourceKey == trackSourceKey
+                else { return }
+                guard finished else {
+                    self.handleItemPlaybackFailure(
+                        errorMessage: "音质切换后无法恢复播放位置",
+                        request: request,
+                        fallbackQuery: fallbackQuery,
+                        cachedURL: cachedURL,
+                        remainingRoutes: remainingRoutes,
+                        resumeTime: resumeTime,
+                        provenance: resolved.channel.displayName,
+                        terminalError: nil,
+                        generation: generation,
+                        itemToken: replacementToken
+                    )
+                    return
+                }
+                self.finishQualitySwitch(token: switchToken)
+                if self.isPlaying {
+                    self.engine.play()
+                }
+            }
+        }
+    }
+
+    private func resumeAttachedItem(
+        token: UUID,
+        generation: Int,
+        at resumeTime: CMTime?
+    ) {
+        guard let resumeTime,
+              resumeTime.seconds.isFinite,
+              resumeTime.seconds > 0
+        else {
+            if isPlaying {
+                engine.play()
+            }
+            return
+        }
+
+        engine.pause()
+        currentTime = resumeTime.seconds
+        engine.seek(
+            to: resumeTime,
+            toleranceBefore: .zero,
+            toleranceAfter: .zero
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self,
+                      generation == self.resolveGeneration,
+                      token == self.activeItemToken
+                else { return }
+                if self.isPlaying {
+                    self.engine.play()
+                }
+            }
+        }
+    }
+
+    private func finishQualitySwitch(token: UUID) {
+        guard qualitySwitchToken == token else { return }
+        qualitySwitchTask = nil
+        qualitySwitchToken = nil
+        isSwitchingQuality = false
+    }
+
+    private func cancelQualitySwitch() {
+        qualitySwitchTask?.cancel()
+        qualitySwitchTask = nil
+        qualitySwitchToken = nil
+        isSwitchingQuality = false
+    }
+
+    private func detachItemObservers() {
         if let endObserver {
             NotificationCenter.default.removeObserver(endObserver)
             self.endObserver = nil
         }
+        if let failedEndObserver {
+            NotificationCenter.default.removeObserver(failedEndObserver)
+            self.failedEndObserver = nil
+        }
+        itemStatusObservation?.invalidate()
+        itemStatusObservation = nil
+        activeItemToken = nil
     }
 }

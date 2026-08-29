@@ -2,10 +2,6 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<key>GDStudioAPIURL</key>
-	<string>https://music-api.gdstudio.xyz/api.php</string>
-	<key>GDStudioSiteURL</key>
-	<string>https://music.gdstudio.xyz</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsArbitraryLoadsForMedia</key>

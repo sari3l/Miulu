@@ -135,7 +135,7 @@ struct MacMiniPlayerView: View {
         VStack(spacing: 0) {
             HStack(spacing: 0) {
                 Color.clear.frame(width: 20).allowsHitTesting(false)
-                HStack(spacing: 16) {
+                HStack(spacing: 12) {
                     HStack(spacing: 14) {
                         iconButton("shuffle", active: player.isShuffled) {
                             player.isShuffled.toggle()
@@ -160,11 +160,11 @@ struct MacMiniPlayerView: View {
                     Spacer(minLength: 8)
 
                     centerStage
-                        .frame(minWidth: 160, maxWidth: 280)
+                        .frame(minWidth: 140, maxWidth: 280)
 
                     Spacer(minLength: 8)
 
-                    HStack(spacing: 12) {
+                    HStack(spacing: 8) {
                         iconButton("quote.bubble", active: player.isInspectorPresented && player.inspector == .lyrics) {
                             player.toggleLyrics()
                         }
@@ -172,6 +172,8 @@ struct MacMiniPlayerView: View {
                             player.toggleQueue()
                         }
 #if os(macOS)
+                        PlaybackQualityMenu()
+
                         AirPlayRoutePicker(player: player.routePlayer)
                             .frame(width: 28, height: 28)
                             .accessibilityLabel("隔空播放")
@@ -182,7 +184,7 @@ struct MacMiniPlayerView: View {
                         Slider(value: $player.volume, in: 0...1)
                             .frame(width: 72)
                     }
-                    .frame(width: 220, alignment: .trailing)
+                    .frame(width: 245, alignment: .trailing)
                 }
                 .padding(.horizontal, 18)
                 .padding(.vertical, 10)
@@ -522,17 +524,31 @@ struct MacNowPlayingView: View {
             artworkCard
                 .frame(width: artworkSide, height: artworkSide)
                 .frame(maxWidth: .infinity, alignment: .center)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(player.currentTrack?.title ?? "未在播放")
-                    .font(.title2.weight(.semibold))
-                if let artist = player.currentTrack?.artistName {
-                    Text(artist).foregroundStyle(.white.opacity(0.7))
+            HStack(alignment: .bottom, spacing: 16) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(player.currentTrack?.title ?? "未在播放")
+                        .font(.title2.weight(.semibold))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    if let artist = player.currentTrack?.artistName {
+                        Text(artist)
+                            .foregroundStyle(.white.opacity(0.7))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                    if !player.sourceCaption.isEmpty {
+                        Text(player.sourceCaption)
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.45))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
                 }
-                if !player.sourceCaption.isEmpty {
-                    Text(player.sourceCaption)
-                        .font(.caption)
-                        .foregroundStyle(.white.opacity(0.45))
-                }
+                .layoutPriority(1)
+
+                Spacer(minLength: 8)
+
+                PlaybackQualityMenu()
             }
             VStack(spacing: 6) {
                 Slider(
