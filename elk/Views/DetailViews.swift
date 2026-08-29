@@ -215,7 +215,10 @@ struct GenreDetailView: View {
         self.sourceKey = sourceKey
         let key = sourceKey
         _genres = Query(filter: #Predicate<Genre> { $0.sourceKey == key })
-        _tracks = Query(sort: \Track.title)
+        _tracks = Query(
+            filter: #Predicate<Track> { $0.isInLibrary == true },
+            sort: \Track.title
+        )
     }
 
     var body: some View {

@@ -4,7 +4,11 @@ import SwiftData
 struct BrowseView: View {
     @Query(filter: #Predicate<Playlist> { $0.isFeatured == true }, sort: \Playlist.title)
     private var featured: [Playlist]
-    @Query(sort: \Track.addedAt, order: .reverse) private var tracks: [Track]
+    @Query(
+        filter: #Predicate<Track> { $0.isInLibrary == true },
+        sort: \Track.addedAt,
+        order: .reverse
+    ) private var tracks: [Track]
 
     var body: some View {
         ScrollView {

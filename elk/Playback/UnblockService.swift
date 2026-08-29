@@ -3,15 +3,17 @@ import Foundation
 
 /// Snapshot of a catalog track used to resolve a third-party stream.
 struct UnblockQuery: Sendable {
-    var neteaseID: String?
+    var source: CatalogSource
+    var sourceID: String?
     var title: String
     var artistName: String
     var durationMS: Int
 
     init(_ track: Track) {
-        let id = track.externalID
-        let isNumeric = !id.isEmpty && id.allSatisfy(\.isNumber)
-        self.neteaseID = isNumeric ? id : nil
+        self.source = track.source
+        self.sourceID = track.source == .mock || track.externalID.isEmpty
+            ? nil
+            : track.externalID
         self.title = track.title
         self.artistName = track.artists.first?.name
             ?? track.album?.artist?.name
@@ -22,7 +24,7 @@ struct UnblockQuery: Sendable {
 
 /// Native reimplementation of UnblockNeteaseMusic's core providers.
 /// Provider order mirrors UnblockNeteaseMusic/server:
-/// 1. pyncmd — GD Studio API (original NetEase id, else keyword search)
+/// 1. GD Studio API (the track's real provider id, then a NetEase keyword match)
 /// 2. kuwo   — fuzzy search + duration match (±5 s), then convert_url
 /// 3. kugou  — fuzzy search + duration match, tracker URL
 enum UnblockService {
@@ -32,12 +34,14 @@ enum UnblockService {
     }
 
     static func resolve(_ query: UnblockQuery) async -> Resolved? {
-        if let url = await pyncmd(query) {
-            return Resolved(url: url, source: "pyncmd")
+        if let resolved = await gdStudio(query) {
+            return resolved
         }
+        guard !Task.isCancelled else { return nil }
         if let url = await kuwo(query) {
             return Resolved(url: url, source: "酷我音乐")
         }
+        guard !Task.isCancelled else { return nil }
         if let url = await kugou(query) {
             return Resolved(url: url, source: "酷狗音乐")
         }
@@ -65,6 +69,7 @@ enum UnblockService {
     }
 
     private static func get(_ urlString: String, userAgent: String = "Mozilla/5.0") async -> Data? {
+        guard !Task.isCancelled else { return nil }
         guard let url = URL(string: urlString) else { return nil }
         var request = URLRequest(url: url)
         request.timeoutInterval = 10
@@ -75,57 +80,35 @@ enum UnblockService {
         return data
     }
 
-    // MARK: - pyncmd
+    // MARK: - GD Studio
 
-    private static func pyncmd(_ query: UnblockQuery) async -> URL? {
-        let id: String
-        if let neteaseID = query.neteaseID {
-            id = neteaseID
-        } else if let searched = await pyncmdSearchID(query) {
-            id = searched
-        } else {
-            return nil
+    private static func gdStudio(_ query: UnblockQuery) async -> Resolved? {
+        if let sourceID = query.sourceID,
+           let url = try? await GDStudioClient.shared.streamURL(
+               source: query.source,
+               id: sourceID
+           ) {
+            return Resolved(
+                url: url,
+                source: "GD 音乐台 · \(query.source.displayName)"
+            )
         }
-        return await pyncmdURL(id: id)
-    }
 
-    private static func pyncmdSearchID(_ query: UnblockQuery) async -> String? {
-        let name = keyword(for: query)
-            .addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
-        guard !name.isEmpty else { return nil }
-        let searchURL = "https://music-api.gdstudio.xyz/api.php?types=search&source=netease&name=\(name)&count=5&pages=1"
-        guard let data = await get(searchURL) else { return nil }
-        let idValue: Any?
-        if let list = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
-            idValue = list.first?["id"]
-        } else if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let list = obj["data"] as? [[String: Any]] {
-            idValue = list.first?["id"]
-        } else {
-            idValue = nil
-        }
-        if let id = idValue as? String, !id.isEmpty { return id }
-        if let id = idValue as? Int { return String(id) }
-        if let id = idValue as? Double { return String(Int(id)) }
-        return nil
-    }
+        guard !Task.isCancelled else { return nil }
 
-    private static func pyncmdURL(id: String) async -> URL? {
-        let urlString = "https://music-api.gdstudio.xyz/api.php?types=url&source=netease&id=\(id)&br=320"
-        guard let data = await get(urlString),
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let br = bitrate(obj["br"]), br > 0,
-              let urlValue = obj["url"] as? String, !urlValue.isEmpty,
-              let url = URL(string: urlValue.replacingOccurrences(of: "http://", with: "https://"))
+        let searchTerm = keyword(for: query)
+        guard !searchTerm.isEmpty,
+              let match = try? await GDStudioClient.shared.search(
+                  searchTerm,
+                  source: .netease,
+                  limit: 5
+              ).first,
+              let url = try? await GDStudioClient.shared.streamURL(
+                  source: .netease,
+                  id: match.playbackID
+              )
         else { return nil }
-        return url
-    }
-
-    private static func bitrate(_ value: Any?) -> Int? {
-        if let br = value as? Int { return br }
-        if let br = value as? Double { return Int(br) }
-        if let br = value as? String { return Int(br) }
-        return nil
+        return Resolved(url: url, source: "GD 音乐台 · 网易云音乐")
     }
 
     // MARK: - kuwo

@@ -20,16 +20,7 @@ struct elkApp: App {
         do {
             return try ModelContainer(for: schema, configurations: [configuration])
         } catch {
-            // ponytail: wipe local store while the schema is still moving
-            let url = configuration.url
-            for suffix in ["", "-wal", "-shm"] {
-                try? FileManager.default.removeItem(at: URL(fileURLWithPath: url.path + suffix))
-            }
-            do {
-                return try ModelContainer(for: schema, configurations: [configuration])
-            } catch {
-                fatalError("Could not create ModelContainer: \(error)")
-            }
+            fatalError("Could not create ModelContainer without data loss: \(error)")
         }
     }()
 
@@ -38,14 +29,10 @@ struct elkApp: App {
             ContentView()
                 .environment(player)
                 .environment(search)
-#if os(macOS)
-                .toolbar(removing: .title)
-#endif
         }
+#if os(macOS)
+        .windowStyle(.hiddenTitleBar)
+#endif
         .modelContainer(sharedModelContainer)
-//#if os(macOS)
-        .defaultSize(width: 980, height: 650)
-//        .windowResizability(.automatic)
-//#endif
     }
 }

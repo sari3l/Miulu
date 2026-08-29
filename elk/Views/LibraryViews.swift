@@ -117,7 +117,8 @@ struct AlbumsView: View {
 }
 
 struct SongsView: View {
-    @Query(sort: \Track.title) private var tracks: [Track]
+    @Query(filter: #Predicate<Track> { $0.isInLibrary == true }, sort: \Track.title)
+    private var tracks: [Track]
     @Environment(PlayerController.self) private var player
     @Environment(\.modelContext) private var modelContext
 

@@ -23,9 +23,6 @@ struct ContentView: View {
 #endif
         }
         .tint(.pink)
-#if os(macOS)
-        .background(WindowTitleLineHider())
-#endif
         .task {
             MockCatalog.seedIfNeeded(in: modelContext)
             player.restore(from: modelContext)
@@ -47,29 +44,16 @@ struct ContentView: View {
     private var macRoot: some View {
         Group {
             switch player.macChrome {
-            case .compact:
-                MacCompactNowPlayingView()
-                    .frame(minWidth: 300, maxWidth: 420, minHeight: 340, maxHeight: 480)
             case .nowPlaying:
                 MacNowPlayingView()
-                    .frame(minWidth: 980, minHeight: 600)
                     .tint(.primary)
-                    .toolbar(.automatic, for: .windowToolbar)
                     .toolbar {
                         NowPlayingToolbarItems()
                     }
             case .library:
                 splitShell
-                    .frame(minWidth: 980, minHeight: 600)
                     .tint(.pink)
-                    .toolbar(.automatic, for: .windowToolbar)
             }
-        }
-        .onChange(of: player.macChrome) { _, chrome in
-            MacWindowChrome.apply(chrome)
-        }
-        .onAppear {
-            MacWindowChrome.apply(player.macChrome)
         }
     }
 #endif
@@ -83,65 +67,33 @@ struct ContentView: View {
                 detailRoot
                     .withMusicDestinations()
             }
-            .toolbar {
-                DefaultToolbarItem(kind: .sidebarToggle, placement: .navigation)
-                ToolbarSpacer(.flexible)
-                ToolbarItem(placement: .primaryAction) {
-                    HStack(spacing: 6) {
-                        Image(systemName: "magnifyingglass")
-                            .foregroundStyle(.secondary)
-                            .accessibilityHidden(true)
-                        TextField("搜索", text: Bindable(search).text)
-                            .textFieldStyle(.plain)
-                    }
-                    .padding(.horizontal, 9)
-                    .frame(width: 220, height: 28)
-                    .background(.regularMaterial, in: Capsule())
-                    .padding(.trailing, inspectorToolbarReservation)
-                }
-                .sharedBackgroundVisibility(.hidden)
-            }
+
             .overlay(alignment: .bottom) {
                 MacMiniPlayerView()
             }
         }
-        .inspector(isPresented: inspectorPresented) {
+        .frame(minWidth: 975, minHeight: 550)
+        .inspector(isPresented: Bindable(player).isInspectorPresented) {
             Group {
                 switch player.inspector {
                 case .lyrics:
                     LyricsInspectorView()
                 case .queue:
                     QueueInspectorView()
-                case .hidden:
-                    EmptyView()
                 }
             }
+            .inspectorColumnWidth(300)
             .ignoresSafeArea()
+        }
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                SearchToolbarControls(search: search)
+            }
+            .sharedBackgroundVisibility(.hidden)
         }
         .onChange(of: selection) { _, _ in
             path = []
         }
-    }
-
-    private var inspectorToolbarReservation: CGFloat {
-        guard !player.showNowPlaying else { return 0 }
-        switch player.inspector {
-        case .hidden:
-            return 0
-        case .lyrics:
-            return 320
-        case .queue:
-            return 320
-        }
-    }
-
-    private var inspectorPresented: Binding<Bool> {
-        Binding(
-            get: { player.inspector != .hidden && !player.showNowPlaying },
-            set: { presented in
-                if !presented { player.inspector = .hidden }
-            }
-        )
     }
 
 #if !os(macOS)
@@ -208,6 +160,32 @@ struct ContentView: View {
             PlaylistsView()
         case .playlist(let key):
             PlaylistDetailView(sourceKey: key)
+        }
+    }
+}
+
+private struct SearchToolbarControls: View {
+    @Bindable var search: SearchState
+
+    var body: some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+                TextField("搜索", text: $search.text)
+                    .textFieldStyle(.plain)
+            }
+            .padding(.horizontal, 9)
+            .frame(width: 220, height: 28)
+            .background(.regularMaterial, in: Capsule())
+
+            if search.showsSourceSwitcher {
+                SearchSourceSwitcher(
+                    selection: $search.selectedSource,
+                    sources: search.loggedInSources
+                )
+            }
         }
     }
 }

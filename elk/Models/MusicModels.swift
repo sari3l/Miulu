@@ -1,10 +1,33 @@
 import Foundation
 import SwiftData
 
-enum CatalogSource: String, Codable, CaseIterable, Sendable {
+nonisolated enum CatalogSource: String, Codable, CaseIterable, Identifiable, Sendable {
     case mock
     case netease
     case qq
+    case spotify
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .mock: "资料库"
+        case .netease: "网易云音乐"
+        case .qq: "QQ 音乐"
+        case .spotify: "Spotify"
+        }
+    }
+
+    var gdStudioIdentifier: String? {
+        switch self {
+        case .mock: nil
+        case .netease: "netease"
+        case .qq: "tencent"
+        case .spotify: "spotify"
+        }
+    }
+
+    static let remoteSources: [CatalogSource] = [.netease, .qq, .spotify]
 }
 
 enum PlaylistKind: String, Codable, CaseIterable, Sendable {
@@ -34,7 +57,7 @@ final class Artist {
     var bio: String
     var artworkSeed: String
     var artworkURL: String?
-    var isInLibrary: Bool
+    var isInLibrary: Bool = true
     var addedAt: Date
 
     @Relationship(deleteRule: .nullify, inverse: \Album.artist)
@@ -147,6 +170,7 @@ final class Track {
     var genreName: String
     var lyrics: String
     var isFavorite: Bool
+    var isInLibrary: Bool = true
     var addedAt: Date
     var album: Album?
     var artists: [Artist] = []
@@ -188,6 +212,7 @@ final class Track {
         genreName: String = "",
         lyrics: String = "",
         isFavorite: Bool = false,
+        isInLibrary: Bool = true,
         addedAt: Date = .now,
         album: Album? = nil,
         artists: [Artist] = []
@@ -205,6 +230,7 @@ final class Track {
         self.genreName = genreName
         self.lyrics = lyrics
         self.isFavorite = isFavorite
+        self.isInLibrary = isInLibrary
         self.addedAt = addedAt
         self.album = album
         self.artists = artists

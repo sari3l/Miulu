@@ -10,7 +10,6 @@ enum RepeatMode: String, CaseIterable {
 }
 
 enum PlayerInspector: Equatable {
-    case hidden
     case lyrics
     case queue
 }
@@ -18,7 +17,6 @@ enum PlayerInspector: Equatable {
 enum MacChrome: Equatable {
     case library
     case nowPlaying
-    case compact
 }
 
 @Observable
@@ -35,8 +33,9 @@ final class PlayerController {
     var volume: Double = 0.8 {
         didSet { engine.volume = Float(volume) }
     }
-    var inspector: PlayerInspector = .hidden
-    var nowPlayingPanel: PlayerInspector = .hidden
+    var isInspectorPresented = false
+    var inspector: PlayerInspector = .lyrics
+    var nowPlayingPanel: PlayerInspector? = nil
     var isResolving = false
     var unblockSource: String?
     var playbackError: String?
@@ -45,6 +44,7 @@ final class PlayerController {
     var routePlayer: AVPlayer { engine }
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
+    private var resolveTask: Task<Void, Never>?
     private var resolveGeneration = 0
     private var itemDuration: TimeInterval = 0
 
@@ -80,11 +80,6 @@ final class PlayerController {
         macChrome = .nowPlaying
     }
 
-    func compactNowPlaying() {
-        showNowPlaying = true
-        macChrome = .compact
-    }
-
     func dismissNowPlaying() {
         showNowPlaying = false
         macChrome = .library
@@ -97,27 +92,29 @@ final class PlayerController {
     }
 
     func toggleLyrics() {
-        inspector = inspector == .lyrics ? .hidden : .lyrics
+        if inspector == .lyrics, isInspectorPresented {
+            isInspectorPresented = false
+        } else {
+            inspector = .lyrics
+            isInspectorPresented = true
+        }
     }
 
     func toggleQueue() {
-        inspector = inspector == .queue ? .hidden : .queue
+        if inspector == .queue, isInspectorPresented {
+            isInspectorPresented = false
+        } else {
+            inspector = .queue
+            isInspectorPresented = true
+        }
     }
 
     func toggleNowPlayingLyrics() {
-        if macChrome == .compact {
-            showNowPlaying = true
-            macChrome = .nowPlaying
-        }
-        nowPlayingPanel = nowPlayingPanel == .lyrics ? .hidden : .lyrics
+        nowPlayingPanel = nowPlayingPanel == .lyrics ? nil : .lyrics
     }
 
     func toggleNowPlayingQueue() {
-        if macChrome == .compact {
-            showNowPlaying = true
-            macChrome = .nowPlaying
-        }
-        nowPlayingPanel = nowPlayingPanel == .queue ? .hidden : .queue
+        nowPlayingPanel = nowPlayingPanel == .queue ? nil : .queue
     }
 
     func clearUpcoming() {
@@ -243,6 +240,7 @@ final class PlayerController {
 
     private func startPlayback() {
         guard let track = currentTrack else { return }
+        resolveTask?.cancel()
         resolveGeneration += 1
         let generation = resolveGeneration
         currentTime = 0
@@ -257,7 +255,9 @@ final class PlayerController {
 
         let query = UnblockQuery(track)
         let cachedURL = track.streamURL.flatMap(URL.init(string:))
-        Task { await resolveAndLoad(query, cachedURL: cachedURL, generation: generation) }
+        resolveTask = Task {
+            await resolveAndLoad(query, cachedURL: cachedURL, generation: generation)
+        }
     }
 
     private func resolveAndLoad(_ query: UnblockQuery, cachedURL: URL?, generation: Int) async {
@@ -269,7 +269,7 @@ final class PlayerController {
             source = unblocked.source
         }
 
-        guard generation == resolveGeneration else { return }
+        guard !Task.isCancelled, generation == resolveGeneration else { return }
         isResolving = false
         unblockSource = source
 

@@ -165,10 +165,10 @@ struct MacMiniPlayerView: View {
                     Spacer(minLength: 8)
 
                     HStack(spacing: 12) {
-                        iconButton("quote.bubble", active: player.inspector == .lyrics) {
+                        iconButton("quote.bubble", active: player.isInspectorPresented && player.inspector == .lyrics) {
                             player.toggleLyrics()
                         }
-                        iconButton("list.bullet", active: player.inspector == .queue) {
+                        iconButton("list.bullet", active: player.isInspectorPresented && player.inspector == .queue) {
                             player.toggleQueue()
                         }
 #if os(macOS)
@@ -269,8 +269,7 @@ struct LyricsInspectorView: View {
                 .padding(24)
             Spacer()
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .inspectorColumnWidth(min: 220, ideal: 280, max: 420)
+        .inspectorColumnWidth(300)
     }
 
     private var lyricsText: String {
@@ -321,7 +320,7 @@ struct QueueInspectorView: View {
         }
         .padding(20)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .inspectorColumnWidth(min: 260, ideal: 320, max: 460)
+        .inspectorColumnWidth(300)
     }
 
     private func chip(_ systemName: String, _ title: String, _ active: Bool, action: @escaping () -> Void) -> some View {
@@ -350,14 +349,6 @@ struct NowPlayingToolbarItems: ToolbarContent {
             }
             .controlSize(.regular)
             .help("关闭播放页")
-
-            Button {
-                player.compactNowPlaying()
-            } label: {
-                toolbarLabel("缩略窗口", systemName: "rectangle.on.rectangle")
-            }
-            .controlSize(.regular)
-            .help("切换到缩略窗口")
         }
 
         ToolbarSpacer(.flexible)
@@ -413,22 +404,20 @@ struct MacNowPlayingView: View {
 
     var body: some View {
         GeometryReader { geometry in
-            let panelVisible = player.nowPlayingPanel != .hidden
+            let panelVisible = player.nowPlayingPanel != nil
             let stageWidth = panelVisible ? geometry.size.width / 2 : geometry.size.width
 
             HStack(spacing: 0) {
                 stage(availableSize: CGSize(width: stageWidth, height: geometry.size.height))
                     .frame(width: stageWidth, height: geometry.size.height)
                     .environment(\.colorScheme, .dark)
-                if panelVisible {
+                if let panel = player.nowPlayingPanel {
                     Group {
-                        switch player.nowPlayingPanel {
+                        switch panel {
                         case .lyrics:
                             LyricsInspectorView()
                         case .queue:
                             QueueInspectorView()
-                        case .hidden:
-                            EmptyView()
                         }
                     }
                     .padding(.bottom, 72)
@@ -449,6 +438,7 @@ struct MacNowPlayingView: View {
         .onExitCommand {
             player.dismissNowPlaying()
         }
+        .frame(minWidth: 975, minHeight: 550)
     }
 
     private var accessoryCluster: some View {
@@ -619,151 +609,6 @@ struct MacNowPlayingView: View {
     }
 }
 
-struct MacCompactNowPlayingView: View {
-    @Environment(PlayerController.self) private var player
-    @State private var hovering = false
-    @State private var showVolume = false
-
-    var body: some View {
-        VStack(spacing: 0) {
-            Color.clear
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .overlay(alignment: .top) {
-                    if hovering || showVolume {
-                        compactChrome
-                            .padding(.top, 10)
-                            .padding(.horizontal, 12)
-                            .transition(.opacity)
-                    }
-                }
-
-            VStack(spacing: 10) {
-                compactProgress
-                compactTransport
-            }
-            .padding(.horizontal, 18)
-            .padding(.bottom, 16)
-            .padding(.top, 4)
-            .background(.windowBackground)
-        }
-        .containerBackground(for: .window) {
-            compactArtwork
-                .ignoresSafeArea()
-        }
-        .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
-        .onHover { hovering in
-            withAnimation(.easeInOut(duration: 0.16)) {
-                self.hovering = hovering
-            }
-        }
-    }
-
-    private var compactArtwork: some View {
-        Group {
-            if let track = player.currentTrack {
-                ArtworkView(seed: track.coverSeed, url: track.coverURL, cornerRadius: 0, showsNote: false)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                ZStack {
-                    Color.clear
-                    Image(systemName: "music.note")
-                        .font(.system(size: 54, weight: .regular))
-                        .foregroundStyle(.secondary)
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    private var compactChrome: some View {
-        GlassEffectContainer(spacing: 8) {
-            HStack {
-                Spacer(minLength: 72)
-                Button("放大", systemImage: "arrow.up.left.and.arrow.down.right") {
-                    player.presentNowPlaying()
-                }
-                ControlGroup {
-                    Button("歌词", systemImage: "quote.bubble") {
-                        player.toggleNowPlayingLyrics()
-                    }
-                    Button("播放队列", systemImage: "list.bullet") {
-                        player.toggleNowPlayingQueue()
-                    }
-                    AirPlayRoutePicker(player: player.routePlayer)
-                        .frame(width: 28, height: 28)
-                        .accessibilityLabel("隔空播放")
-                        .help("选择隔空播放设备")
-                    Button("音量", systemImage: "speaker.wave.2.fill") {
-                        showVolume.toggle()
-                    }
-                    .popover(isPresented: $showVolume, arrowEdge: .bottom) {
-                        Slider(value: Bindable(player).volume, in: 0...1)
-                            .frame(width: 130)
-                            .padding(12)
-                    }
-                }
-            }
-            .labelStyle(.iconOnly)
-            .buttonStyle(.glass)
-            .tint(.primary)
-        }
-    }
-
-    private var compactProgress: some View {
-        VStack(spacing: 2) {
-            Slider(
-                value: Binding(
-                    get: { player.currentTime },
-                    set: { player.seek($0) }
-                ),
-                in: 0...max(player.duration, 1)
-            )
-            .controlSize(.small)
-            HStack {
-                Text(player.currentTrack == nil ? "--:--" : player.currentTime.mmss)
-                Spacer()
-                Text(player.currentTrack == nil ? "--:--" : player.duration.mmss)
-            }
-            .font(.caption2.monospacedDigit())
-            .foregroundStyle(.tertiary)
-        }
-        .disabled(player.currentTrack == nil)
-    }
-
-    private var compactTransport: some View {
-        HStack {
-            compactTransportButton("shuffle", active: player.isShuffled) {
-                player.isShuffled.toggle()
-            }
-            Spacer()
-            compactTransportButton("backward.fill") { player.previous() }
-            Spacer()
-            Button(action: player.toggle) {
-                Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                    .font(.system(size: 26, weight: .regular))
-                    .frame(width: 36, height: 36)
-            }
-            .buttonStyle(.plain)
-            .disabled(player.currentTrack == nil)
-            Spacer()
-            compactTransportButton("forward.fill") { player.next() }
-            Spacer()
-            compactTransportButton(player.repeatMode == .one ? "repeat.1" : "repeat", active: player.repeatMode != .off) {
-                player.cycleRepeat()
-            }
-        }
-        .foregroundStyle(.secondary)
-    }
-
-    private func compactTransportButton(_ systemName: String, active: Bool = false, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: systemName)
-                .foregroundStyle(active ? Color.pink : Color.secondary)
-                .frame(width: 28, height: 28)
-        }
-        .buttonStyle(.plain)
-    }
-}
 #endif
 
 struct NowPlayingView: View {

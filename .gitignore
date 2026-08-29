@@ -1,0 +1,5 @@
+.build/
+.omo/
+.DS_Store
+DerivedData/
+*.xcuserstate
