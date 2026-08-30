@@ -225,12 +225,9 @@ actor QQMusicService: MusicSourceService {
                 throw MusicServiceError.requestFailed("QQ 扫码成功，但授权参数不完整")
             }
 
-            var transientCookies = ["qrsig": ticket.token]
-            transientCookies.merge(responseCookies(response, for: url)) { _, new in new }
             return try await finishQQAuthorization(
                 uin: uin,
                 sigx: sigx,
-                cookies: transientCookies,
                 loginToken: ticket.token,
                 generation: generation
             )
@@ -302,7 +299,7 @@ actor QQMusicService: MusicSourceService {
         try? await KeychainSessionStore.shared.delete(for: .qq)
     }
 
-    func search(_ query: String, limit: Int) async throws -> [CatalogSearchTrack] {
+    func search(_ query: String, limit: Int) async throws -> [MusicTrackSnapshot] {
         try Task.checkCancellation()
         let keyword = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !keyword.isEmpty else { return [] }
@@ -323,7 +320,7 @@ actor QQMusicService: MusicSourceService {
         _ keyword: String,
         limit: Int,
         snapshot: QQCredentialSnapshot
-    ) async throws -> [CatalogSearchTrack] {
+    ) async throws -> [MusicTrackSnapshot] {
         let current = snapshot.credential
         let envelope = try await postMusicU(
             requestKey: "req_0",
@@ -358,7 +355,7 @@ actor QQMusicService: MusicSourceService {
         _ keyword: String,
         limit: Int,
         snapshot: QQCredentialSnapshot
-    ) async throws -> [CatalogSearchTrack] {
+    ) async throws -> [MusicTrackSnapshot] {
         let current = snapshot.credential
         let url = try makeURL(
             "https://c.y.qq.com/soso/fcgi-bin/client_search_cp",
@@ -399,8 +396,8 @@ actor QQMusicService: MusicSourceService {
         return mapSearchTracks(array(songObject["list"]) ?? [])
     }
 
-    private func mapSearchTracks(_ rawSongs: [Any]) -> [CatalogSearchTrack] {
-        rawSongs.compactMap { value -> CatalogSearchTrack? in
+    private func mapSearchTracks(_ rawSongs: [Any]) -> [MusicTrackSnapshot] {
+        rawSongs.compactMap { value -> MusicTrackSnapshot? in
             guard let song = dictionary(value) else { return nil }
             let mid = string(song["mid"])
                 ?? string(song["songmid"])
@@ -427,7 +424,7 @@ actor QQMusicService: MusicSourceService {
                 ?? string(song["songid"])
                 ?? mid
 
-            return CatalogSearchTrack(
+            return MusicTrackSnapshot(
                 source: .qq,
                 catalogID: catalogID,
                 playbackID: mid,
@@ -437,6 +434,342 @@ actor QQMusicService: MusicSourceService {
                 pictureID: artwork,
                 lyricID: mid,
                 duration: duration
+            )
+        }
+    }
+
+    // MARK: - Lyrics
+
+    func lyrics(for request: CatalogLyricsRequest) async throws -> SourceLyrics {
+        try Task.checkCancellation()
+        guard request.source == .qq else {
+            throw MusicServiceError.sourceUnavailable
+        }
+        let lyricID = request.lyricID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let songMID = (lyricID?.isEmpty == false ? lyricID : nil)
+            ?? request.playbackID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !songMID.isEmpty else {
+            throw MusicServiceError.sourceUnavailable
+        }
+        let snapshot = try await optionalCredentialSnapshot()
+
+        do {
+            return try await officialLyrics(songMID: songMID, snapshot: snapshot)
+        } catch MusicServiceError.loginExpired where snapshot.credential != nil {
+            return try await officialLyrics(
+                songMID: songMID,
+                snapshot: credentialSnapshot(credential: nil)
+            )
+        }
+    }
+
+    private func officialLyrics(
+        songMID: String,
+        snapshot: QQCredentialSnapshot
+    ) async throws -> SourceLyrics {
+        let current = snapshot.credential
+        let envelope = try await postMusicU(
+            requestKey: "req_0",
+            module: "music.musichallSong.PlayLyricInfo",
+            method: "GetPlayLyricInfo",
+            parameter: [
+                "songMid": songMID,
+                "trans": 1,
+            ],
+            credential: current,
+            common: appCommon(credential: current),
+            credentialRevision: snapshot.authenticatedRevision
+        )
+        let payload = dictionary(envelope["data"]) ?? envelope
+        guard let original = decodedLyricValue(
+            firstStringValue(named: ["lyric"], in: payload)
+        ), !original.isEmpty else {
+            // The catalog layer treats an unavailable official lyric as a
+            // signal to try pyncmd for this same source.
+            throw MusicServiceError.sourceUnavailable
+        }
+        let translated = decodedLyricValue(
+            firstStringValue(named: ["trans"], in: payload)
+        )
+        return SourceLyrics(
+            original: original,
+            translated: translated,
+            provenance: .official
+        )
+    }
+
+    // MARK: - Account playlists
+
+    func playlists(for account: MusicSourceAccount) async throws -> [MusicPlaylistSnapshot] {
+        try Task.checkCancellation()
+        guard account.source == .qq else {
+            throw MusicServiceError.sourceUnavailable
+        }
+        let snapshot = try await authenticatedCredentialSnapshot()
+        guard let current = snapshot.credential else {
+            throw MusicServiceError.loginRequired
+        }
+        guard account.userID == current.musicID else {
+            throw MusicServiceError.loginRequired
+        }
+        let envelope = try await postMusicU(
+            requestKey: "req_0",
+            module: "music.musicasset.PlaylistBaseRead",
+            method: "GetPlaylistByUin",
+            parameter: ["uin": current.musicID],
+            credential: current,
+            common: appCommon(credential: current),
+            credentialRevision: snapshot.authenticatedRevision
+        )
+        let payload = dictionary(envelope["data"]) ?? envelope
+        guard let rawPlaylists = firstArrayValue(named: ["v_playlist"], in: payload) else {
+            throw MusicServiceError.invalidResponse
+        }
+
+        return rawPlaylists.compactMap { value -> MusicPlaylistSnapshot? in
+            guard let playlist = dictionary(value),
+                  let externalID = string(playlist["tid"])?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !externalID.isEmpty,
+                  let mutationID = (string(playlist["dirId"]) ?? string(playlist["dirid"]))?
+                    .trimmingCharacters(in: .whitespacesAndNewlines),
+                  !mutationID.isEmpty else { return nil }
+            let title = cleanText(
+                string(playlist["dirName"])
+                    ?? string(playlist["dirname"])
+                    ?? string(playlist["name"])
+                    ?? string(playlist["title"])
+                    ?? string(playlist["dissname"])
+                    ?? ""
+            )
+            guard !title.isEmpty else { return nil }
+            let trackCount = max(
+                0,
+                int(playlist["songNum"])
+                    ?? int(playlist["songnum"])
+                    ?? int(playlist["songCount"])
+                    ?? int(playlist["song_cnt"])
+                    ?? 0
+            )
+            let artwork = secureURLString(
+                string(playlist["picUrl"])
+                    ?? string(playlist["picurl"])
+                    ?? string(playlist["cover"])
+                    ?? string(playlist["logo"])
+            )
+            return MusicPlaylistSnapshot(
+                source: .qq,
+                externalID: externalID,
+                mutationID: mutationID,
+                title: title,
+                subtitle: account.nickname,
+                artworkURL: artwork,
+                trackCount: trackCount,
+                ownerAccountID: account.userID,
+                kind: mutationID == "201" ? .favorites : .playlist,
+                isEditable: true
+            )
+        }
+    }
+
+    func playlistTracks(id: String) async throws -> [MusicTrackSnapshot] {
+        try Task.checkCancellation()
+        let playlistID = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !playlistID.isEmpty else {
+            throw MusicServiceError.requestFailed("QQ 音乐歌单标识无效")
+        }
+        let snapshot = try await optionalCredentialSnapshot()
+
+        do {
+            return try await playlistTracks(id: playlistID, snapshot: snapshot)
+        } catch MusicServiceError.loginExpired where snapshot.credential != nil {
+            return try await playlistTracks(
+                id: playlistID,
+                snapshot: credentialSnapshot(credential: nil)
+            )
+        }
+    }
+
+    private func playlistTracks(
+        id playlistID: String,
+        snapshot: QQCredentialSnapshot
+    ) async throws -> [MusicTrackSnapshot] {
+        let current = snapshot.credential
+        let pageSize = 1_000
+        let maximumPageCount = 50
+        var songBegin = 0
+        var accumulatedSongs: [Any] = []
+        // These are complete ordered JSON pages, not song identifiers. They
+        // only detect an upstream replay of an earlier page; repeated tracks
+        // inside the playlist remain untouched and in their original order.
+        var seenPagePayloads = Set<Data>()
+
+        for _ in 0..<maximumPageCount {
+            let envelope = try await postMusicU(
+                requestKey: "req_0",
+                module: "music.srfDissInfo.DissInfo",
+                method: "CgiGetDiss",
+                parameter: [
+                    "disstid": playlistID,
+                    "dirid": 0,
+                    "tag": true,
+                    "song_begin": songBegin,
+                    "song_num": pageSize,
+                    "userinfo": true,
+                    "orderlist": true,
+                    "onlysonglist": false,
+                ],
+                credential: current,
+                common: webCommon(credential: current),
+                credentialRevision: snapshot.authenticatedRevision
+            )
+            let payload = dictionary(envelope["data"]) ?? envelope
+            guard let pageSongs = firstArrayValue(named: ["songlist"], in: payload) else {
+                throw MusicServiceError.invalidResponse
+            }
+            let declaredTotal = firstIntValue(
+                named: ["total_song_num", "totalSongNum", "total", "songNum", "songnum"],
+                in: payload
+            )
+            let hasMore = playlistPageHasMore(in: payload)
+
+            if pageSongs.isEmpty {
+                if hasMore == true || declaredTotal.map({ $0 > accumulatedSongs.count }) == true {
+                    throw MusicServiceError.invalidResponse
+                }
+                return mapPlaylistTracks(accumulatedSongs)
+            }
+
+            let pagePayload: Data
+            do {
+                pagePayload = try JSONSerialization.data(
+                    withJSONObject: pageSongs,
+                    options: [.sortedKeys]
+                )
+            } catch {
+                throw MusicServiceError.invalidResponse
+            }
+            guard seenPagePayloads.insert(pagePayload).inserted else {
+                // A full repeated response while requesting a later offset is
+                // evidence that the service ignored `song_begin`. Returning a
+                // partial list would let synchronization delete valid tracks.
+                throw MusicServiceError.invalidResponse
+            }
+
+            accumulatedSongs.append(contentsOf: pageSongs)
+            let reachedDeclaredTotal = declaredTotal.map {
+                $0 > 0 && accumulatedSongs.count >= $0
+            } ?? false
+            if reachedDeclaredTotal || hasMore == false || pageSongs.count < pageSize {
+                return mapPlaylistTracks(accumulatedSongs)
+            }
+            songBegin += pageSongs.count
+        }
+
+        throw MusicServiceError.requestFailed("QQ 音乐歌单歌曲数量超过安全分页上限")
+    }
+
+    func addTrack(id: String, to playlistID: String) async throws {
+        try await mutateTrack(
+            id: id,
+            playlistID: playlistID,
+            method: "AddSonglist",
+            actionDescription: "添加到"
+        )
+    }
+
+    func removeTrack(id: String, from playlistID: String) async throws {
+        try await mutateTrack(
+            id: id,
+            playlistID: playlistID,
+            method: "DelSonglist",
+            actionDescription: "移出"
+        )
+    }
+
+    private func mutateTrack(
+        id: String,
+        playlistID: String,
+        method: String,
+        actionDescription: String
+    ) async throws {
+        try Task.checkCancellation()
+        let rawSongID = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawDirectoryID = playlistID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let songID = Int(rawSongID), songID > 0 else {
+            throw MusicServiceError.requestFailed("QQ 音乐只接受数字歌曲标识进行歌单操作")
+        }
+        guard let directoryID = Int(rawDirectoryID), directoryID >= 0 else {
+            throw MusicServiceError.requestFailed("QQ 音乐歌单写入标识无效")
+        }
+        let snapshot = try await authenticatedCredentialSnapshot()
+        guard let current = snapshot.credential else {
+            throw MusicServiceError.loginRequired
+        }
+        let envelope = try await postMusicU(
+            requestKey: "req_0",
+            module: "music.musicasset.PlaylistDetailWrite",
+            method: method,
+            parameter: [
+                "dirId": directoryID,
+                "tid": 0,
+                "bFmtUtf8": true,
+                "v_songInfo": [[
+                    "songType": 0,
+                    "songId": songID,
+                ]],
+            ],
+            credential: current,
+            common: appCommon(credential: current),
+            credentialRevision: snapshot.authenticatedRevision
+        )
+        try await validatePlaylistMutation(
+            envelope,
+            actionDescription: actionDescription,
+            snapshot: snapshot
+        )
+    }
+
+    private func mapPlaylistTracks(_ rawSongs: [Any]) -> [MusicTrackSnapshot] {
+        rawSongs.compactMap { value -> MusicTrackSnapshot? in
+            guard let song = dictionary(value),
+                  let numericID = int(song["id"]) ?? int(song["songid"]),
+                  numericID > 0 else { return nil }
+            let playbackID = string(song["mid"])
+                ?? string(song["songmid"])
+                ?? string(song["song_mid"])
+            let title = cleanText(string(song["title"]) ?? string(song["name"]) ?? "")
+            guard let playbackID, !playbackID.isEmpty, !title.isEmpty else { return nil }
+
+            let singers: [String] = (array(song["singer"]) ?? array(song["singers"]) ?? [])
+                .compactMap { value -> String? in
+                    guard let singer = dictionary(value) else { return nil }
+                    let name = cleanText(string(singer["name"]) ?? string(singer["title"]) ?? "")
+                    return name.isEmpty ? nil : name
+                }
+            let album = dictionary(song["album"]) ?? [:]
+            let albumName = cleanText(
+                string(album["name"])
+                    ?? string(album["title"])
+                    ?? string(song["albumname"])
+                    ?? ""
+            )
+            let albumMID = string(album["mid"])
+                ?? string(album["pmid"])
+                ?? string(song["albummid"])
+            let artwork = albumMID.flatMap { value -> String? in
+                guard !value.isEmpty else { return nil }
+                return "https://y.gtimg.cn/music/photo_new/T002R300x300M000\(value).jpg?max_age=2592000"
+            }
+            return MusicTrackSnapshot(
+                source: .qq,
+                catalogID: String(numericID),
+                playbackID: playbackID,
+                title: title,
+                artists: singers,
+                album: albumName,
+                pictureID: artwork,
+                lyricID: playbackID,
+                duration: max(0, double(song["interval"]) ?? double(song["duration"]) ?? 0)
             )
         }
     }
@@ -579,7 +912,6 @@ actor QQMusicService: MusicSourceService {
     private func finishQQAuthorization(
         uin: String,
         sigx: String,
-        cookies: [String: String],
         loginToken: String,
         generation: Int
     ) async throws -> MusicLoginState {
@@ -611,15 +943,13 @@ actor QQMusicService: MusicSourceService {
         var checkRequest = URLRequest(url: checkURL)
         checkRequest.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
         checkRequest.setValue("https://xui.ptlogin2.qq.com/", forHTTPHeaderField: "Referer")
-        checkRequest.setValue(cookieHeader(cookies), forHTTPHeaderField: "Cookie")
 
         let (_, checkResponse) = try await perform(checkRequest, followRedirects: false)
         try ensureActiveLogin(token: loginToken, generation: generation)
         guard (300..<400).contains(checkResponse.statusCode) || (200..<300).contains(checkResponse.statusCode) else {
             throw MusicServiceError.requestFailed("QQ 登录授权校验失败（HTTP \(checkResponse.statusCode)）")
         }
-        var authorizationCookies = cookies
-        authorizationCookies.merge(responseCookies(checkResponse, for: checkURL)) { _, new in new }
+        let authorizationCookies = responseCookies(checkResponse, for: checkURL)
         guard let pSKey = authorizationCookies["p_skey"], !pSKey.isEmpty else {
             throw MusicServiceError.requestFailed("QQ 登录授权未返回 p_skey，请重新扫码")
         }
@@ -1076,6 +1406,14 @@ actor QQMusicService: MusicSourceService {
         return credentialSnapshot(credential: validCredential)
     }
 
+    private func authenticatedCredentialSnapshot() async throws -> QQCredentialSnapshot {
+        let snapshot = try await optionalCredentialSnapshot()
+        guard snapshot.credential != nil else {
+            throw MusicServiceError.loginRequired
+        }
+        return snapshot
+    }
+
     private func loadStoredCredentialIfNeeded() async throws {
         guard !didLoadStoredCredential else { return }
         let task: Task<[String: String]?, Error>
@@ -1189,14 +1527,14 @@ actor QQMusicService: MusicSourceService {
         } catch let error as URLError {
             switch error.code {
             case .notConnectedToInternet, .networkConnectionLost, .cannotConnectToHost, .cannotFindHost:
-                throw MusicServiceError.requestFailed("无法连接 QQ 音乐，请检查网络后重试")
+                throw MusicServiceError.transientNetwork("无法连接 QQ 音乐，请检查网络后重试")
             case .timedOut:
-                throw MusicServiceError.requestFailed("QQ 音乐响应超时，请稍后重试")
+                throw MusicServiceError.transientNetwork("QQ 音乐响应超时，请稍后重试")
             default:
-                throw MusicServiceError.requestFailed("QQ 音乐请求失败：\(error.localizedDescription)")
+                throw MusicServiceError.transientNetwork("QQ 音乐请求失败：\(error.localizedDescription)")
             }
         } catch {
-            throw MusicServiceError.requestFailed("QQ 音乐请求失败：\(error.localizedDescription)")
+            throw MusicServiceError.transientNetwork("QQ 音乐请求失败：\(error.localizedDescription)")
         }
     }
 
@@ -1279,6 +1617,212 @@ actor QQMusicService: MusicSourceService {
         if let number = value as? NSNumber { return number.doubleValue }
         if let value = value as? String { return Double(value) }
         return nil
+    }
+
+    private func firstStringValue(
+        named keys: [String],
+        in value: Any?,
+        depth: Int = 0
+    ) -> String? {
+        guard depth <= 5, let value else { return nil }
+        if let object = dictionary(value) {
+            for key in keys {
+                if let result = string(object[key]) { return result }
+            }
+            for nested in object.values {
+                if let result = firstStringValue(named: keys, in: nested, depth: depth + 1) {
+                    return result
+                }
+            }
+        } else if let values = array(value) {
+            for nested in values {
+                if let result = firstStringValue(named: keys, in: nested, depth: depth + 1) {
+                    return result
+                }
+            }
+        }
+        return nil
+    }
+
+    private func firstArrayValue(
+        named keys: [String],
+        in value: Any?,
+        depth: Int = 0
+    ) -> [Any]? {
+        guard depth <= 5, let value else { return nil }
+        if let object = dictionary(value) {
+            for key in keys {
+                if let result = array(object[key]) { return result }
+                if let nested = object[key],
+                   let result = firstArrayValue(named: keys, in: nested, depth: depth + 1) {
+                    return result
+                }
+            }
+            for nested in object.values {
+                if let result = firstArrayValue(named: keys, in: nested, depth: depth + 1) {
+                    return result
+                }
+            }
+        } else if let values = array(value) {
+            for nested in values {
+                if let result = firstArrayValue(named: keys, in: nested, depth: depth + 1) {
+                    return result
+                }
+            }
+        }
+        return nil
+    }
+
+    private func firstIntValue(
+        named keys: [String],
+        in value: Any?,
+        depth: Int = 0
+    ) -> Int? {
+        guard depth <= 4, let value else { return nil }
+        if let object = dictionary(value) {
+            for key in keys {
+                if let result = int(object[key]) { return result }
+            }
+            for nested in object.values {
+                if let result = firstIntValue(named: keys, in: nested, depth: depth + 1) {
+                    return result
+                }
+            }
+        } else if let values = array(value) {
+            for nested in values {
+                if let result = firstIntValue(named: keys, in: nested, depth: depth + 1) {
+                    return result
+                }
+            }
+        }
+        return nil
+    }
+
+    private func firstBoolValue(
+        named keys: [String],
+        in value: Any?,
+        depth: Int = 0
+    ) -> Bool? {
+        guard depth <= 4, let value else { return nil }
+        if let object = dictionary(value) {
+            for key in keys {
+                guard let rawValue = object[key] else { continue }
+                if let result = rawValue as? Bool { return result }
+                if let number = rawValue as? NSNumber { return number.intValue != 0 }
+                if let text = rawValue as? String {
+                    switch text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+                    case "1", "true", "yes": return true
+                    case "0", "false", "no": return false
+                    default: break
+                    }
+                }
+            }
+            for nested in object.values {
+                if let result = firstBoolValue(named: keys, in: nested, depth: depth + 1) {
+                    return result
+                }
+            }
+        } else if let values = array(value) {
+            for nested in values {
+                if let result = firstBoolValue(named: keys, in: nested, depth: depth + 1) {
+                    return result
+                }
+            }
+        }
+        return nil
+    }
+
+    private func playlistPageHasMore(in payload: [String: Any]) -> Bool? {
+        if let hasMore = firstBoolValue(
+            named: ["hasmore", "hasMore", "has_more"],
+            in: payload
+        ) {
+            return hasMore
+        }
+        if let isFinished = firstBoolValue(named: ["bFinish"], in: payload) {
+            return !isFinished
+        }
+        return nil
+    }
+
+    private func decodedLyricValue(_ value: String?) -> String? {
+        guard let value else { return nil }
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if let data = Data(base64Encoded: trimmed),
+           let decoded = String(data: data, encoding: .utf8) {
+            let decodedTrimmed = decoded.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !decodedTrimmed.isEmpty { return decodedTrimmed }
+        }
+        return trimmed
+    }
+
+    private func validatePlaylistMutation(
+        _ envelope: [String: Any],
+        actionDescription: String,
+        snapshot: QQCredentialSnapshot
+    ) async throws {
+        guard let payload = dictionary(envelope["data"]) else {
+            throw MusicServiceError.invalidResponse
+        }
+        if let failure = firstMutationFailure(in: payload) {
+            try await throwBusinessError(
+                code: failure.code,
+                payload: failure.payload,
+                hadCredential: snapshot.credential != nil,
+                expectedRevision: snapshot.authenticatedRevision
+            )
+        }
+        if containsFailedMutationFlag(in: payload) {
+            throw MusicServiceError.requestFailed(
+                message(in: payload) ?? "QQ 音乐未能将歌曲\(actionDescription)歌单"
+            )
+        }
+    }
+
+    private func firstMutationFailure(
+        in value: Any?,
+        depth: Int = 0
+    ) -> (code: Int, payload: [String: Any])? {
+        guard depth <= 4, let value else { return nil }
+        if let object = dictionary(value) {
+            for key in ["code", "ret", "retcode", "retCode"] {
+                if let code = int(object[key]), code != 0 {
+                    return (code, object)
+                }
+            }
+            for nested in object.values {
+                if let failure = firstMutationFailure(in: nested, depth: depth + 1) {
+                    return failure
+                }
+            }
+        } else if let values = array(value) {
+            for nested in values {
+                if let failure = firstMutationFailure(in: nested, depth: depth + 1) {
+                    return failure
+                }
+            }
+        }
+        return nil
+    }
+
+    private func containsFailedMutationFlag(
+        in value: Any?,
+        depth: Int = 0
+    ) -> Bool {
+        guard depth <= 4, let value else { return false }
+        if let object = dictionary(value) {
+            if let success = object["success"] as? Bool, !success { return true }
+            return object.values.contains {
+                containsFailedMutationFlag(in: $0, depth: depth + 1)
+            }
+        }
+        if let values = array(value) {
+            return values.contains {
+                containsFailedMutationFlag(in: $0, depth: depth + 1)
+            }
+        }
+        return false
     }
 
     private func message(in object: [String: Any]) -> String? {

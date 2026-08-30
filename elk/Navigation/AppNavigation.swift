@@ -11,7 +11,7 @@ enum SidebarItem: Hashable, Identifiable {
     case albums
     case songs
     case playlists
-    case playlist(String)
+    case playlist(UUID)
 
     var id: String {
         switch self {
@@ -23,7 +23,7 @@ enum SidebarItem: Hashable, Identifiable {
         case .albums: "albums"
         case .songs: "songs"
         case .playlists: "playlists"
-        case .playlist(let key): "playlist-\(key)"
+        case .playlist(let localID): "playlist-\(localID.uuidString)"
         }
     }
 }
@@ -37,10 +37,10 @@ enum AppTab: Hashable {
 }
 
 enum Route: Hashable {
-    case album(String)
-    case playlist(String)
-    case artist(String)
-    case genre(String)
+    case album(UUID)
+    case playlist(UUID)
+    case artist(UUID)
+    case genre(UUID)
     case libraryPlaylists
     case libraryArtists
     case libraryAlbums
@@ -144,14 +144,14 @@ extension View {
     func withMusicDestinations() -> some View {
         navigationDestination(for: Route.self) { route in
             switch route {
-            case .album(let key):
-                AlbumDetailView(sourceKey: key)
-            case .playlist(let key):
-                PlaylistDetailView(sourceKey: key)
-            case .artist(let key):
-                ArtistDetailView(sourceKey: key)
-            case .genre(let key):
-                GenreDetailView(sourceKey: key)
+            case .album(let localID):
+                AlbumDetailView(localID: localID)
+            case .playlist(let localID):
+                PlaylistDetailView(localID: localID)
+            case .artist(let localID):
+                ArtistDetailView(localID: localID)
+            case .genre(let localID):
+                GenreDetailView(localID: localID)
             case .libraryPlaylists:
                 PlaylistsView()
             case .libraryArtists:

@@ -26,6 +26,18 @@ open_app() {
   /usr/bin/open -n "$APP_BUNDLE"
 }
 
+built_app_is_running() {
+  local pid command
+  while IFS= read -r pid; do
+    [[ -n "$pid" ]] || continue
+    command="$(ps -p "$pid" -o command= 2>/dev/null || true)"
+    if [[ "$command" == "$APP_BINARY"* ]]; then
+      return 0
+    fi
+  done < <(pgrep -x "$APP_NAME" 2>/dev/null || true)
+  return 1
+}
+
 case "$MODE" in
   run)
     open_app
@@ -43,8 +55,14 @@ case "$MODE" in
     ;;
   --verify|verify)
     open_app
-    sleep 1
-    pgrep -x "$APP_NAME" >/dev/null
+    for _ in {1..20}; do
+      if built_app_is_running; then
+        exit 0
+      fi
+      sleep 0.25
+    done
+    echo "Freshly built $APP_NAME process did not stay running" >&2
+    exit 1
     ;;
   *)
     echo "usage: $0 [run|--debug|--logs|--telemetry|--verify]" >&2

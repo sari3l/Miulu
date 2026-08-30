@@ -64,7 +64,7 @@ struct MiniPlayerView: View {
             } label: {
                 HStack(spacing: 10) {
                     artwork(size: isInline ? 28 : 40)
-                    Text(player.currentTrack?.title ?? "未在播放")
+                    Text(player.currentTrack?.name ?? "未在播放")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.primary)
                         .lineLimit(1)
@@ -111,7 +111,13 @@ struct MiniPlayerView: View {
     @ViewBuilder
     private func artwork(size: CGFloat) -> some View {
         if let track = player.currentTrack {
-            ArtworkView(seed: track.coverSeed, url: track.coverURL, cornerRadius: 6, showsNote: false)
+            ArtworkView(
+                seed: track.coverSeed,
+                url: track.coverURL,
+                cornerRadius: 6,
+                showsNote: false,
+                targetSize: size
+            )
                 .frame(width: size, height: size)
         } else {
             RoundedRectangle(cornerRadius: 6, style: .continuous)
@@ -127,16 +133,19 @@ struct MiniPlayerView: View {
 }
 
 struct MacMiniPlayerView: View {
+    private static let fixedWidth: CGFloat = 700
+
     @Environment(PlayerController.self) private var player
-    @State private var hoveringCenter = false
+    @State private var isLogoHovering = false
+    @State private var isVolumeExpanded = false
 
     var body: some View {
         @Bindable var player = player
         VStack(spacing: 0) {
             HStack(spacing: 0) {
-                Color.clear.frame(width: 20).allowsHitTesting(false)
-                HStack(spacing: 12) {
-                    HStack(spacing: 14) {
+                Color.clear.frame(width: 12).allowsHitTesting(false)
+                HStack(spacing: 8) {
+                    HStack(spacing: 8) {
                         iconButton("shuffle", active: player.isShuffled) {
                             player.isShuffled.toggle()
                         }
@@ -153,98 +162,136 @@ struct MacMiniPlayerView: View {
                             player.cycleRepeat()
                         }
                     }
-                    .frame(width: 200)
+                    .frame(width: 152)
                     .opacity(player.currentTrack == nil ? 0.38 : 1)
                     .disabled(player.currentTrack == nil)
 
                     Spacer(minLength: 8)
 
                     centerStage
-                        .frame(minWidth: 140, maxWidth: 280)
+                        .frame(minWidth: 210, maxWidth: 420, alignment: .leading)
+                        .layoutPriority(1)
 
                     Spacer(minLength: 8)
 
-                    HStack(spacing: 8) {
-                        iconButton("quote.bubble", active: player.isInspectorPresented && player.inspector == .lyrics) {
-                            player.toggleLyrics()
-                        }
-                        iconButton("list.bullet", active: player.isInspectorPresented && player.inspector == .queue) {
-                            player.toggleQueue()
-                        }
+                    HStack(spacing: 5) {
+                        ZStack(alignment: .trailing) {
+                            if isVolumeExpanded {
+                                Slider(value: $player.volume, in: 0...1)
+                                    .frame(width: 78)
+                                    .controlSize(.small)
+                                    .accessibilityLabel("音量")
+                                    .transition(
+                                        .move(edge: .trailing)
+                                            .combined(with: .opacity)
+                                    )
+                            } else {
+                                HStack(spacing: 5) {
+                                    iconButton(
+                                        "quote.bubble",
+                                        active: player.isInspectorPresented && player.inspector == .lyrics
+                                    ) {
+                                        player.toggleLyrics()
+                                    }
+                                    iconButton(
+                                        "list.bullet",
+                                        active: player.isInspectorPresented && player.inspector == .queue
+                                    ) {
+                                        player.toggleQueue()
+                                    }
 #if os(macOS)
-                        PlaybackQualityMenu()
-
-                        AirPlayRoutePicker(player: player.routePlayer)
-                            .frame(width: 28, height: 28)
-                            .accessibilityLabel("隔空播放")
-                            .help("选择隔空播放设备")
+                                    AirPlayRoutePicker(player: player.routePlayer)
+                                        .frame(width: 28, height: 28)
+                                        .accessibilityLabel("隔空播放")
+                                        .help("选择隔空播放设备")
 #endif
-                        Image(systemName: "speaker.wave.2.fill")
-                            .foregroundStyle(.secondary)
-                        Slider(value: $player.volume, in: 0...1)
-                            .frame(width: 72)
+                                }
+                                .transition(.opacity)
+                            }
+                        }
+                        .frame(width: 78, height: 28, alignment: .trailing)
+                        .clipped()
+
+                        Button {
+                            withAnimation(.smooth(duration: 0.24, extraBounce: 0)) {
+                                isVolumeExpanded.toggle()
+                            }
+                        } label: {
+                            Image(systemName: volumeSymbol)
+                                .foregroundStyle(.primary)
+                                .frame(width: 20, height: 28)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(isVolumeExpanded ? "收起音量控制" : "展开音量控制")
+                        .accessibilityValue("\(Int((player.volume * 100).rounded()))%")
+                        .help(isVolumeExpanded ? "收起音量控制" : "调整音量")
                     }
-                    .frame(width: 245, alignment: .trailing)
+                    .frame(width: 103, alignment: .trailing)
+                    .animation(
+                        .smooth(duration: 0.24, extraBounce: 0),
+                        value: isVolumeExpanded
+                    )
                 }
-                .padding(.horizontal, 18)
-                .padding(.vertical, 10)
-                .frame(width: 700)
+                .padding(.horizontal, 12)
+                .padding(.top, 4)
+                .padding(.bottom, 1)
+                .frame(width: Self.fixedWidth)
                 .elkGlass()
                 .contentShape(.interaction, Capsule())
-                Color.clear.frame(width: 20).allowsHitTesting(false)
+                Color.clear.frame(width: 12).allowsHitTesting(false)
             }
-            Color.clear.frame(height: 14).allowsHitTesting(false)
+            Color.clear.frame(height: 4).allowsHitTesting(false)
         }
         .fixedSize(horizontal: false, vertical: true)
     }
 
+    @ViewBuilder
     private var centerStage: some View {
-        Button {
-            player.presentNowPlaying()
-        } label: {
-            ZStack {
-                if hoveringCenter {
-                    Image(systemName: "arrow.up.left.and.arrow.down.right")
-                        .font(.title2.weight(.semibold))
-                        .foregroundStyle(.primary)
-                        .transition(.opacity.combined(with: .scale(scale: 0.92)))
-                } else {
-                    HStack(spacing: 10) {
-                        if let track = player.currentTrack {
-                            ArtworkView(seed: track.coverSeed, url: track.coverURL, cornerRadius: 6, showsNote: false)
-                                .frame(width: 36, height: 36)
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(track.title)
-                                    .font(.headline)
-                                    .lineLimit(1)
-                                Text(track.artistName)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                            }
-                        } else {
-                            Image(systemName: "music.note")
-                                .font(.title2.weight(.semibold))
-                                .foregroundStyle(.secondary.opacity(0.85))
-                        }
+        if let track = player.currentTrack {
+            MacMiniPlayerTrackStage(track: track)
+        } else {
+            Button(action: player.presentNowPlaying) {
+                ZStack {
+                    HStack(spacing: 5) {
+                        Image(systemName: "music.note")
+                        Text("elk")
+                            .tracking(-0.6)
                     }
-                    .transition(.opacity)
+                    .foregroundStyle(.secondary.opacity(0.85))
+                    .scaleEffect(isLogoHovering ? 1.05 : 1)
+                    .brightness(isLogoHovering ? -0.12 : 0)
+
+                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                        .font(.system(size: 21, weight: .bold))
+                        .foregroundStyle(.primary)
+                        .opacity(isLogoHovering ? 1 : 0)
+                        .scaleEffect(isLogoHovering ? 1 : 0.86)
+                        .accessibilityHidden(true)
                 }
+                .font(.title2.weight(.bold))
+                .frame(maxWidth: .infinity, minHeight: 48)
+                .contentShape(Rectangle())
+                .onHover { hovering in
+                    isLogoHovering = hovering
+                }
+                .animation(.easeInOut(duration: 0.2), value: isLogoHovering)
             }
-            .frame(maxWidth: .infinity, minHeight: 36)
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+            .accessibilityLabel("打开播放页")
+            .help("打开播放页")
         }
-        .buttonStyle(.plain)
-        .onHover { hovering in
-            withAnimation(.easeInOut(duration: 0.15)) {
-                hoveringCenter = hovering
-            }
-        }
-        .help("打开播放页")
     }
 
     private var repeatSymbol: String {
         player.repeatMode == .one ? "repeat.1" : "repeat"
+    }
+
+    private var volumeSymbol: String {
+        if player.volume <= 0.001 { return "speaker.slash.fill" }
+        if player.volume < 0.34 { return "speaker.wave.1.fill" }
+        if player.volume < 0.67 { return "speaker.wave.2.fill" }
+        return "speaker.wave.3.fill"
     }
 
     private func iconButton(_ systemName: String, active: Bool = false, action: @escaping () -> Void) -> some View {
@@ -258,82 +305,501 @@ struct MacMiniPlayerView: View {
     }
 }
 
-struct LyricsInspectorView: View {
+private struct MacMiniPlayerTrackStage: View {
     @Environment(PlayerController.self) private var player
+    @Environment(LibraryCollectionStore.self) private var library
+    @Environment(\.modelContext) private var modelContext
+    @State private var isHovering = false
+    @State private var isArtworkHovering = false
+    @State private var isProgressExpanded = false
+    @State private var progressPreviewTime: TimeInterval?
+    @State private var favoriteErrorMessage = ""
+    @State private var isShowingFavoriteError = false
+
+    let track: Track
 
     var body: some View {
-        VStack {
-            Spacer()
-            Text(lyricsText)
-                .font(.title3)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .padding(24)
-            Spacer()
+        ZStack(alignment: .bottom) {
+            ZStack {
+                trackDetailsView
+                    .blur(radius: isProgressExpanded ? 3.5 : 0)
+                    .opacity(isProgressExpanded ? 0.16 : 1)
+                    .allowsHitTesting(!isProgressExpanded)
+                    .accessibilityHidden(isProgressExpanded)
+
+                progressTimingView
+                    .opacity(isProgressExpanded ? 1 : 0)
+                    .allowsHitTesting(false)
+            }
+            .frame(height: 38)
+            .frame(maxHeight: .infinity, alignment: .top)
+
+            MacPlaybackProgressView(
+                isExpanded: $isProgressExpanded,
+                previewTime: $progressPreviewTime
+            )
         }
-        .inspectorColumnWidth(300)
+        .frame(height: 44)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+        .onHover { hovering in
+            isHovering = hovering
+            if !hovering, isProgressExpanded {
+                isProgressExpanded = false
+                progressPreviewTime = nil
+            }
+        }
+        .animation(
+            .smooth(duration: 0.18, extraBounce: 0),
+            value: isFavoriteToggleVisible
+        )
+        .animation(
+            .smooth(duration: 0.18, extraBounce: 0),
+            value: isProgressExpanded
+        )
+        .alert("操作失败", isPresented: $isShowingFavoriteError) {
+            Button("好", role: .cancel) {}
+        } message: {
+            Text(favoriteErrorMessage)
+        }
     }
 
-    private var lyricsText: String {
-        if let lyrics = player.currentTrack?.lyrics, !lyrics.isEmpty {
-            return lyrics
+    private var trackDetailsView: some View {
+        HStack(alignment: .center, spacing: 9) {
+            Button(action: player.presentNowPlaying) {
+                ZStack {
+                    ArtworkView(
+                        seed: track.coverSeed,
+                        url: track.coverURL,
+                        cornerRadius: 6,
+                        showsNote: false,
+                        targetSize: 38
+                    )
+                    .scaleEffect(isArtworkHovering ? 1.06 : 1)
+                    .brightness(isArtworkHovering ? -0.14 : 0)
+
+                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                        .font(.system(size: 21, weight: .bold))
+                        .foregroundStyle(.white)
+                        .shadow(color: .black.opacity(0.75), radius: 2, y: 1)
+                        .opacity(isArtworkHovering ? 1 : 0)
+                        .scaleEffect(isArtworkHovering ? 1 : 0.86)
+                        .accessibilityHidden(true)
+                }
+                .frame(width: 38, height: 38)
+                .clipShape(.rect(cornerRadius: 6))
+                .contentShape(.rect(cornerRadius: 6))
+                .onHover { hovering in
+                    isArtworkHovering = hovering
+                }
+                .animation(.easeInOut(duration: 0.2), value: isArtworkHovering)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("打开\(track.name)的播放页")
+            .help("打开播放页")
+
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: 5) {
+                    Text(track.name)
+                        .font(.headline)
+                        .lineLimit(1)
+
+                    Button(action: toggleFavorite) {
+                        Image(systemName: track.isFavorite ? "star.fill" : "star")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(track.isFavorite ? Color.pink : Color.secondary)
+                            .frame(width: 18, height: 18)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .opacity(isFavoriteToggleVisible ? 1 : 0)
+                    .allowsHitTesting(isFavoriteToggleVisible)
+                    .accessibilityHidden(!isFavoriteToggleVisible)
+                    .accessibilityLabel(track.isFavorite ? "取消喜欢\(track.name)" : "喜欢\(track.name)")
+                    .help(track.isFavorite ? "取消喜欢" : "喜欢")
+                }
+                Text(subtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .layoutPriority(1)
+
+#if os(macOS)
+            PlaybackQualityMenu()
+            CurrentTrackActionsMenu(track: track)
+#endif
         }
-        return "播放歌曲后在这里查看歌词"
+    }
+
+    private var progressTimingView: some View {
+        HStack(spacing: 8) {
+            Text(displayedTime.mmss)
+            Spacer(minLength: 0)
+            Text("−\(remainingTime.mmss)")
+        }
+        .font(.callout.weight(.semibold).monospacedDigit())
+        .foregroundStyle(.primary)
+        .frame(maxWidth: .infinity)
+        .offset(y: 3)
+        .accessibilityHidden(true)
+    }
+
+    private var isFavoriteToggleVisible: Bool {
+        track.isFavorite || isHovering
+    }
+
+    private var displayedTime: TimeInterval {
+        progressPreviewTime ?? player.currentTime
+    }
+
+    private var remainingTime: TimeInterval {
+        max(player.duration - displayedTime, 0)
+    }
+
+    private var subtitle: String {
+        guard !track.albumName.isEmpty else { return track.artistName }
+        return "\(track.artistName) — \(track.albumName)"
+    }
+
+    private func toggleFavorite() {
+        do {
+            try library.toggleFavorite(track, in: modelContext)
+        } catch {
+            modelContext.rollback()
+            favoriteErrorMessage = error.localizedDescription
+            isShowingFavoriteError = true
+        }
+    }
+}
+
+private struct MacPlaybackProgressView: View {
+    @Environment(PlayerController.self) private var player
+    @Binding var isExpanded: Bool
+    @Binding var previewTime: TimeInterval?
+
+    private var displayedTime: TimeInterval {
+        previewTime ?? player.currentTime
+    }
+
+    private var remainingTime: TimeInterval {
+        max(player.duration - displayedTime, 0)
+    }
+
+    private var progress: Double {
+        guard player.duration > 0 else { return 0 }
+        return min(max(displayedTime / player.duration, 0), 1)
+    }
+
+    var body: some View {
+        GeometryReader { geometry in
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(Color.primary.opacity(isExpanded ? 0.24 : 0.12))
+                Capsule()
+                    .fill(Color.primary.opacity(isExpanded ? 0.95 : 0.72))
+                    .frame(width: geometry.size.width * progress)
+            }
+            .frame(height: isExpanded ? 8 : 3)
+            .frame(maxHeight: .infinity, alignment: .bottom)
+            .offset(y: isExpanded ? -2 : 0)
+            .contentShape(Rectangle())
+            .gesture(seekGesture(width: geometry.size.width))
+        }
+        .frame(height: 9)
+        .contentShape(Rectangle())
+        .onHover { hovering in
+            if hovering, !isExpanded {
+                isExpanded = true
+            }
+        }
+        .animation(.smooth(duration: 0.18, extraBounce: 0), value: isExpanded)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("播放进度")
+        .accessibilityValue("\(displayedTime.mmss)，剩余\(remainingTime.mmss)")
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment:
+                player.seek(displayedTime + 10)
+            case .decrement:
+                player.seek(displayedTime - 10)
+            @unknown default:
+                break
+            }
+        }
+    }
+
+    private func seekGesture(width: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 0)
+            .onChanged { value in
+                guard width > 0, player.duration > 0 else { return }
+                let fraction = min(max(value.location.x / width, 0), 1)
+                previewTime = player.duration * fraction
+            }
+            .onEnded { value in
+                guard width > 0, player.duration > 0 else {
+                    previewTime = nil
+                    return
+                }
+                let fraction = min(max(value.location.x / width, 0), 1)
+                player.seek(player.duration * fraction)
+                previewTime = nil
+            }
+    }
+}
+
+struct LyricsInspectorView: View {
+    var body: some View {
+        SynchronizedLyricsView()
+            .inspectorColumnWidth(300)
     }
 }
 
 struct QueueInspectorView: View {
     @Environment(PlayerController.self) private var player
-    @State private var autoPlay = false
-    @State private var crossfade = false
+    @Query(sort: \Playlist.name) private var playlists: [Playlist]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            HStack(spacing: 10) {
-                chip("infinity", "自动播放", autoPlay) { autoPlay.toggle() }
-                chip("arrow.left.arrow.right", "交叉淡化", crossfade) { crossfade.toggle() }
-            }
-
-            HStack {
-                Text("继续播放")
-                    .font(.title2.weight(.semibold))
-                Spacer()
-                Button("清除") {
-                    player.clearUpcoming()
-                }
-                .foregroundStyle(.pink)
-                .disabled(player.upcoming.isEmpty)
-            }
-
-            if player.upcoming.isEmpty {
-                Spacer()
-                Text("队列里还没有歌曲")
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity)
-                Spacer()
-            } else {
-                List {
-                    ForEach(player.upcoming) { track in
-                        TrackRow(track: track)
+        List {
+            if !player.sessionPlaybackHistory.isEmpty {
+                Section {
+                    ForEach(player.sessionPlaybackHistory) { event in
+                        InspectorQueueRow(
+                            track: event.track,
+                            placement: .history,
+                            playlists: playlists
+                        )
+                        .queueInspectorListRow()
                     }
+                } header: {
+                    sectionTitle("历史播放")
                 }
-                .listStyle(.plain)
+            }
+
+            if !player.upcoming.isEmpty {
+                Section {
+                    ForEach(player.upcoming) { track in
+                        InspectorQueueRow(
+                            track: track,
+                            placement: .upcoming,
+                            playlists: playlists
+                        )
+                        .queueInspectorListRow()
+                    }
+                } header: {
+                    HStack(spacing: 8) {
+                        Text("继续播放")
+                            .font(.headline)
+                        Spacer(minLength: 0)
+                        Button("清除", role: .destructive) {
+                            player.clearUpcoming()
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.pink)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .listRowInsets(
+                        EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0)
+                    )
+                }
             }
         }
-        .padding(20)
+        .listStyle(.plain)
+        .contentMargins(.horizontal, 0, for: .scrollContent)
+        .overlay {
+            if player.sessionPlaybackHistory.isEmpty, player.upcoming.isEmpty {
+                ContentUnavailableView(
+                    "播放队列为空",
+                    systemImage: "music.note.list",
+                    description: Text("播放过的歌曲和接下来要播放的歌曲会显示在这里。")
+                )
+            }
+        }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .inspectorColumnWidth(300)
     }
 
-    private func chip(_ systemName: String, _ title: String, _ active: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Label(title, systemImage: systemName)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 10)
-                .background(active ? Color.pink.opacity(0.2) : Color.secondary.opacity(0.12), in: Capsule())
+    private func sectionTitle(_ title: String) -> some View {
+        Text(title)
+            .font(.headline)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .listRowInsets(
+                EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0)
+            )
+    }
+}
+
+private enum InspectorQueuePlacement {
+    case history
+    case upcoming
+}
+
+private struct InspectorQueueRow: View {
+    let track: Track
+    let placement: InspectorQueuePlacement
+    let playlists: [Playlist]
+
+    @Environment(PlayerController.self) private var player
+    @Environment(LibraryCollectionStore.self) private var library
+    @Environment(\.modelContext) private var modelContext
+    @State private var errorMessage = ""
+    @State private var isShowingError = false
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Button(action: play) {
+                HStack(spacing: 10) {
+                    ArtworkView(
+                        seed: track.coverSeed,
+                        url: track.coverURL,
+                        cornerRadius: 6,
+                        showsNote: false,
+                        targetSize: 44
+                    )
+                    .frame(width: 44, height: 44)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(track.name)
+                            .font(.body.weight(.medium))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        Text(albumName)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            Menu {
+                actionsMenu
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.body.weight(.semibold))
+                    .frame(width: 28, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("更多歌曲操作")
+            .accessibilityLabel("更多歌曲操作")
         }
-        .buttonStyle(.plain)
-        .foregroundStyle(active ? Color.pink : Color.secondary)
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 4)
+        .contentShape(Rectangle())
+        .contextMenu { actionsMenu }
+        .alert("操作失败", isPresented: $isShowingError) {
+            Button("好", role: .cancel) {}
+        } message: {
+            Text(errorMessage)
+        }
+        .accessibilityElement(children: .contain)
+    }
+
+    @ViewBuilder
+    private var actionsMenu: some View {
+        Button(action: play) {
+            Label("播放", systemImage: "play.fill")
+        }
+
+        Button(action: playNext) {
+            Label("下一首播放", systemImage: "text.line.first.and.arrowtriangle.forward")
+        }
+
+        Button(action: toggleFavorite) {
+            Label(
+                track.isFavorite ? "取消喜欢" : "喜欢",
+                systemImage: track.isFavorite ? "heart.slash" : "heart"
+            )
+        }
+
+        Menu {
+            if addDestinations.isEmpty {
+                Text("没有可添加的歌单")
+                    .disabled(true)
+            } else {
+                ForEach(addDestinations) { playlist in
+                    Button(playlist.name) {
+                        add(to: playlist)
+                    }
+                }
+            }
+        } label: {
+            Label("添加到", systemImage: "text.badge.plus")
+        }
+
+        if placement == .upcoming {
+            Divider()
+            Button(role: .destructive, action: removeFromQueue) {
+                Label("从队列中移除", systemImage: "xmark")
+            }
+        }
+    }
+
+    private var albumName: String {
+        let name = track.albumName.trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.isEmpty ? "未知专辑" : name
+    }
+
+    private var addDestinations: [Playlist] {
+        library.eligibleDestinations(for: track, playlists: playlists)
+    }
+
+    private func play() {
+        switch placement {
+        case .history:
+            player.play(track, context: modelContext)
+        case .upcoming:
+            player.playFromCurrentQueue(track, context: modelContext)
+        }
+    }
+
+    private func playNext() {
+        player.playNext(track, context: modelContext)
+    }
+
+    private func toggleFavorite() {
+        do {
+            try library.toggleFavorite(track, in: modelContext)
+        } catch {
+            modelContext.rollback()
+            present(error)
+        }
+    }
+
+    private func add(to playlist: Playlist) {
+        Task { @MainActor in
+            do {
+                try await library.add(track, to: playlist, in: modelContext)
+            } catch {
+                modelContext.rollback()
+                present(error)
+            }
+        }
+    }
+
+    private func removeFromQueue() {
+        player.removeFromQueue(track)
+    }
+
+    private func present(_ error: Error) {
+        errorMessage = error.localizedDescription
+        isShowingError = true
+    }
+}
+
+private extension View {
+    func queueInspectorListRow() -> some View {
+        listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
+            .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
+            .alignmentGuide(.listRowSeparatorTrailing) { dimensions in
+                dimensions.width
+            }
     }
 }
 
@@ -440,7 +906,6 @@ struct MacNowPlayingView: View {
         .onExitCommand {
             player.dismissNowPlaying()
         }
-        .frame(minWidth: 975, minHeight: 550)
     }
 
     private var accessoryCluster: some View {
@@ -521,17 +986,17 @@ struct MacNowPlayingView: View {
 
         return VStack(alignment: .leading, spacing: 16) {
             Spacer(minLength: 24)
-            artworkCard
+            artworkCard(size: artworkSide)
                 .frame(width: artworkSide, height: artworkSide)
                 .frame(maxWidth: .infinity, alignment: .center)
             HStack(alignment: .bottom, spacing: 16) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(player.currentTrack?.title ?? "未在播放")
+                    Text(player.currentTrack?.name ?? "未在播放")
                         .font(.title2.weight(.semibold))
                         .lineLimit(1)
                         .truncationMode(.tail)
-                    if let artist = player.currentTrack?.artistName {
-                        Text(artist)
+                    if let track = player.currentTrack {
+                        Text(trackSubtitle(track))
                             .foregroundStyle(.white.opacity(0.7))
                             .lineLimit(1)
                             .truncationMode(.tail)
@@ -548,7 +1013,10 @@ struct MacNowPlayingView: View {
 
                 Spacer(minLength: 8)
 
-                PlaybackQualityMenu()
+                if let track = player.currentTrack {
+                    PlaybackQualityMenu()
+                    CurrentTrackActionsMenu(track: track)
+                }
             }
             VStack(spacing: 6) {
                 Slider(
@@ -598,10 +1066,21 @@ struct MacNowPlayingView: View {
         .frame(width: availableSize.width, height: availableSize.height, alignment: .center)
     }
 
-    private var artworkCard: some View {
+    private func trackSubtitle(_ track: Track) -> String {
+        guard !track.albumName.isEmpty else { return track.artistName }
+        return "\(track.artistName) — \(track.albumName)"
+    }
+
+    private func artworkCard(size: CGFloat) -> some View {
         Group {
             if let track = player.currentTrack {
-                ArtworkView(seed: track.coverSeed, url: track.coverURL, cornerRadius: 14, showsNote: false)
+                ArtworkView(
+                    seed: track.coverSeed,
+                    url: track.coverURL,
+                    cornerRadius: 14,
+                    showsNote: false,
+                    targetSize: size
+                )
             } else {
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
                     .fill(Color.white.opacity(0.88))
@@ -629,7 +1108,11 @@ struct MacNowPlayingView: View {
 
 struct NowPlayingView: View {
     @Environment(PlayerController.self) private var player
+    @Environment(LibraryCollectionStore.self) private var library
+    @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
+    @State private var favoriteErrorMessage = ""
+    @State private var isShowingFavoriteError = false
 
     var body: some View {
         @Bindable var player = player
@@ -652,7 +1135,8 @@ struct NowPlayingView: View {
                     seed: player.currentTrack?.coverSeed ?? "elk",
                     url: player.currentTrack?.coverURL,
                     cornerRadius: 16,
-                    showsNote: player.currentTrack == nil
+                    showsNote: player.currentTrack == nil,
+                    targetSize: 340
                 )
                 .frame(maxWidth: 340)
                 .aspectRatio(1, contentMode: .fit)
@@ -661,7 +1145,7 @@ struct NowPlayingView: View {
                 .animation(.spring(duration: 0.45), value: player.isPlaying)
 
                 VStack(spacing: 6) {
-                    Text(player.currentTrack?.title ?? "未在播放")
+                    Text(player.currentTrack?.name ?? "未在播放")
                         .font(.title.weight(.bold))
                         .multilineTextAlignment(.center)
                     Text(player.currentTrack?.artistName ?? "")
@@ -710,12 +1194,12 @@ struct NowPlayingView: View {
                 .buttonStyle(.plain)
 
                 HStack {
-                    Button {
-                        player.currentTrack?.isFavorite.toggle()
-                    } label: {
+                    Button(action: toggleFavorite) {
                         Image(systemName: player.currentTrack?.isFavorite == true ? "heart.fill" : "heart")
                             .foregroundStyle(player.currentTrack?.isFavorite == true ? Color.pink : Color.white)
                     }
+                    .disabled(player.currentTrack == nil)
+                    .accessibilityLabel(player.currentTrack?.isFavorite == true ? "取消喜欢" : "喜欢")
                     Spacer()
                     Button {
                         player.cycleRepeat()
@@ -735,13 +1219,9 @@ struct NowPlayingView: View {
                 .buttonStyle(.plain)
                 .padding(.horizontal, 12)
 
-                if let lyrics = player.currentTrack?.lyrics, !lyrics.isEmpty {
-                    Text(lyrics)
-                        .font(.title3.weight(.medium))
-                        .foregroundStyle(.white.opacity(0.9))
-                        .multilineTextAlignment(.center)
-                        .padding(.top, 8)
-                }
+                SynchronizedLyricsView()
+                    .frame(maxHeight: 180)
+                    .padding(.top, 8)
 
                 Spacer(minLength: 0)
             }
@@ -751,6 +1231,23 @@ struct NowPlayingView: View {
             ToolbarItem(placement: .cancellationAction) {
                 Button("完成") { dismiss() }
             }
+        }
+        .alert("操作失败", isPresented: $isShowingFavoriteError) {
+            Button("好", role: .cancel) {}
+        } message: {
+            Text(favoriteErrorMessage)
+        }
+        .environment(\.colorScheme, .dark)
+    }
+
+    private func toggleFavorite() {
+        guard let track = player.currentTrack else { return }
+        do {
+            try library.toggleFavorite(track, in: modelContext)
+        } catch {
+            modelContext.rollback()
+            favoriteErrorMessage = error.localizedDescription
+            isShowingFavoriteError = true
         }
     }
 }

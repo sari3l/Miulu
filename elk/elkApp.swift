@@ -6,6 +6,7 @@ struct elkApp: App {
     @State private var player: PlayerController
     @State private var search: SearchState
     @State private var accounts: MusicAccountStore
+    @State private var library: LibraryCollectionStore
 
     init() {
         let registry = MusicSourceRegistry(
@@ -14,26 +15,24 @@ struct elkApp: App {
             joox: JooxMusicService.shared
         )
         let catalog = MusicCatalogService(registry: registry)
-        _player = State(initialValue: PlayerController(catalog: catalog))
+        let library = LibraryCollectionStore(registry: registry)
+        _library = State(initialValue: library)
+        _player = State(initialValue: PlayerController(catalog: catalog, library: library))
         _search = State(initialValue: SearchState(catalog: catalog))
         _accounts = State(initialValue: MusicAccountStore(registry: registry))
     }
 
     var sharedModelContainer: ModelContainer = {
-        let schema = Schema([
-            Artist.self,
-            Album.self,
-            Track.self,
-            Playlist.self,
-            PlaylistEntry.self,
-            PlayEvent.self,
-            Genre.self,
-        ])
-        let configuration = ModelConfiguration(schema: schema, isStoredInMemoryOnly: false)
+        let schema = Schema(ElkSchema.models)
+        let configuration = ModelConfiguration(
+            "elk-v2",
+            schema: schema,
+            isStoredInMemoryOnly: false
+        )
         do {
             return try ModelContainer(for: schema, configurations: [configuration])
         } catch {
-            fatalError("Could not create ModelContainer without data loss: \(error)")
+            fatalError("Could not create the elk-v2 ModelContainer: \(error)")
         }
     }()
 
@@ -43,6 +42,7 @@ struct elkApp: App {
                 .environment(player)
                 .environment(search)
                 .environment(accounts)
+                .environment(library)
         }
 #if os(macOS)
         .windowStyle(.hiddenTitleBar)

@@ -6,6 +6,7 @@ struct ContentView: View {
     @Environment(PlayerController.self) private var player
     @Environment(SearchState.self) private var search
     @Environment(MusicAccountStore.self) private var accounts
+    @Environment(LibraryCollectionStore.self) private var library
     @State private var selection: SidebarItem? = .home
     @State private var tab: AppTab = .browse
     @State private var homePath: [Route] = []
@@ -13,11 +14,15 @@ struct ContentView: View {
     @State private var radioPath: [Route] = []
     @State private var libraryPath: [Route] = []
     @State private var searchPath: [Route] = []
+    @State private var macPath: [Route] = []
+    @State private var collectionErrorMessage = ""
+    @State private var isShowingCollectionError = false
 
     var body: some View {
         Group {
 #if os(macOS)
             macRoot
+                .frame(minWidth: 980, minHeight: 550)
 #else
             iosTabShell
 #endif
@@ -25,8 +30,22 @@ struct ContentView: View {
         .tint(.pink)
         .task {
             MockCatalog.seedIfNeeded(in: modelContext)
-            player.restore(from: modelContext)
-            await accounts.bootstrap()
+            do {
+                try library.bootstrap(in: modelContext)
+                player.restore(from: modelContext)
+                await accounts.bootstrap()
+                try await syncAccountPlaylists()
+            } catch {
+                presentCollectionError(error)
+            }
+        }
+        .task(id: accounts.activeAccounts) {
+            guard accounts.hasBootstrapped else { return }
+            do {
+                try await syncAccountPlaylists()
+            } catch {
+                presentCollectionError(error)
+            }
         }
         .sheet(item: Bindable(accounts).pendingLoginSource) { source in
             MusicLoginSheet(source: source)
@@ -36,6 +55,11 @@ struct ContentView: View {
             NowPlayingView()
         }
 #endif
+        .alert("资料库同步失败", isPresented: $isShowingCollectionError) {
+            Button("好", role: .cancel) {}
+        } message: {
+            Text(collectionErrorMessage)
+        }
         .onChange(of: search.text) { _, newValue in
             if !newValue.isEmpty {
                 selection = .search
@@ -62,36 +86,44 @@ struct ContentView: View {
     }
 #endif
 
+#if os(macOS)
     private var splitShell: some View {
         NavigationSplitView {
             SidebarView(selection: $selection)
                 .navigationSplitViewColumnWidth(200)
         } detail: {
-            NavigationStack {
+            NavigationStack(path: $macPath) {
                 detailRoot
                     .withMusicDestinations()
             }
             .toolbar {
-                ToolbarItem(placement: .principal) {
-                    SearchToolbarControls(search: search)
-                }
-                .sharedBackgroundVisibility(.hidden)
+                if showsSearchToolbar {
+                    ToolbarItem(placement: .principal) {
+                        SearchToolbarControls(search: search)
+                    }
+                    .sharedBackgroundVisibility(.hidden)
 
-                ToolbarItem(placement: .primaryAction) {
                     if search.showsSourceSwitcher {
-                        SearchSourceSwitcher(
-                            selection: Bindable(search).selectedSource,
-                            sources: search.availableSources
-                        )
+                        ToolbarItem(placement: .primaryAction) {
+                            SearchSourceSwitcher(
+                                selection: Bindable(search).selectedSource,
+                                sources: search.availableSources
+                            )
+                        }
+                        .sharedBackgroundVisibility(.hidden)
                     }
                 }
-                .sharedBackgroundVisibility(.hidden)
             }
             .overlay(alignment: .bottom) {
                 MacMiniPlayerView()
             }
         }
-        .frame(minWidth: 975, minHeight: 550)
+
+        .onChange(of: selection) {
+            if !macPath.isEmpty {
+                macPath.removeAll()
+            }
+        }
         .inspector(isPresented: Bindable(player).isInspectorPresented) {
             Group {
                 switch player.inspector {
@@ -110,6 +142,17 @@ struct ContentView: View {
                 }
             }
             .toolbarItemHidden()
+        }
+    }
+#endif
+
+    private var showsSearchToolbar: Bool {
+        guard macPath.isEmpty else { return false }
+        switch selection ?? .home {
+        case .home, .search:
+            return true
+        default:
+            return false
         }
     }
 
@@ -175,9 +218,26 @@ struct ContentView: View {
             SongsView()
         case .playlists:
             PlaylistsView()
-        case .playlist(let key):
-            PlaylistDetailView(sourceKey: key)
+        case .playlist(let localID):
+            PlaylistDetailView(
+                localID: localID,
+                onPlaylistDeleted: {
+                    selection = .playlists
+                }
+            )
         }
+    }
+
+    private func syncAccountPlaylists() async throws {
+        try await library.syncAccountPlaylists(
+            accounts: accounts.activeAccounts,
+            context: modelContext
+        )
+    }
+
+    private func presentCollectionError(_ error: Error) {
+        collectionErrorMessage = error.localizedDescription
+        isShowingCollectionError = true
     }
 }
 
@@ -200,10 +260,18 @@ private struct SearchToolbarControls: View {
 
 struct SidebarView: View {
     @Binding var selection: SidebarItem?
-    @Query(sort: \Playlist.title) private var playlists: [Playlist]
+    @Environment(LibraryCollectionStore.self) private var library
+    @Environment(MusicAccountStore.self) private var accounts
+    @Environment(\.modelContext) private var modelContext
+    @Query(sort: \Playlist.name) private var playlists: [Playlist]
+    @State private var isCreatingPlaylist = false
+    @State private var errorMessage = ""
+    @State private var isShowingError = false
 
     var body: some View {
         List(selection: $selection) {
+            Label("搜索", systemImage: "magnifyingglass")
+                .tag(SidebarItem.search)
             Label("主页", systemImage: "house")
                 .tag(SidebarItem.home)
             Label("电台", systemImage: "dot.radiowaves.left.and.right")
@@ -220,18 +288,146 @@ struct SidebarView: View {
                     .tag(SidebarItem.songs)
             }
 
-            Section("播放列表") {
+            if !systemPlaylists.isEmpty {
+                Section("系统列表") {
+                    ForEach(systemPlaylists) { playlist in
+                        Label(playlist.name, systemImage: systemImage(for: playlist))
+                            .tag(SidebarItem.playlist(playlist.localID))
+                    }
+                }
+            }
+
+            Section {
                 Label("所有播放列表", systemImage: "square.grid.2x2")
                     .tag(SidebarItem.playlists)
-                ForEach(playlists.filter { $0.kind != .radio && $0.isInLibrary }) { playlist in
-                    Label(playlist.title, systemImage: "music.note.list")
-                        .tag(SidebarItem.playlist(playlist.sourceKey))
+                ForEach(localPlaylists) { playlist in
+                    Label(playlist.name, systemImage: "music.note.list")
+                        .tag(SidebarItem.playlist(playlist.localID))
+                        .contextMenu {
+                            if canDelete(playlist) {
+                                Button("删除播放列表", systemImage: "trash", role: .destructive) {
+                                    delete(playlist)
+                                }
+                            }
+                        }
                 }
+            } header: {
+                HStack {
+                    Text("本地播放列表")
+                    Spacer()
+                    Button {
+                        isCreatingPlaylist = true
+                    } label: {
+                        Image(systemName: "plus")
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("新建本地播放列表")
+                }
+            }
+
+            ForEach(accountSources, id: \.self) { source in
+                AccountPlaylistSidebarSection(
+                    source: source,
+                    playlists: accountPlaylists(for: source)
+                )
             }
         }
         .listStyle(.sidebar)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             AccountFooter()
+        }
+        .sheet(isPresented: $isCreatingPlaylist) {
+            CreateLocalPlaylistSheet { playlist in
+                selection = .playlist(playlist.localID)
+            }
+        }
+        .alert("操作失败", isPresented: $isShowingError) {
+            Button("好", role: .cancel) {}
+        } message: {
+            Text(errorMessage)
+        }
+    }
+
+    private var systemPlaylists: [Playlist] {
+        playlists
+            .filter(\.isSystemCollection)
+            .sorted { lhs, rhs in
+                if lhs.kind == rhs.kind { return lhs.name < rhs.name }
+                return lhs.kind == .favorites
+            }
+    }
+
+    private var localPlaylists: [Playlist] {
+        playlists.filter {
+            $0.ownership == .local
+                && $0.kind == .playlist
+                && !$0.isSystemCollection
+                && $0.isEditable
+        }
+    }
+
+    private var accountSources: [CatalogSource] {
+        let present = Set(playlists.lazy.filter { $0.ownership == .account }.map(\.source))
+        return accounts.loggedInSources.filter(present.contains)
+    }
+
+    private func accountPlaylists(for source: CatalogSource) -> [Playlist] {
+        playlists.filter { $0.ownership == .account && $0.source == source }
+    }
+
+    private func systemImage(for playlist: Playlist) -> String {
+        switch playlist.kind {
+        case .favorites: "star.fill"
+        case .recentlyPlayed: "clock.arrow.circlepath"
+        default: "music.note.list"
+        }
+    }
+
+    private func canDelete(_ playlist: Playlist) -> Bool {
+        playlist.ownership == .local
+            && playlist.kind == .playlist
+            && !playlist.isSystemCollection
+            && playlist.isEditable
+    }
+
+    private func delete(_ playlist: Playlist) {
+        do {
+            let wasSelected = selection == .playlist(playlist.localID)
+            try library.deleteLocalPlaylist(playlist, in: modelContext)
+            if wasSelected { selection = .playlists }
+        } catch {
+            errorMessage = error.localizedDescription
+            isShowingError = true
+        }
+    }
+}
+
+private struct AccountPlaylistSidebarSection: View {
+    let source: CatalogSource
+    let playlists: [Playlist]
+    @State private var isExpanded = true
+
+    var body: some View {
+        Section("\(source.displayName)账号", isExpanded: $isExpanded) {
+            ForEach(playlists) { playlist in
+                HStack(spacing: 8) {
+                    ArtworkView(
+                        seed: playlist.coverSeed,
+                        url: playlist.pictureID,
+                        cornerRadius: 4,
+                        showsNote: false,
+                        fallbackSystemImage: "music.note",
+                        targetSize: 18
+                    )
+                    .frame(width: 18, height: 18)
+                    .accessibilityHidden(true)
+
+                    Text(playlist.name)
+                        .lineLimit(1)
+                }
+                .tag(SidebarItem.playlist(playlist.localID))
+                .accessibilityLabel("\(playlist.name)，来源\(source.displayName)")
+            }
         }
     }
 }
@@ -256,9 +452,7 @@ struct AccountFooter: View {
                 Group {
                     if let avatar = accounts.primaryAccount?.avatarURL,
                        let url = URL(string: avatar) {
-                        AsyncImage(url: url) { image in
-                            image.resizable().scaledToFill()
-                        } placeholder: {
+                        CachedRemoteImage(url: url, targetSize: 28) {
                             accountPlaceholder
                         }
                     } else {
@@ -300,56 +494,5 @@ struct AccountFooter: View {
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
             }
-    }
-}
-
-#Preview {
-    let registry = MusicSourceRegistry(
-        netease: PreviewMusicSourceService(source: .netease),
-        qq: PreviewMusicSourceService(source: .qq),
-        joox: PreviewCatalogSourceService(source: .joox)
-    )
-    let catalog = MusicCatalogService(registry: registry)
-    let configuration = ModelConfiguration(isStoredInMemoryOnly: true)
-    let container = try! ModelContainer(
-        for: Artist.self, Album.self, Track.self, Playlist.self, PlaylistEntry.self, PlayEvent.self, Genre.self,
-        configurations: configuration
-    )
-    MockCatalog.seedIfNeeded(in: container.mainContext)
-    return ContentView()
-        .modelContainer(container)
-        .environment(PlayerController(catalog: catalog))
-        .environment(MusicAccountStore(registry: registry))
-        .environment(SearchState(catalog: catalog))
-}
-
-nonisolated private struct PreviewCatalogSourceService: MusicCatalogSourceService {
-    let source: CatalogSource
-
-    func search(_ query: String, limit: Int) async throws -> [CatalogSearchTrack] { [] }
-}
-
-nonisolated private struct PreviewMusicSourceService: MusicSourceService {
-    let source: CatalogSource
-    var supportedLoginMethods: [MusicLoginMethod] {
-        source == .qq ? [.wechat, .qq] : [.serviceApp]
-    }
-
-    func restoreAccount() async -> MusicSourceAccount? { nil }
-
-    func beginQRCodeLogin(method: MusicLoginMethod) async throws -> MusicLoginTicket {
-        throw MusicServiceError.sourceUnavailable
-    }
-
-    func pollQRCodeLogin(_ ticket: MusicLoginTicket) async throws -> MusicLoginState {
-        throw MusicServiceError.sourceUnavailable
-    }
-
-    func logout() async {}
-
-    func search(_ query: String, limit: Int) async throws -> [CatalogSearchTrack] { [] }
-
-    func streamURL(for request: CatalogPlaybackRequest) async throws -> URL {
-        throw MusicServiceError.streamUnavailable
     }
 }

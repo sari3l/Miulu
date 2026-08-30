@@ -1,6 +1,6 @@
 import Foundation
 
-nonisolated struct CatalogSearchTrack: Identifiable, Hashable, Sendable {
+nonisolated struct MusicTrackSnapshot: Identifiable, Hashable, Sendable {
     let source: CatalogSource
     let catalogID: String
     let playbackID: String
@@ -50,7 +50,7 @@ nonisolated struct CatalogSearchTrack: Identifiable, Hashable, Sendable {
 
 nonisolated struct SourceSearchResult: Identifiable, Equatable, Sendable {
     let source: CatalogSource
-    let tracks: [CatalogSearchTrack]
+    let tracks: [MusicTrackSnapshot]
     let errorMessage: String?
 
     var id: CatalogSource { source }
@@ -111,6 +111,58 @@ nonisolated struct MusicCatalogService: Sendable {
             throw MusicServiceError.sourceUnavailable
         }
         return try await service.streamURL(for: request)
+    }
+
+    func lyrics(for request: CatalogLyricsRequest) async throws -> SourceLyrics {
+        try Task.checkCancellation()
+
+        switch request.source {
+        case .netease, .qq:
+            if let officialService = registry.officialLyricsService(for: request.source) {
+                do {
+                    let official = try await officialService.lyrics(for: request)
+                    try Task.checkCancellation()
+                    if let normalized = normalizedLyrics(official) {
+                        return normalized
+                    }
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    // Official failures deliberately continue through the
+                    // same UnblockService fallback used by Joox.
+                    try Task.checkCancellation()
+                }
+            }
+        case .joox:
+            break
+        case .mock, .spotify:
+            // Local embedded lyrics are owned by PlayerController. This
+            // catalog layer must not reinterpret or refetch them.
+            throw MusicServiceError.sourceUnavailable
+        }
+
+        guard let fallback = try await UnblockService.resolveLyrics(
+            UnblockLyricsQuery(request)
+        ) else {
+            throw MusicServiceError.lyricsUnavailable
+        }
+        return SourceLyrics(
+            original: fallback.original,
+            translated: fallback.translated,
+            provenance: .pyncmd
+        )
+    }
+
+    private func normalizedLyrics(_ lyrics: SourceLyrics) -> SourceLyrics? {
+        let original = lyrics.original.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !original.isEmpty else { return nil }
+        let trimmedTranslation = lyrics.translated?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return SourceLyrics(
+            original: original,
+            translated: trimmedTranslation.flatMap { $0.isEmpty ? nil : $0 },
+            provenance: lyrics.provenance
+        )
     }
 
     private func sourceOrder(_ source: CatalogSource) -> Int {

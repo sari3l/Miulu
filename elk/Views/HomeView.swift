@@ -4,10 +4,17 @@ import SwiftData
 struct HomeView: View {
     @Environment(PlayerController.self) private var player
     @Environment(\.modelContext) private var modelContext
-    @Query(sort: \PlayEvent.playedAt, order: .reverse) private var recents: [PlayEvent]
-    @Query(filter: #Predicate<Playlist> { $0.isFeatured == true }, sort: \Playlist.title)
+    @Query private var recentPlaylists: [Playlist]
+    @Query(filter: #Predicate<Playlist> { $0.isFeatured == true }, sort: \Playlist.name)
     private var featured: [Playlist]
     @Query(sort: \Album.addedAt, order: .reverse) private var albums: [Album]
+
+    init() {
+        let recentlyPlayed = PlaylistKind.recentlyPlayed.rawValue
+        _recentPlaylists = Query(
+            filter: #Predicate<Playlist> { $0.kindRaw == recentlyPlayed }
+        )
+    }
 
     var body: some View {
         ScrollView {
@@ -25,38 +32,43 @@ struct HomeView: View {
 
                 Shelf(title: "最近播放", items: recentTracks) { track in
                     Button {
-                        player.play(track, in: track.album?.orderedTracks ?? [track], context: modelContext)
+                        player.play(
+                            track,
+                            in: recentTracks,
+                            context: modelContext,
+                            originPlaylist: recentPlaylist
+                        )
                     } label: {
                         MediaCard(
-                            title: track.title,
+                            title: track.name,
                             subtitle: track.artistName,
                             seed: track.coverSeed,
                             url: track.coverURL
                         )
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("播放\(track.title)，\(track.artistName)")
+                    .accessibilityLabel("播放\(track.name)，\(track.artistName)")
                 }
 
                 Shelf(title: "为你精选", items: featured.filter { $0.kind != .radio }) { playlist in
-                    NavigationLink(value: Route.playlist(playlist.sourceKey)) {
+                    NavigationLink(value: Route.playlist(playlist.localID)) {
                         MediaCard(
-                            title: playlist.title,
-                            subtitle: playlist.subtitle,
-                            seed: playlist.artworkSeed,
-                            url: playlist.artworkURL
+                            title: playlist.name,
+                            subtitle: playlist.descriptionText,
+                            seed: playlist.coverSeed,
+                            url: playlist.pictureID
                         )
                     }
                     .buttonStyle(.plain)
                 }
 
                 Shelf(title: "新专速递", items: Array(albums.prefix(10))) { album in
-                    NavigationLink(value: Route.album(album.sourceKey)) {
+                    NavigationLink(value: Route.album(album.localID)) {
                         MediaCard(
-                            title: album.title,
+                            title: album.name,
                             subtitle: album.artistName,
-                            seed: album.artworkSeed,
-                            url: album.artworkURL
+                            seed: albumArtworkSeed(album),
+                            url: album.pictureID
                         )
                     }
                     .buttonStyle(.plain)
@@ -168,19 +180,32 @@ struct HomeView: View {
     }
 
     private func startListening() {
-        let mix = featured.first { $0.kind != .radio }
-        let tracks = mix?.orderedTracks ?? []
-        guard let track = tracks.first ?? recentTracks.first else { return }
-        player.play(track, in: tracks.isEmpty ? [track] : tracks, context: modelContext)
+        if let mix = featured.first(where: { $0.kind != .radio }),
+           let track = mix.orderedTracks.first
+        {
+            player.play(
+                track,
+                in: mix.orderedTracks,
+                context: modelContext,
+                originPlaylist: mix
+            )
+        } else if let track = recentTracks.first {
+            player.play(
+                track,
+                in: recentTracks,
+                context: modelContext,
+                originPlaylist: recentPlaylist
+            )
+        }
     }
 #endif
 
+    private var recentPlaylist: Playlist? {
+        recentPlaylists.first
+    }
+
     private var recentTracks: [Track] {
-        var seen = Set<String>()
-        return recents.compactMap { event in
-            guard let track = event.track, seen.insert(track.sourceKey).inserted else { return nil }
-            return track
-        }
+        recentPlaylist?.orderedEntries.compactMap(\.track) ?? []
     }
 
     private var greeting: String {

@@ -47,10 +47,87 @@ nonisolated struct CatalogPlaybackRequest: Equatable, Sendable {
 
     init(_ track: Track) {
         source = track.source
-        playbackID = track.externalID
-        title = track.title
-        artistName = track.artistName
+        playbackID = track.playbackID
+        title = track.name
+        artistName = track.artistNames.isEmpty
+            ? "未知艺人"
+            : track.artistNames.joined(separator: " / ")
         duration = track.duration
+    }
+}
+
+nonisolated struct CatalogLyricsRequest: Equatable, Sendable {
+    let source: CatalogSource
+    let lyricID: String?
+    let playbackID: String
+
+    init(source: CatalogSource, lyricID: String?, playbackID: String) {
+        self.source = source
+        self.lyricID = lyricID
+        self.playbackID = playbackID
+    }
+
+    init(_ track: Track) {
+        source = track.source
+        let trimmedPlaybackID = track.playbackID
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedLyricID = track.lyricID?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        lyricID = trimmedLyricID.flatMap { $0.isEmpty ? nil : $0 }
+            ?? trimmedPlaybackID
+        playbackID = trimmedPlaybackID
+    }
+}
+
+nonisolated enum SourceLyricsProvenance: String, Equatable, Sendable {
+    case official
+    case pyncmd
+}
+
+nonisolated struct SourceLyrics: Equatable, Sendable {
+    let original: String
+    let translated: String?
+    let provenance: SourceLyricsProvenance
+}
+
+nonisolated struct MusicPlaylistSnapshot: Identifiable, Equatable, Sendable {
+    let source: CatalogSource
+    let externalID: String
+    /// Provider-specific identifier used for playlist mutations. QQ Music,
+    /// for example, reads a playlist by `tid` but mutates it by `dirId`.
+    let mutationID: String?
+    let title: String
+    let subtitle: String
+    let artworkURL: String?
+    let trackCount: Int
+    let ownerAccountID: String
+    let kind: PlaylistKind
+    let isEditable: Bool
+
+    var id: String { "\(source.rawValue):playlist:\(externalID)" }
+
+    init(
+        source: CatalogSource,
+        externalID: String,
+        mutationID: String? = nil,
+        title: String,
+        subtitle: String,
+        artworkURL: String?,
+        trackCount: Int,
+        ownerAccountID: String,
+        kind: PlaylistKind = .playlist,
+        isEditable: Bool
+    ) {
+        self.source = source
+        self.externalID = externalID
+        self.mutationID = mutationID
+        self.title = title
+        self.subtitle = subtitle
+        self.artworkURL = artworkURL
+        self.trackCount = trackCount
+        self.ownerAccountID = ownerAccountID
+        self.kind = kind
+        self.isEditable = isEditable
     }
 }
 
@@ -60,6 +137,8 @@ nonisolated enum MusicServiceError: LocalizedError, Sendable {
     case loginExpired
     case sourceUnavailable
     case streamUnavailable
+    case lyricsUnavailable
+    case transientNetwork(String)
     case requestFailed(String)
 
     var errorDescription: String? {
@@ -74,6 +153,10 @@ nonisolated enum MusicServiceError: LocalizedError, Sendable {
             "该音乐来源暂时不可用"
         case .streamUnavailable:
             "该歌曲当前没有可用播放地址"
+        case .lyricsUnavailable:
+            "该歌曲当前没有可用歌词"
+        case .transientNetwork(let message):
+            message
         case .requestFailed(let message):
             message
         }
@@ -105,7 +188,7 @@ actor MusicSessionEventBus {
 nonisolated protocol MusicCatalogSourceService: Sendable {
     var source: CatalogSource { get }
 
-    func search(_ query: String, limit: Int) async throws -> [CatalogSearchTrack]
+    func search(_ query: String, limit: Int) async throws -> [MusicTrackSnapshot]
 }
 
 /// Official playback capability. Joox deliberately does not conform: its
@@ -114,6 +197,14 @@ nonisolated protocol MusicOfficialPlaybackService: Sendable {
     var source: CatalogSource { get }
 
     func streamURL(for request: CatalogPlaybackRequest) async throws -> URL
+}
+
+/// Official lyric capability. CatalogService owns the fallback policy so
+/// providers only need to return their source's raw lyric response.
+nonisolated protocol MusicOfficialLyricsService: Sendable {
+    var source: CatalogSource { get }
+
+    func lyrics(for request: CatalogLyricsRequest) async throws -> SourceLyrics
 }
 
 /// Account capability. Keeping this separate prevents catalog-only sources
@@ -128,11 +219,22 @@ nonisolated protocol MusicAccountService: Sendable {
     func logout() async
 }
 
+nonisolated protocol MusicAccountPlaylistService: Sendable {
+    var source: CatalogSource { get }
+
+    func playlists(for account: MusicSourceAccount) async throws -> [MusicPlaylistSnapshot]
+    func playlistTracks(id: String) async throws -> [MusicTrackSnapshot]
+    func addTrack(id: String, to playlistID: String) async throws
+    func removeTrack(id: String, from playlistID: String) async throws
+}
+
 /// Full source service used by NetEase and QQ Music.
 nonisolated protocol MusicSourceService:
     MusicCatalogSourceService,
     MusicOfficialPlaybackService,
-    MusicAccountService
+    MusicOfficialLyricsService,
+    MusicAccountService,
+    MusicAccountPlaylistService
 {}
 
 nonisolated struct MusicSourceRegistry: Sendable {
@@ -170,9 +272,30 @@ nonisolated struct MusicSourceRegistry: Sendable {
         }
     }
 
+    func accountPlaylistService(
+        for source: CatalogSource
+    ) -> (any MusicAccountPlaylistService)? {
+        switch source {
+        case .netease: netease
+        case .qq: qq
+        case .mock, .joox, .spotify: nil
+        }
+    }
+
     func officialPlaybackService(
         for source: CatalogSource
     ) -> (any MusicOfficialPlaybackService)? {
+        switch source {
+        case .netease: netease
+        case .qq: qq
+        case .mock, .joox, .spotify: nil
+        }
+    }
+
+
+    func officialLyricsService(
+        for source: CatalogSource
+    ) -> (any MusicOfficialLyricsService)? {
         switch source {
         case .netease: netease
         case .qq: qq

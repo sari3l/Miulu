@@ -4,32 +4,40 @@ import SwiftData
 @MainActor
 enum CatalogSearchImporter {
     static func track(
-        from result: CatalogSearchTrack,
+        from result: MusicTrackSnapshot,
         in context: ModelContext
     ) throws -> Track {
-        let sourceKey = "\(result.source.rawValue):track:\(result.playbackID)"
+        let sourceRaw = result.source.rawValue
+        let playbackID = result.playbackID
         let descriptor = FetchDescriptor<Track>(
-            predicate: #Predicate { $0.sourceKey == sourceKey }
+            predicate: #Predicate {
+                $0.sourceRaw == sourceRaw && $0.playbackID == playbackID
+            }
         )
         let artists = try artistModels(from: result, in: context)
 
         if let existing = try context.fetch(descriptor).first {
-            existing.title = result.title
+            existing.providerID = result.catalogID
+            existing.name = result.title
+            existing.artistNames = result.artists
             existing.duration = result.duration
-            existing.artworkSeed = result.title
-            existing.artworkURL = result.artworkReference
+            existing.pictureID = result.artworkReference
+            existing.albumName = result.album
+            existing.lyricID = result.lyricID
             existing.artists = artists
-            existing.isInLibrary = false
             return existing
         }
 
         let track = Track(
             source: result.source,
-            externalID: result.playbackID,
-            title: result.title,
+            providerID: result.catalogID,
+            playbackID: result.playbackID,
+            name: result.title,
+            artistNames: result.artists,
+            albumName: result.album,
+            pictureID: result.artworkReference,
+            lyricID: result.lyricID,
             duration: result.duration,
-            artworkSeed: result.title,
-            artworkURL: result.artworkReference,
             isInLibrary: false,
             artists: artists
         )
@@ -38,16 +46,18 @@ enum CatalogSearchImporter {
     }
 
     private static func artistModels(
-        from result: CatalogSearchTrack,
+        from result: MusicTrackSnapshot,
         in context: ModelContext
     ) throws -> [Artist] {
         try result.artists.enumerated().map { index, name in
             // The public search response has no provider artist id. Keep the
             // fallback track-scoped so equal display names are never conflated.
-            let externalID = "search-track:\(result.playbackID):artist:\(index)"
-            let sourceKey = "\(result.source.rawValue):artist:\(externalID)"
+            let providerID = "search-track:\(result.playbackID):artist:\(index)"
+            let sourceRaw = result.source.rawValue
             let descriptor = FetchDescriptor<Artist>(
-                predicate: #Predicate { $0.sourceKey == sourceKey }
+                predicate: #Predicate {
+                    $0.sourceRaw == sourceRaw && $0.providerID == providerID
+                }
             )
             if let existing = try context.fetch(descriptor).first {
                 existing.name = name
@@ -56,7 +66,7 @@ enum CatalogSearchImporter {
 
             let artist = Artist(
                 source: result.source,
-                externalID: externalID,
+                providerID: providerID,
                 name: name,
                 isInLibrary: false
             )

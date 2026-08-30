@@ -19,6 +19,28 @@ enum MacChrome: Equatable {
     case nowPlaying
 }
 
+enum LyricsState: Equatable {
+    case idle
+    case loading
+    case loaded
+    case unavailable
+    case error(String)
+}
+
+struct PlaybackQueueOrigin: Equatable, Sendable {
+    let playlistLocalID: UUID?
+}
+
+struct SessionPlaybackHistoryEvent: Identifiable {
+    let id: UUID
+    let track: Track
+
+    init(id: UUID = UUID(), track: Track) {
+        self.id = id
+        self.track = track
+    }
+}
+
 /// Internal provenance of the active stream. Unlock is a fallback pipeline,
 /// never a user-selectable catalog or playback source.
 enum PlaybackRoute: Equatable, Sendable {
@@ -70,6 +92,8 @@ final class PlayerController {
     var currentTrack: Track?
     var queue: [Track] = []
     var queueIndex: Int = 0
+    var queueOrigin: PlaybackQueueOrigin?
+    private(set) var sessionPlaybackHistory: [SessionPlaybackHistoryEvent] = []
     var isPlaying = false
     var currentTime: TimeInterval = 0
     var isShuffled = false
@@ -89,6 +113,9 @@ final class PlayerController {
     var actualBitrate: Int?
     var activeStreamSize: Int64?
     var isSwitchingQuality = false
+    var lyricsState: LyricsState = .idle
+    var lyricsDocument: LyricsDocument?
+    var activeLyricsLineID: LyricsLine.ID?
     var preferredQuality: PlaybackQuality = .hiRes {
         didSet {
             guard preferredQuality != oldValue else { return }
@@ -101,23 +128,30 @@ final class PlayerController {
 
     private let engine = AVPlayer()
     @ObservationIgnored private let catalog: MusicCatalogService
+    @ObservationIgnored private let library: LibraryCollectionStore
+    @ObservationIgnored private var modelContext: ModelContext?
     var routePlayer: AVPlayer { engine }
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
     private var failedEndObserver: NSObjectProtocol?
     private var itemStatusObservation: NSKeyValueObservation?
     private var resolveTask: Task<Void, Never>?
+    private var lyricsTask: Task<Void, Never>?
     private var qualitySwitchTask: Task<Void, Never>?
     private var qualitySwitchToken: UUID?
     private var resolveGeneration = 0
+    private var lyricsGeneration = 0
+    private var recentRecordedGeneration: Int?
     private var runtimeFallbackGeneration: Int?
     private var activeItemToken: UUID?
     private var itemDuration: TimeInterval = 0
+    private var currentOccurrenceDidStart = false
 
     var isUsingUnlock: Bool { activePlaybackRoute == .unlock }
 
-    init(catalog: MusicCatalogService) {
+    init(catalog: MusicCatalogService, library: LibraryCollectionStore) {
         self.catalog = catalog
+        self.library = library
         let defaults = UserDefaults.standard
         if let rawQuality = defaults.object(forKey: Self.preferredQualityKey) as? NSNumber,
            let storedQuality = PlaybackQuality(rawValue: rawQuality.intValue) {
@@ -134,6 +168,7 @@ final class PlayerController {
                 let seconds = time.seconds
                 if seconds.isFinite {
                     self.currentTime = seconds
+                    self.updateActiveLyricsLine(at: seconds)
                 }
                 let itemSeconds = self.engine.currentItem?.duration.seconds ?? 0
                 if itemSeconds.isFinite, itemSeconds > 0 {
@@ -165,6 +200,10 @@ final class PlayerController {
         return Array(queue[next...])
     }
 
+    var queueOriginPlaylistID: UUID? {
+        queueOrigin?.playlistLocalID
+    }
+
     func toggleLyrics() {
         if inspector == .lyrics, isInspectorPresented {
             isInspectorPresented = false
@@ -192,12 +231,20 @@ final class PlayerController {
     }
 
     func clearUpcoming() {
-        guard queue.indices.contains(queueIndex) else {
-            queue = []
+        guard let currentTrack else {
+            queue.removeAll()
             queueIndex = 0
             return
         }
-        queue = Array(queue.prefix(queueIndex + 1))
+
+        guard queue.indices.contains(queueIndex),
+              queue[queueIndex].localID == currentTrack.localID
+        else {
+            queue = [currentTrack]
+            queueIndex = 0
+            return
+        }
+        queue.removeSubrange((queueIndex + 1)..<queue.endIndex)
     }
 
     var duration: TimeInterval {
@@ -217,13 +264,80 @@ final class PlayerController {
         return ""
     }
 
-    func play(_ track: Track, in queue: [Track] = [], context: ModelContext) {
-        let resolved = queue.isEmpty ? [track] : queue
-        currentTrack = track
-        self.queue = resolved
-        queueIndex = resolved.firstIndex(where: { $0.sourceKey == track.sourceKey }) ?? 0
-        context.insert(PlayEvent(playedAt: .now, track: track))
+    func play(
+        _ track: Track,
+        in queue: [Track] = [],
+        context: ModelContext,
+        originPlaylist: Playlist? = nil
+    ) {
+        modelContext = context
+        transitionCurrentTrack(to: track)
+
+        if queue.isEmpty {
+            self.queue = [track]
+            queueIndex = 0
+            queueOrigin = PlaybackQueueOrigin(playlistLocalID: nil)
+            startPlayback()
+            return
+        }
+
+        self.queue = queue
+        if let selectedIndex = self.queue.firstIndex(where: { $0.localID == track.localID }) {
+            queueIndex = selectedIndex
+        } else {
+            self.queue.insert(track, at: 0)
+            queueIndex = 0
+        }
+        queueOrigin = PlaybackQueueOrigin(playlistLocalID: originPlaylist?.localID)
         startPlayback()
+    }
+
+    func playFromCurrentQueue(_ track: Track, context: ModelContext) {
+        modelContext = context
+        guard let index = queue.firstIndex(where: { $0.localID == track.localID }) else {
+            play(track, context: context)
+            return
+        }
+        transitionCurrentTrack(to: track)
+        queueIndex = index
+        startPlayback()
+    }
+
+    func playNext(_ track: Track, context: ModelContext) {
+        modelContext = context
+        guard let currentTrack else {
+            play(track, context: context)
+            return
+        }
+        guard track.localID != currentTrack.localID else { return }
+
+        if !queue.indices.contains(queueIndex)
+            || queue[queueIndex].localID != currentTrack.localID
+        {
+            queue = [currentTrack]
+            queueIndex = 0
+        }
+
+        let insertionIndex = queueIndex + 1
+        let prefix = queue.prefix(insertionIndex)
+        let deduplicatedUpcoming = queue.dropFirst(insertionIndex).filter {
+            $0.localID != track.localID
+        }
+        queue = Array(prefix) + [track] + deduplicatedUpcoming
+    }
+
+    func removeFromQueue(_ track: Track) {
+        removeFromQueue(localID: track.localID)
+    }
+
+    func removeFromQueue(localID: UUID) {
+        guard queue.indices.contains(queueIndex) else {
+            clearUpcoming()
+            return
+        }
+        let upcomingStart = queueIndex + 1
+        queue = Array(queue.prefix(upcomingStart))
+            + queue.dropFirst(upcomingStart).filter { $0.localID != localID }
     }
 
     /// Stores the pyncmd quality preference. If the active item already uses pyncmd,
@@ -239,7 +353,7 @@ final class PlayerController {
         else { return }
 
         let generation = resolveGeneration
-        let trackSourceKey = track.sourceKey
+        let trackLocalID = track.localID
         let request = CatalogPlaybackRequest(track)
         let query = UnblockQuery(track)
         let cachedURL = track.source == .mock
@@ -275,7 +389,7 @@ final class PlayerController {
             }
             guard generation == resolveGeneration,
                   itemToken == activeItemToken,
-                  currentTrack?.sourceKey == trackSourceKey,
+                  currentTrack?.localID == trackLocalID,
                   isUsingUnlock,
                   !Task.isCancelled,
                   qualitySwitchToken == switchToken
@@ -291,7 +405,7 @@ final class PlayerController {
                 fallbackQuery: query,
                 cachedURL: cachedURL,
                 generation: generation,
-                trackSourceKey: trackSourceKey,
+                trackLocalID: trackLocalID,
                 switchToken: switchToken
             )
         }
@@ -305,7 +419,7 @@ final class PlayerController {
         } else if engine.currentItem == nil {
             startPlayback()
         } else {
-            engine.play()
+            playEngine()
             isPlaying = true
         }
     }
@@ -315,17 +429,17 @@ final class PlayerController {
         switch repeatMode {
         case .one:
             seek(0)
-            engine.play()
+            playEngine()
             isPlaying = true
         case .all, .off:
             let nextIndex = queueIndex + 1
             if nextIndex < queue.count {
                 queueIndex = nextIndex
-                currentTrack = queue[nextIndex]
+                transitionCurrentTrack(to: queue[nextIndex])
                 startPlayback()
             } else if repeatMode == .all {
                 queueIndex = 0
-                currentTrack = queue[0]
+                transitionCurrentTrack(to: queue[0])
                 startPlayback()
             } else {
                 isPlaying = false
@@ -344,7 +458,7 @@ final class PlayerController {
         let prev = queueIndex - 1
         if prev >= 0 {
             queueIndex = prev
-            currentTrack = queue[prev]
+            transitionCurrentTrack(to: queue[prev])
             startPlayback()
         } else {
             seek(0)
@@ -354,6 +468,7 @@ final class PlayerController {
     func seek(_ time: TimeInterval) {
         let clamped = min(max(time, 0), duration)
         currentTime = clamped
+        updateActiveLyricsLine(at: clamped)
         engine.seek(
             to: CMTime(seconds: clamped, preferredTimescale: 600),
             toleranceBefore: .zero,
@@ -370,17 +485,18 @@ final class PlayerController {
     }
 
     func restore(from context: ModelContext) {
+        modelContext = context
         guard currentTrack == nil else { return }
-        var descriptor = FetchDescriptor<PlayEvent>(
-            sortBy: [SortDescriptor(\.playedAt, order: .reverse)]
-        )
-        descriptor.fetchLimit = 1
-        guard let event = try? context.fetch(descriptor).first, let track = event.track else { return }
-        currentTrack = track
+        guard let recent = try? library.recentPlaylist(in: context),
+              let track = recent.orderedTracks.first
+        else { return }
+        transitionCurrentTrack(to: track)
         queue = [track]
         queueIndex = 0
+        queueOrigin = PlaybackQueueOrigin(playlistLocalID: recent.localID)
         currentTime = 0
         isPlaying = false
+        beginLyricsLoad(for: track, context: context)
     }
 
     private func startPlayback() {
@@ -389,8 +505,10 @@ final class PlayerController {
         resolveTask?.cancel()
         resolveGeneration += 1
         let generation = resolveGeneration
+        recordRecentIfNeeded(track, generation: generation)
         currentTime = 0
         itemDuration = track.duration
+        beginLyricsLoad(for: track, context: modelContext)
         isPlaying = true
         isResolving = true
         playbackProvenance = nil
@@ -417,6 +535,130 @@ final class PlayerController {
                 generation: generation
             )
         }
+    }
+
+    private func recordRecentIfNeeded(_ track: Track, generation: Int) {
+        guard recentRecordedGeneration != generation,
+              let modelContext
+        else { return }
+        recentRecordedGeneration = generation
+        _ = try? library.recordRecent(track, in: modelContext)
+    }
+
+    private func beginLyricsLoad(for track: Track, context: ModelContext?) {
+        lyricsTask?.cancel()
+        lyricsTask = nil
+        lyricsGeneration += 1
+        let generation = lyricsGeneration
+        let trackLocalID = track.localID
+        activeLyricsLineID = nil
+
+        let cachedOriginal = track.lyrics.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasCachedLyrics = !cachedOriginal.isEmpty
+        if hasCachedLyrics {
+            lyricsDocument = LyricsDocument.parse(
+                original: track.lyrics,
+                translated: track.translatedLyrics
+            )
+            lyricsState = .loaded
+            updateActiveLyricsLine(at: currentTime)
+        } else {
+            lyricsDocument = nil
+            lyricsState = .idle
+        }
+
+        guard track.source != .mock else {
+            lyricsState = hasCachedLyrics ? .loaded : .unavailable
+            return
+        }
+
+        let cacheLifetime: TimeInterval = 30 * 24 * 60 * 60
+        if hasCachedLyrics,
+           let fetchedAt = track.lyricsFetchedAt,
+           Date.now.timeIntervalSince(fetchedAt) < cacheLifetime
+        {
+            return
+        }
+
+        if !hasCachedLyrics {
+            lyricsState = .loading
+        }
+        let request = CatalogLyricsRequest(track)
+        lyricsTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let fetched = try await catalog.lyrics(for: request)
+                try Task.checkCancellation()
+                guard generation == lyricsGeneration,
+                      currentTrack?.localID == trackLocalID
+                else { return }
+
+                let original = fetched.original
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !original.isEmpty else {
+                    lyricsState = hasCachedLyrics ? .loaded : .unavailable
+                    lyricsTask = nil
+                    return
+                }
+
+                track.lyrics = fetched.original
+                track.translatedLyrics = fetched.translated ?? ""
+                track.lyricsProvenance = fetched.provenance.rawValue
+                track.lyricsFetchedAt = .now
+                lyricsDocument = LyricsDocument.parse(
+                    original: fetched.original,
+                    translated: fetched.translated
+                )
+                lyricsState = .loaded
+                updateActiveLyricsLine(at: currentTime)
+                try? context?.save()
+                lyricsTask = nil
+            } catch is CancellationError {
+                return
+            } catch {
+                guard generation == lyricsGeneration,
+                      currentTrack?.localID == trackLocalID
+                else { return }
+                lyricsState = hasCachedLyrics ? .loaded : lyricsFailureState(for: error)
+                lyricsTask = nil
+            }
+        }
+    }
+
+    private func lyricsFailureState(for error: Error) -> LyricsState {
+        guard let serviceError = error as? MusicServiceError else {
+            return .error(error.localizedDescription)
+        }
+        switch serviceError {
+        case .lyricsUnavailable, .sourceUnavailable:
+            return .unavailable
+        case .invalidResponse, .loginRequired, .loginExpired,
+             .streamUnavailable, .transientNetwork, .requestFailed:
+            return .error(serviceError.localizedDescription)
+        }
+    }
+
+    private func updateActiveLyricsLine(at time: TimeInterval) {
+        let nextLineID: LyricsLine.ID?
+        if time.isFinite,
+           let lyricsDocument,
+           lyricsDocument.plainText == nil
+        {
+            let milliseconds = time * 1_000
+            if milliseconds >= TimeInterval(Int.min),
+               milliseconds <= TimeInterval(Int.max)
+            {
+                nextLineID = lyricsDocument.currentLine(
+                    atMilliseconds: Int(milliseconds.rounded(.down))
+                )?.id
+            } else {
+                nextLineID = nil
+            }
+        } else {
+            nextLineID = nil
+        }
+        guard activeLyricsLineID != nextLineID else { return }
+        activeLyricsLineID = nextLineID
     }
 
     private func playbackRoutes(for source: CatalogSource) -> [PlaybackRoute] {
@@ -706,7 +948,7 @@ final class PlayerController {
         fallbackQuery: UnblockQuery,
         cachedURL: URL?,
         generation: Int,
-        trackSourceKey: String,
+        trackLocalID: UUID,
         switchToken: UUID
     ) {
         let seconds = engine.currentTime().seconds
@@ -746,7 +988,7 @@ final class PlayerController {
                 guard let self,
                       generation == self.resolveGeneration,
                       replacementToken == self.activeItemToken,
-                      self.currentTrack?.sourceKey == trackSourceKey
+                      self.currentTrack?.localID == trackLocalID
                 else { return }
                 guard finished else {
                     self.handleItemPlaybackFailure(
@@ -765,7 +1007,7 @@ final class PlayerController {
                 }
                 self.finishQualitySwitch(token: switchToken)
                 if self.isPlaying {
-                    self.engine.play()
+                    self.playEngine()
                 }
             }
         }
@@ -781,7 +1023,7 @@ final class PlayerController {
               resumeTime.seconds > 0
         else {
             if isPlaying {
-                engine.play()
+                playEngine()
             }
             return
         }
@@ -799,7 +1041,7 @@ final class PlayerController {
                       token == self.activeItemToken
                 else { return }
                 if self.isPlaying {
-                    self.engine.play()
+                    self.playEngine()
                 }
             }
         }
@@ -817,6 +1059,26 @@ final class PlayerController {
         qualitySwitchTask = nil
         qualitySwitchToken = nil
         isSwitchingQuality = false
+    }
+
+    private func transitionCurrentTrack(to track: Track) {
+        if currentTrack?.localID == track.localID {
+            currentTrack = track
+            return
+        }
+        if let outgoingTrack = currentTrack, currentOccurrenceDidStart {
+            sessionPlaybackHistory.append(
+                SessionPlaybackHistoryEvent(track: outgoingTrack)
+            )
+        }
+        currentTrack = track
+        currentOccurrenceDidStart = false
+    }
+
+    private func playEngine() {
+        guard currentTrack != nil else { return }
+        currentOccurrenceDidStart = true
+        engine.play()
     }
 
     private func detachItemObservers() {

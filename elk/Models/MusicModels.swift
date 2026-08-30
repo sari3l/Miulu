@@ -33,10 +33,17 @@ nonisolated enum CatalogSource: String, Codable, CaseIterable, Identifiable, Sen
     static let remoteSources: [CatalogSource] = [.netease, .qq, .joox]
 }
 
-enum PlaylistKind: String, Codable, CaseIterable, Sendable {
+nonisolated enum PlaylistKind: String, Codable, CaseIterable, Sendable {
     case playlist
     case radio
     case mix
+    case favorites
+    case recentlyPlayed
+}
+
+enum PlaylistOwnership: String, Codable, CaseIterable, Sendable {
+    case local
+    case account
 }
 
 enum ElkSchema {
@@ -46,21 +53,19 @@ enum ElkSchema {
         Track.self,
         Playlist.self,
         PlaylistEntry.self,
-        PlayEvent.self,
         Genre.self,
     ]
 }
 
 @Model
 final class Artist {
-    @Attribute(.unique) var sourceKey: String
+    @Attribute(.unique) var localID: UUID
     var sourceRaw: String
-    var externalID: String
+    var providerID: String
     var name: String
     var bio: String
-    var artworkSeed: String
-    var artworkURL: String?
-    var isInLibrary: Bool = true
+    var pictureID: String?
+    var isInLibrary: Bool
     var addedAt: Date
 
     @Relationship(deleteRule: .nullify, inverse: \Album.artist)
@@ -75,22 +80,21 @@ final class Artist {
     }
 
     init(
+        localID: UUID = UUID(),
         source: CatalogSource,
-        externalID: String,
+        providerID: String,
         name: String,
         bio: String = "",
-        artworkSeed: String? = nil,
-        artworkURL: String? = nil,
+        pictureID: String? = nil,
         isInLibrary: Bool = true,
         addedAt: Date = .now
     ) {
+        self.localID = localID
         self.sourceRaw = source.rawValue
-        self.externalID = externalID
-        self.sourceKey = "\(source.rawValue):artist:\(externalID)"
+        self.providerID = providerID
         self.name = name
         self.bio = bio
-        self.artworkSeed = artworkSeed ?? name
-        self.artworkURL = artworkURL
+        self.pictureID = pictureID
         self.isInLibrary = isInLibrary
         self.addedAt = addedAt
     }
@@ -98,19 +102,18 @@ final class Artist {
 
 @Model
 final class Album {
-    @Attribute(.unique) var sourceKey: String
+    @Attribute(.unique) var localID: UUID
     var sourceRaw: String
-    var externalID: String
-    var title: String
-    var artworkSeed: String
-    var artworkURL: String?
+    var providerID: String
+    var name: String
+    var pictureID: String?
     var releaseDate: Date?
     var genreName: String
     var isInLibrary: Bool
     var addedAt: Date
     var artist: Artist?
 
-    @Relationship(deleteRule: .cascade, inverse: \Track.album)
+    @Relationship(deleteRule: .nullify, inverse: \Track.album)
     var tracks: [Track] = []
 
     var source: CatalogSource {
@@ -133,23 +136,22 @@ final class Album {
     }
 
     init(
+        localID: UUID = UUID(),
         source: CatalogSource,
-        externalID: String,
-        title: String,
-        artworkSeed: String? = nil,
-        artworkURL: String? = nil,
+        providerID: String,
+        name: String,
+        pictureID: String? = nil,
         releaseDate: Date? = nil,
         genreName: String = "",
         isInLibrary: Bool = true,
         addedAt: Date = .now,
         artist: Artist? = nil
     ) {
+        self.localID = localID
         self.sourceRaw = source.rawValue
-        self.externalID = externalID
-        self.sourceKey = "\(source.rawValue):album:\(externalID)"
-        self.title = title
-        self.artworkSeed = artworkSeed ?? title
-        self.artworkURL = artworkURL
+        self.providerID = providerID
+        self.name = name
+        self.pictureID = pictureID
         self.releaseDate = releaseDate
         self.genreName = genreName
         self.isInLibrary = isInLibrary
@@ -160,20 +162,26 @@ final class Album {
 
 @Model
 final class Track {
-    @Attribute(.unique) var sourceKey: String
+    @Attribute(.unique) var localID: UUID
     var sourceRaw: String
-    var externalID: String
-    var title: String
+    var providerID: String
+    var playbackID: String
+    var name: String
+    var artistNames: [String]
+    var albumID: String?
+    var albumName: String
+    var pictureID: String?
+    var lyricID: String?
     var duration: TimeInterval
     var trackNumber: Int
     var discNumber: Int
-    var artworkSeed: String
-    var artworkURL: String?
     var streamURL: String?
     var genreName: String
     var lyrics: String
-    var isFavorite: Bool
-    var isInLibrary: Bool = true
+    var translatedLyrics: String
+    var lyricsProvenance: String?
+    var lyricsFetchedAt: Date?
+    var isInLibrary: Bool
     var addedAt: Date
     var album: Album?
     var artists: [Artist] = []
@@ -181,58 +189,73 @@ final class Track {
     @Relationship(deleteRule: .cascade, inverse: \PlaylistEntry.track)
     var playlistEntries: [PlaylistEntry] = []
 
-    @Relationship(deleteRule: .cascade, inverse: \PlayEvent.track)
-    var playEvents: [PlayEvent] = []
-
     var source: CatalogSource {
         get { CatalogSource(rawValue: sourceRaw) ?? .mock }
         set { sourceRaw = newValue.rawValue }
     }
 
+    var sourceIdentity: String { "\(sourceRaw):\(playbackID)" }
+
+    var isFavorite: Bool {
+        playlistEntries.contains {
+            $0.playlist?.kind == .favorites && $0.playlist?.ownership == .local
+        }
+    }
+
     var artistName: String {
-        let names = artists.map(\.name)
-        if !names.isEmpty { return names.joined(separator: " / ") }
+        if !artistNames.isEmpty { return artistNames.joined(separator: " / ") }
+        let relatedNames = artists.map(\.name)
+        if !relatedNames.isEmpty { return relatedNames.joined(separator: " / ") }
         return album?.artist?.name ?? "未知艺人"
     }
 
-    var coverSeed: String {
-        if !artworkSeed.isEmpty { return artworkSeed }
-        return album?.artworkSeed ?? title
-    }
-
-    var coverURL: String? { artworkURL ?? album?.artworkURL }
+    var coverSeed: String { album?.name ?? name }
+    var coverURL: String? { pictureID ?? album?.pictureID }
 
     init(
+        localID: UUID = UUID(),
         source: CatalogSource,
-        externalID: String,
-        title: String,
+        providerID: String,
+        playbackID: String,
+        name: String,
+        artistNames: [String] = [],
+        albumID: String? = nil,
+        albumName: String = "",
+        pictureID: String? = nil,
+        lyricID: String? = nil,
         duration: TimeInterval,
         trackNumber: Int = 1,
         discNumber: Int = 1,
-        artworkSeed: String = "",
-        artworkURL: String? = nil,
         streamURL: String? = nil,
         genreName: String = "",
         lyrics: String = "",
-        isFavorite: Bool = false,
+        translatedLyrics: String = "",
+        lyricsProvenance: String? = nil,
+        lyricsFetchedAt: Date? = nil,
         isInLibrary: Bool = true,
         addedAt: Date = .now,
         album: Album? = nil,
         artists: [Artist] = []
     ) {
+        self.localID = localID
         self.sourceRaw = source.rawValue
-        self.externalID = externalID
-        self.sourceKey = "\(source.rawValue):track:\(externalID)"
-        self.title = title
+        self.providerID = providerID
+        self.playbackID = playbackID
+        self.name = name
+        self.artistNames = artistNames
+        self.albumID = albumID
+        self.albumName = albumName
+        self.pictureID = pictureID
+        self.lyricID = lyricID
         self.duration = duration
         self.trackNumber = trackNumber
         self.discNumber = discNumber
-        self.artworkSeed = artworkSeed
-        self.artworkURL = artworkURL
         self.streamURL = streamURL
         self.genreName = genreName
         self.lyrics = lyrics
-        self.isFavorite = isFavorite
+        self.translatedLyrics = translatedLyrics
+        self.lyricsProvenance = lyricsProvenance
+        self.lyricsFetchedAt = lyricsFetchedAt
         self.isInLibrary = isInLibrary
         self.addedAt = addedAt
         self.album = album
@@ -242,18 +265,22 @@ final class Track {
 
 @Model
 final class Playlist {
-    @Attribute(.unique) var sourceKey: String
+    @Attribute(.unique) var localID: UUID
     var sourceRaw: String
-    var externalID: String
-    var title: String
-    var subtitle: String
-    var artworkSeed: String
-    var artworkURL: String?
+    var providerID: String
+    var remoteMutationID: String?
+    var name: String
+    var descriptionText: String
+    var pictureID: String?
     var kindRaw: String
-    var isUserCreated: Bool
+    var ownershipRaw: String
+    /// `MusicSourceAccount.id` for the login whose remote playlist this mirrors.
+    var ownerAccountID: String?
+    var isEditable: Bool
     var isFeatured: Bool
-    var isInLibrary: Bool
     var createdAt: Date
+    var lastSyncedAt: Date?
+    var remoteTrackCount: Int
 
     @Relationship(deleteRule: .cascade, inverse: \PlaylistEntry.playlist)
     var entries: [PlaylistEntry] = []
@@ -268,65 +295,100 @@ final class Playlist {
         set { kindRaw = newValue.rawValue }
     }
 
-    var orderedTracks: [Track] {
-        entries.sorted { $0.position < $1.position }.compactMap(\.track)
+    var ownership: PlaylistOwnership {
+        get { PlaylistOwnership(rawValue: ownershipRaw) ?? .local }
+        set { ownershipRaw = newValue.rawValue }
     }
 
+    var isSystemCollection: Bool {
+        ownership == .local && (kind == .favorites || kind == .recentlyPlayed)
+    }
+    var canAddTracks: Bool { isEditable && kind != .recentlyPlayed }
+    var canRemoveEntries: Bool { isSystemCollection || isEditable }
+    var canMoveEntries: Bool { !isSystemCollection && isEditable }
+    var acceptsMixedSources: Bool { ownership == .local }
+
+    func accepts(_ track: Track) -> Bool {
+        acceptsMixedSources || track.source == source
+    }
+
+    var orderedEntries: [PlaylistEntry] {
+        entries.sorted {
+            if $0.position != $1.position { return $0.position < $1.position }
+            return $0.addedAt < $1.addedAt
+        }
+    }
+
+    var orderedTracks: [Track] { orderedEntries.compactMap(\.track) }
+    var coverSeed: String { name }
+
     init(
+        localID: UUID = UUID(),
         source: CatalogSource,
-        externalID: String,
-        title: String,
-        subtitle: String = "",
-        artworkSeed: String? = nil,
-        artworkURL: String? = nil,
+        providerID: String,
+        remoteMutationID: String? = nil,
+        name: String,
+        descriptionText: String = "",
+        pictureID: String? = nil,
         kind: PlaylistKind = .playlist,
-        isUserCreated: Bool = false,
+        ownership: PlaylistOwnership = .local,
+        ownerAccountID: String? = nil,
+        isEditable: Bool = false,
         isFeatured: Bool = false,
-        isInLibrary: Bool = true,
-        createdAt: Date = .now
+        createdAt: Date = .now,
+        lastSyncedAt: Date? = nil,
+        remoteTrackCount: Int = 0
     ) {
+        self.localID = localID
         self.sourceRaw = source.rawValue
-        self.externalID = externalID
-        self.sourceKey = "\(source.rawValue):playlist:\(externalID)"
-        self.title = title
-        self.subtitle = subtitle
-        self.artworkSeed = artworkSeed ?? title
-        self.artworkURL = artworkURL
+        self.providerID = providerID
+        self.remoteMutationID = remoteMutationID
+        self.name = name
+        self.descriptionText = descriptionText
+        self.pictureID = pictureID
         self.kindRaw = kind.rawValue
-        self.isUserCreated = isUserCreated
+        self.ownershipRaw = ownership.rawValue
+        self.ownerAccountID = ownerAccountID
+        self.isEditable = isEditable
         self.isFeatured = isFeatured
-        self.isInLibrary = isInLibrary
         self.createdAt = createdAt
+        self.lastSyncedAt = lastSyncedAt
+        self.remoteTrackCount = remoteTrackCount
     }
 }
 
 @Model
 final class PlaylistEntry {
+    @Attribute(.unique) var localID: UUID
     var position: Int
+    var addedAt: Date
+    var lastPlayedAt: Date?
+    var remoteEntryID: String?
     var playlist: Playlist?
     var track: Track?
 
-    init(position: Int, playlist: Playlist? = nil, track: Track? = nil) {
+    init(
+        localID: UUID = UUID(),
+        position: Int,
+        addedAt: Date = .now,
+        lastPlayedAt: Date? = nil,
+        remoteEntryID: String? = nil,
+        playlist: Playlist? = nil,
+        track: Track? = nil
+    ) {
+        self.localID = localID
         self.position = position
+        self.addedAt = addedAt
+        self.lastPlayedAt = lastPlayedAt
+        self.remoteEntryID = remoteEntryID
         self.playlist = playlist
         self.track = track
     }
 }
 
 @Model
-final class PlayEvent {
-    var playedAt: Date
-    var track: Track?
-
-    init(playedAt: Date = .now, track: Track? = nil) {
-        self.playedAt = playedAt
-        self.track = track
-    }
-}
-
-@Model
 final class Genre {
-    @Attribute(.unique) var sourceKey: String
+    @Attribute(.unique) var localID: UUID
     var name: String
     var artworkSeed: String
     var paletteHex: String
@@ -337,12 +399,13 @@ final class Genre {
     }
 
     init(
+        localID: UUID = UUID(),
         name: String,
         artworkSeed: String? = nil,
         paletteHex: String,
         sortIndex: Int
     ) {
-        self.sourceKey = "mock:genre:\(name)"
+        self.localID = localID
         self.name = name
         self.artworkSeed = artworkSeed ?? name
         self.paletteHex = paletteHex

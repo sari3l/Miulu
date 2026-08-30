@@ -2,7 +2,7 @@ import SwiftUI
 import SwiftData
 
 struct BrowseView: View {
-    @Query(filter: #Predicate<Playlist> { $0.isFeatured == true }, sort: \Playlist.title)
+    @Query(filter: #Predicate<Playlist> { $0.isFeatured == true }, sort: \Playlist.name)
     private var featured: [Playlist]
     @Query(
         filter: #Predicate<Track> { $0.isInLibrary == true },
@@ -29,7 +29,7 @@ struct BrowseView: View {
         ScrollView(.horizontal, showsIndicators: false) {
             LazyHStack(spacing: 16) {
                 ForEach(heroPlaylists) { playlist in
-                    NavigationLink(value: Route.playlist(playlist.sourceKey)) {
+                    NavigationLink(value: Route.playlist(playlist.localID)) {
                         FeaturedPlaylistCard(playlist: playlist)
                     }
                     .buttonStyle(.plain)
@@ -57,7 +57,7 @@ struct BrowseView: View {
             .padding(.horizontal, 20)
 
             ForEach(Array(tracks.prefix(8))) { track in
-                TrackRow(track: track)
+                TrackRow(track: track, playbackQueue: tracks)
                     .padding(.horizontal, 20)
                     .padding(.vertical, 4)
             }
@@ -73,18 +73,24 @@ private struct FeaturedPlaylistCard: View {
             Text("更新的播放列表")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
-            Text(playlist.title)
+            Text(playlist.name)
                 .font(.title2.weight(.bold))
                 .lineLimit(1)
-            Text(playlist.subtitle)
+            Text(playlist.descriptionText)
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
 
-            ArtworkView(seed: playlist.artworkSeed, url: playlist.artworkURL, cornerRadius: 16, showsNote: false)
+            ArtworkView(
+                seed: playlist.coverSeed,
+                url: playlist.pictureID,
+                cornerRadius: 16,
+                showsNote: false,
+                targetSize: 520
+            )
                 .aspectRatio(1.6, contentMode: .fit)
                 .overlay(alignment: .bottomLeading) {
-                    Text(playlist.title)
+                    Text(playlist.name)
                         .font(.largeTitle.weight(.bold))
                         .foregroundStyle(.white)
                         .shadow(radius: 8)

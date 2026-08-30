@@ -29,8 +29,12 @@ final class MusicAccountStore {
         registry.accountSources.filter { accounts[$0] != nil }
     }
 
+    var activeAccounts: [MusicSourceAccount] {
+        loggedInSources.compactMap { accounts[$0] }
+    }
+
     var primaryAccount: MusicSourceAccount? {
-        loggedInSources.compactMap { accounts[$0] }.first
+        activeAccounts.first
     }
 
     func account(for source: CatalogSource) -> MusicSourceAccount? {

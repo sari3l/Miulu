@@ -103,31 +103,11 @@ enum MockCatalog {
             tracks: 夏天.orderedTracks + 操场.orderedTracks,
             in: context
         )
-        playlist(
-            "我喜欢",
-            subtitle: "你点过红心的歌",
-            kind: .playlist,
-            featured: false,
-            user: true,
-            tracks: Array(allTracks.prefix(6)),
-            in: context
-        )
-
         radio("流行电台", subtitle: "华语流行 24/7", tracks: allTracks.filter { $0.genreName.contains("流行") || $0.genreName == "C-Pop" }, in: context)
         radio("电子电台", subtitle: "午夜之后继续亮着", tracks: allTracks.filter { $0.genreName == "电子" }, in: context)
         radio("民谣与减压", subtitle: "山南与夜间录音", tracks: allTracks.filter { ["减压", "另类音乐"].contains($0.genreName) }, in: context)
         radio("说唱街区", subtitle: "南门到终点", tracks: allTracks.filter { $0.genreName.contains("嘻哈") }, in: context)
 
-        if let first = allTracks.first {
-            first.isFavorite = true
-            context.insert(PlayEvent(playedAt: .now.addingTimeInterval(-3600), track: first))
-        }
-        if let second = allTracks.dropFirst().first {
-            context.insert(PlayEvent(playedAt: .now.addingTimeInterval(-7200), track: second))
-        }
-        for track in 操场.orderedTracks.prefix(3) {
-            context.insert(PlayEvent(playedAt: .now.addingTimeInterval(-TimeInterval.random(in: 200...8000)), track: track))
-        }
     }
 
     private static func seedGenres(in context: ModelContext) {
@@ -160,7 +140,7 @@ enum MockCatalog {
 
     @discardableResult
     private static func artist(_ name: String, bio: String, in context: ModelContext) -> Artist {
-        let item = Artist(source: .mock, externalID: name, name: name, bio: bio)
+        let item = Artist(source: .mock, providerID: name, name: name, bio: bio)
         context.insert(item)
         return item
     }
@@ -180,9 +160,8 @@ enum MockCatalog {
         components.day = 1
         let item = Album(
             source: .mock,
-            externalID: title,
-            title: title,
-            artworkSeed: title + artist.name,
+            providerID: title,
+            name: title,
             releaseDate: Calendar.current.date(from: components),
             genreName: genre,
             addedAt: .now.addingTimeInterval(TimeInterval(-daysAgo * 86_400)),
@@ -207,8 +186,12 @@ enum MockCatalog {
         for (index, item) in titles.enumerated() {
             let track = Track(
                 source: .mock,
-                externalID: "\(album.externalID)-\(index + 1)",
-                title: item.0,
+                providerID: "\(album.providerID)-\(index + 1)",
+                playbackID: "\(album.providerID)-\(index + 1)",
+                name: item.0,
+                artistNames: [artist.name],
+                albumID: album.providerID,
+                albumName: album.name,
                 duration: item.1,
                 trackNumber: index + 1,
                 genreName: genre,
@@ -226,19 +209,17 @@ enum MockCatalog {
         subtitle: String,
         kind: PlaylistKind,
         featured: Bool,
-        user: Bool = false,
         tracks: [Track],
         in context: ModelContext
     ) -> Playlist {
         let item = Playlist(
             source: .mock,
-            externalID: title,
-            title: title,
-            subtitle: subtitle,
+            providerID: title,
+            name: title,
+            descriptionText: subtitle,
             kind: kind,
-            isUserCreated: user,
-            isFeatured: featured,
-            isInLibrary: true
+            isEditable: false,
+            isFeatured: featured
         )
         context.insert(item)
         for (index, track) in tracks.enumerated() {

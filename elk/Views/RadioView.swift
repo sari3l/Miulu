@@ -2,7 +2,7 @@ import SwiftUI
 import SwiftData
 
 struct RadioView: View {
-    @Query(sort: \Playlist.title) private var playlists: [Playlist]
+    @Query(sort: \Playlist.name) private var playlists: [Playlist]
 
     private var stations: [Playlist] {
         playlists.filter { $0.kind == .radio }
@@ -15,9 +15,14 @@ struct RadioView: View {
                 spacing: 20
             ) {
                 ForEach(stations) { station in
-                    NavigationLink(value: Route.playlist(station.sourceKey)) {
+                    NavigationLink(value: Route.playlist(station.localID)) {
                         VStack(alignment: .leading, spacing: 8) {
-                            ArtworkView(seed: station.artworkSeed, url: station.artworkURL, cornerRadius: 12)
+                            ArtworkView(
+                                seed: station.coverSeed,
+                                url: station.pictureID,
+                                cornerRadius: 12,
+                                targetSize: 320
+                            )
                                 .aspectRatio(1, contentMode: .fit)
                                 .overlay(alignment: .bottomLeading) {
                                     Image(systemName: "dot.radiowaves.left.and.right")
@@ -25,9 +30,9 @@ struct RadioView: View {
                                         .foregroundStyle(.white)
                                         .padding(12)
                                 }
-                            Text(station.title)
+                            Text(station.name)
                                 .font(.headline)
-                            Text(station.subtitle)
+                            Text(station.descriptionText)
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(2)

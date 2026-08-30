@@ -12,10 +12,10 @@ actor JooxMusicService: MusicCatalogSourceService {
         self.client = client
     }
 
-    func search(_ query: String, limit: Int) async throws -> [CatalogSearchTrack] {
+    func search(_ query: String, limit: Int) async throws -> [MusicTrackSnapshot] {
         let items = try await client.search(query, source: .joox, limit: limit)
         return items.map {
-            CatalogSearchTrack(
+            MusicTrackSnapshot(
                 source: .joox,
                 catalogID: $0.id,
                 // `url_id` is deprecated by pyncmd. Playback must use `id`.

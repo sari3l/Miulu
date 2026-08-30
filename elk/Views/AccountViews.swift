@@ -241,7 +241,8 @@ struct MusicLoginSheet: View {
                         consecutivePollingErrors = 0
                     } catch is CancellationError {
                         throw CancellationError()
-                    } catch {
+                    } catch let error as MusicServiceError {
+                        guard case .transientNetwork = error else { throw error }
                         consecutivePollingErrors += 1
                         if consecutivePollingErrors >= 10 { throw error }
                         continue
@@ -287,14 +288,8 @@ private struct AccountAvatar: View {
         Group {
             if let avatarURL = account?.avatarURL,
                let url = URL(string: avatarURL) {
-                AsyncImage(url: url) { phase in
-                    if let image = phase.image {
-                        image
-                            .resizable()
-                            .scaledToFill()
-                    } else {
-                        fallback
-                    }
+                CachedRemoteImage(url: url, targetSize: 36) {
+                    fallback
                 }
             } else {
                 fallback
