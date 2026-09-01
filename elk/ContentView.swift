@@ -4,7 +4,9 @@ import SwiftData
 #if os(macOS)
 private enum MacLibraryLayout {
     static let sidebarWidth: CGFloat = 200
-    static let inspectorWidth: CGFloat = 300
+    static let inspectorWidth: CGFloat = 260
+    static let minimumWindowWidth: CGFloat = 980
+    static let minimumWindowHeight: CGFloat = 550
     static let miniPlayerContentSpacing: CGFloat = 8
 }
 #endif
@@ -91,7 +93,10 @@ struct ContentView: View {
                 splitShell
             }
         }
-        .frame(minWidth: 980, minHeight: 550)
+        .frame(
+            minWidth: MacLibraryLayout.minimumWindowWidth,
+            minHeight: MacLibraryLayout.minimumWindowHeight
+        )
     }
 
     private var macInspectorPresentation: Binding<Bool> {
@@ -139,7 +144,7 @@ struct ContentView: View {
                 }
 
                 MacMiniPlayerView()
-                    .frame(maxWidth: .infinity)
+                    .frame(minWidth: 250, maxWidth: 750)
             }
         }
         .onChange(of: selection) {

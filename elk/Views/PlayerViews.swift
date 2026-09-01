@@ -171,6 +171,7 @@ struct MacMiniPlayerView: View {
     private static let horizontalMargin: CGFloat = 30
     private static let leftControlSpacing: CGFloat = 5
     private static let leftControlWidth: CGFloat = 132
+    private static let minimumWidth: CGFloat = 200
     private static let maximumWidth: CGFloat = 700
 
     @Environment(PlayerController.self) private var player
@@ -204,7 +205,6 @@ struct MacMiniPlayerView: View {
                 .disabled(player.currentTrack == nil)
 
                 centerStage
-                    .frame(minWidth: 120, maxWidth: .infinity, alignment: .leading)
                     .layoutPriority(1)
 
                 HStack(spacing: 5) {
@@ -272,10 +272,10 @@ struct MacMiniPlayerView: View {
             .padding(.horizontal, 12)
             .padding(.top, 4)
             .padding(.bottom, 1)
-            .frame(maxWidth: Self.maximumWidth)
+//            .frame(maxWidth: Self.maximumWidth)
             .elkGlass()
             .contentShape(.interaction, Capsule())
-            .frame(maxWidth: .infinity, alignment: .center)
+//            .frame(maxWidth: .infinity, alignment: .center)
             .padding(.horizontal, Self.horizontalMargin)
             Color.clear.frame(height: 4).allowsHitTesting(false)
         }
@@ -1146,12 +1146,8 @@ struct NowPlayingNavigationToolbarItems: ToolbarContent {
                 toolbarLabel("关闭", systemName: "xmark")
             }
             .controlSize(.regular)
-            .padding(4)
-            .buttonStyle(.plain)
-            .glassEffect(.clear, in: .circle)
             .help("关闭播放页")
         }
-        .sharedBackgroundVisibility(.hidden)
     }
 
     private func toolbarLabel(_ title: String, systemName: String) -> some View {

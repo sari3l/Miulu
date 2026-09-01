@@ -60,6 +60,7 @@ struct elkApp: App {
         }
 #if os(macOS)
         .windowStyle(.hiddenTitleBar)
+        .windowResizability(.contentMinSize)
 #endif
         .modelContainer(sharedModelContainer)
 
