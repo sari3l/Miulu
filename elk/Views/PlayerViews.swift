@@ -272,10 +272,8 @@ struct MacMiniPlayerView: View {
             .padding(.horizontal, 12)
             .padding(.top, 4)
             .padding(.bottom, 1)
-//            .frame(maxWidth: Self.maximumWidth)
             .elkGlass()
             .contentShape(.interaction, Capsule())
-//            .frame(maxWidth: .infinity, alignment: .center)
             .padding(.horizontal, Self.horizontalMargin)
             Color.clear.frame(height: 4).allowsHitTesting(false)
         }

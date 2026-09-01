@@ -7,7 +7,7 @@ private enum MacLibraryLayout {
     static let inspectorWidth: CGFloat = 260
     static let minimumWindowWidth: CGFloat = 980
     static let minimumWindowHeight: CGFloat = 550
-    static let miniPlayerContentSpacing: CGFloat = 8
+    static let miniPlayerBottomInset: CGFloat = 12
 }
 #endif
 
@@ -119,32 +119,32 @@ struct ContentView: View {
             SidebarView(selection: $selection)
                 .navigationSplitViewColumnWidth(MacLibraryLayout.sidebarWidth)
         } detail: {
-            VStack(spacing: MacLibraryLayout.miniPlayerContentSpacing) {
-                NavigationStack(path: $macPath) {
-                    detailRoot
-                        .withMusicDestinations()
-                }
-                .toolbar {
-                    if showsSearchToolbar {
-                        ToolbarItem(placement: .principal) {
-                            SearchToolbarControls(search: search)
+            NavigationStack(path: $macPath) {
+                detailRoot
+                    .withMusicDestinations()
+            }
+            .toolbar {
+                if showsSearchToolbar {
+                    ToolbarItem(placement: .principal) {
+                        SearchToolbarControls(search: search)
+                    }
+                    .sharedBackgroundVisibility(.hidden)
+
+                    if search.showsSourceSwitcher {
+                        ToolbarItem(placement: .primaryAction) {
+                            SearchSourceSwitcher(
+                                selection: Bindable(search).selectedSource,
+                                sources: search.availableSources
+                            )
                         }
                         .sharedBackgroundVisibility(.hidden)
-
-                        if search.showsSourceSwitcher {
-                            ToolbarItem(placement: .primaryAction) {
-                                SearchSourceSwitcher(
-                                    selection: Bindable(search).selectedSource,
-                                    sources: search.availableSources
-                                )
-                            }
-                            .sharedBackgroundVisibility(.hidden)
-                        }
                     }
                 }
-
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
                 MacMiniPlayerView()
                     .frame(minWidth: 250, maxWidth: 750)
+                    .padding(.bottom, MacLibraryLayout.miniPlayerBottomInset)
             }
         }
         .onChange(of: selection) {
