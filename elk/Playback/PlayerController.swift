@@ -14,11 +14,6 @@ enum PlayerInspector: Equatable {
     case queue
 }
 
-enum MacChrome: Equatable {
-    case library
-    case nowPlaying
-}
-
 enum LyricsState: Equatable {
     case idle
     case loading
@@ -99,7 +94,6 @@ final class PlayerController {
     var isShuffled = false
     var repeatMode: RepeatMode = .off
     var showNowPlaying = false
-    var macChrome: MacChrome = .library
     var volume: Double = 0.8 {
         didSet { engine.volume = Float(volume) }
     }
@@ -186,12 +180,10 @@ final class PlayerController {
 
     func presentNowPlaying() {
         showNowPlaying = true
-        macChrome = .nowPlaying
     }
 
     func dismissNowPlaying() {
         showNowPlaying = false
-        macChrome = .library
     }
 
     var upcoming: [Track] {
@@ -419,6 +411,20 @@ final class PlayerController {
         } else if engine.currentItem == nil {
             startPlayback()
         } else {
+            playEngine()
+            isPlaying = true
+        }
+    }
+
+    func restartCurrentTrack() {
+        guard currentTrack != nil else { return }
+        guard engine.currentItem != nil else {
+            startPlayback()
+            return
+        }
+
+        seek(0)
+        if !isPlaying {
             playEngine()
             isPlaying = true
         }
@@ -663,8 +669,10 @@ final class PlayerController {
 
     private func playbackRoutes(for source: CatalogSource) -> [PlaybackRoute] {
         switch source {
-        case .netease, .qq:
+        case .netease:
             [.official, .unlock]
+        case .qq:
+            [.official]
         case .joox:
             [.unlock]
         case .mock, .spotify:
@@ -956,8 +964,8 @@ final class PlayerController {
             ? CMTime(seconds: seconds, preferredTimescale: 600)
             : .zero
 
-        // This is an explicit retry with a new unlock URL. NetEase and QQ get
-        // one fresh official retry; Joox remains unlock-only.
+        // This is an explicit retry with a new unlock URL. NetEase gets one
+        // fresh official retry; Joox remains unlock-only.
         let remainingRoutes = officialFallbackRoutes(for: request.source)
         runtimeFallbackGeneration = nil
         playbackProvenance = resolved.channel.displayName

@@ -35,6 +35,9 @@ final class LibraryCollectionStore {
     }
 
     @ObservationIgnored private let registry: MusicSourceRegistry
+    @ObservationIgnored private var lastAutomaticAccountSyncFingerprint: Set<String>?
+    @ObservationIgnored private var automaticallyAttemptedPlaylistIDs: Set<UUID> = []
+    @ObservationIgnored private var refreshingPlaylistIDs: Set<UUID> = []
 
     private static let favoritesProviderID = "elk-system-favorites"
     private static let recentProviderID = "elk-system-recently-played"
@@ -119,6 +122,11 @@ final class LibraryCollectionStore {
             append(track, to: favorites, in: context)
         }
         normalize(favorites, in: context)
+        try context.save()
+    }
+
+    func toggleFavorite(_ playlist: Playlist, in context: ModelContext) throws {
+        playlist.isFavorite.toggle()
         try context.save()
     }
 
@@ -391,8 +399,15 @@ final class LibraryCollectionStore {
 
     func syncAccountPlaylists(
         accounts: [MusicSourceAccount],
-        context: ModelContext
+        context: ModelContext,
+        forceRefresh: Bool
     ) async throws {
+        let accountFingerprint = Set(accounts.map(\.id))
+        if !forceRefresh {
+            guard accountFingerprint != lastAutomaticAccountSyncFingerprint else { return }
+            lastAutomaticAccountSyncFingerprint = accountFingerprint
+        }
+
         var fetched: [(MusicSourceAccount, [MusicPlaylistSnapshot])] = []
         fetched.reserveCapacity(accounts.count)
 
@@ -432,10 +447,11 @@ final class LibraryCollectionStore {
                   remoteProviderIDsByAccount[ownerAccountID]?.contains(playlist.providerID) == true
             else { continue }
             let identity = "\(ownerAccountID):\(playlist.sourceRaw):\(playlist.providerID)"
-            if accountPlaylistsByIdentity[identity] == nil {
-                accountPlaylistsByIdentity[identity] = playlist
-            } else {
+            if let canonical = accountPlaylistsByIdentity[identity] {
+                canonical.isFavorite = canonical.isFavorite || playlist.isFavorite
                 context.delete(playlist)
+            } else {
+                accountPlaylistsByIdentity[identity] = playlist
             }
         }
         for (account, snapshots) in fetched {
@@ -479,9 +495,19 @@ final class LibraryCollectionStore {
 
     func refreshAccountPlaylist(
         _ playlist: Playlist,
-        context: ModelContext
+        context: ModelContext,
+        forceRefresh: Bool
     ) async throws {
         guard playlist.ownership == .account else { return }
+        let playlistID = playlist.localID
+        guard !refreshingPlaylistIDs.contains(playlistID) else { return }
+        if !forceRefresh {
+            guard !automaticallyAttemptedPlaylistIDs.contains(playlistID) else { return }
+        }
+        automaticallyAttemptedPlaylistIDs.insert(playlistID)
+        refreshingPlaylistIDs.insert(playlistID)
+        defer { refreshingPlaylistIDs.remove(playlistID) }
+
         let service = try accountPlaylistService(for: playlist)
         let snapshots = try await service.playlistTracks(id: playlist.providerID)
         guard snapshots.allSatisfy({ $0.source == playlist.source }) else {
@@ -578,6 +604,8 @@ final class LibraryCollectionStore {
         into canonical: Playlist,
         in context: ModelContext
     ) {
+        canonical.isFavorite = canonical.isFavorite
+            || duplicates.contains(where: \.isFavorite)
         var knownIDs = Set(canonical.entries.compactMap { $0.track?.localID })
         for duplicate in duplicates {
             for entry in duplicate.orderedEntries {

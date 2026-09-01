@@ -4,15 +4,13 @@ import Foundation
 /// This is an Unlock channel detail, not a user-selectable catalog source.
 nonisolated enum PyncmdSource: String, Sendable {
     case netease
-    case tencent
     case joox
 
     init?(catalogSource: CatalogSource) {
         switch catalogSource {
         case .netease: self = .netease
-        case .qq: self = .tencent
         case .joox: self = .joox
-        case .mock, .spotify: return nil
+        case .mock, .qq, .spotify: return nil
         }
     }
 }
@@ -105,7 +103,7 @@ actor PyncmdClient {
             "types": "search",
             "source": source.rawValue,
             "name": trimmed,
-            "count": String(min(requestedLimit, 20)),
+            "count": String(requestedLimit),
             "pages": String(page),
         ])
         let songs = try decodeSearchSongs(data)

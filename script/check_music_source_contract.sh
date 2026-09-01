@@ -26,6 +26,8 @@ reject_pattern() {
 
 source_contract=elk/Services/MusicSourceService.swift
 joox_service=elk/Services/Joox/JooxMusicService.swift
+joox_catalog_client=elk/Services/Joox/JooxCatalogClient.swift
+qq_service=elk/Services/QQMusic/QQMusicService.swift
 pyncmd_client=elk/Services/Unlock/PyncmdClient.swift
 unlock_service=elk/Playback/UnblockService.swift
 
@@ -36,30 +38,51 @@ require_pattern 'let accountSources: \[CatalogSource\] = \[\.netease, \.qq\]' \
     "$source_contract" \
     'only NetEase and QQ may participate in account flows'
 
-require_pattern 'actor JooxMusicService: MusicCatalogSourceService' \
+require_pattern 'actor JooxMusicService: MusicCatalogDetailService' \
     "$joox_service" \
-    'Joox must remain a catalog-only service'
+    'Joox must remain a catalog-only service with read-only detail support'
 reject_pattern 'MusicAccountService|func restoreAccount|func beginQRCodeLogin|SecureCredentialStore' \
     "$joox_service" \
     'Joox must not own login, account, or credential behavior'
-require_pattern 'func search\(_ query: String, limit: Int\) async throws -> \[MusicTrackSnapshot\]' \
+require_pattern 'func search\(' \
     "$joox_service" \
-    'Joox search must map provider data into the canonical track snapshot'
-require_pattern 'client\.search\(query, source: \.joox, limit: limit\)' \
+    'Joox must expose catalog search'
+require_pattern 'page: Int' \
     "$joox_service" \
-    'Joox search must route through the pyncmd Joox API'
+    'Joox search must expose provider pagination'
+require_pattern 'catalogClient\.search\(query\)' \
+    "$joox_service" \
+    'Joox search must use the read-only JOOX catalog client'
+require_pattern 'func albumTracks\(' \
+    "$joox_service" \
+    'Joox must expose album tracks by provider id'
+require_pattern 'func artistContent\(' \
+    "$joox_service" \
+    'Joox must expose artist tracks and albums by provider id'
+require_pattern 'providerID: item\.albumID' \
+    "$joox_service" \
+    'Joox albums must preserve their real provider id'
+require_pattern 'providerID: item\.id' \
+    "$joox_service" \
+    'Joox artists must preserve their real provider id'
 require_pattern 'MusicTrackSnapshot\(' \
     "$joox_service" \
     'Joox search results must use the canonical mapping layer'
-require_pattern 'pictureID: \$0\.pictureID' \
+require_pattern 'pictureID: artworkURL' \
     "$joox_service" \
-    'Joox must preserve the picture identifier returned by pyncmd'
-require_pattern 'lyricID: \$0\.lyricID' \
+    'Joox must preserve the catalog artwork URL'
+require_pattern 'lyricID: item\.id' \
     "$joox_service" \
-    'Joox must preserve the lyric identifier returned by pyncmd'
-require_pattern 'playbackID: \$0\.id' \
+    'Joox lyrics must use the current catalog track id'
+require_pattern 'playbackID: item\.id' \
     "$joox_service" \
     'Joox playback must use the current pyncmd track id'
+require_pattern 'URLSessionConfiguration\.ephemeral' \
+    "$joox_catalog_client" \
+    'Joox catalog transport must not share provider account cookies'
+require_pattern 'private static let host = "cache\.api\.joox\.com"' \
+    "$joox_catalog_client" \
+    'Joox catalog requests must remain on the configured HTTPS host'
 
 pyncmd_sources="$({
     awk '
@@ -75,23 +98,23 @@ pyncmd_sources="$({
     ' "$pyncmd_client"
 } | paste -sd ' ' -)"
 
-if [[ "$pyncmd_sources" != "netease tencent joox" ]]; then
-    echo "contract failed: pyncmd sources must be exactly netease, tencent, and joox" >&2
+if [[ "$pyncmd_sources" != "netease joox" ]]; then
+    echo "contract failed: pyncmd sources must be exactly netease and joox" >&2
     exit 1
 fi
 
 require_pattern 'case \.netease: self = \.netease' \
     "$pyncmd_client" \
     'pyncmd must map NetEase to netease'
-require_pattern 'case \.qq: self = \.tencent' \
-    "$pyncmd_client" \
-    'pyncmd must map QQ Music to tencent'
 require_pattern 'case \.joox: self = \.joox' \
     "$pyncmd_client" \
     'pyncmd must map Joox to joox'
-require_pattern 'case \.mock, \.spotify: return nil' \
+require_pattern 'case \.mock, \.qq, \.spotify: return nil' \
     "$pyncmd_client" \
-    'non-supported catalogs must not be mapped into pyncmd'
+    'QQ Music and other unsupported catalogs must not be mapped into pyncmd'
+reject_pattern 'case tencent|self = \.tencent' \
+    "$pyncmd_client" \
+    'the rejected Tencent pyncmd source must not remain in the capability model'
 require_pattern 'URL\(string: "https://music-api\.gdstudio\.xyz/api\.php"\)' \
     "$pyncmd_client" \
     'pyncmd must use the GD Studio HTTPS endpoint'
@@ -110,6 +133,37 @@ for api in search stream artwork lyrics; do
         "$pyncmd_client" \
         "pyncmd must expose its ${api} API"
 done
+
+require_pattern 'actor QQMusicService: MusicSourceService' \
+    "$qq_service" \
+    'QQ Music must remain an official source service'
+require_pattern 'requestKey: "music\.search\.SearchCgiService"' \
+    "$qq_service" \
+    'QQ Music search must use its module name as the musicu request key'
+require_pattern 'module: "music\.search\.SearchCgiService"' \
+    "$qq_service" \
+    'QQ Music search must target SearchCgiService'
+reject_pattern '"remoteplace"|"new_json"' \
+    "$qq_service" \
+    'QQ Music search must not send legacy parameters that empty current results'
+require_pattern 'common: \[String: Any\]\? = nil' \
+    "$qq_service" \
+    'QQ Music musicu transport must allow requests to omit comm'
+require_pattern 'method: "CgiGetVkey"' \
+    "$qq_service" \
+    'QQ Music playback must use CgiGetVkey as its primary contract'
+require_pattern 'module: "vkey\.GetVkeyServer"' \
+    "$qq_service" \
+    'QQ Music playback must target the current GetVkeyServer module'
+require_pattern '"filename":' \
+    "$qq_service" \
+    'QQ Music playback must send the filename values expected by CgiGetVkey'
+require_pattern '"songtype":' \
+    "$qq_service" \
+    'QQ Music playback must send the songtype values expected by CgiGetVkey'
+reject_pattern 'method: "GetUrl"' \
+    "$qq_service" \
+    'QQ Music playback must not keep the obsolete GetEVkey/GetUrl contract'
 
 require_pattern 'enum UnblockChannel' \
     "$unlock_service" \
@@ -131,4 +185,4 @@ require_pattern '\.environment\(library\)' \
     elk/elkApp.swift \
     'the shared library store must be injected into the SwiftUI environment'
 
-echo 'Music source contract verified: official sources are isolated and pyncmd maps only netease/tencent/joox'
+echo 'Music source contract verified: QQ playback is official-only and pyncmd maps only netease/joox'

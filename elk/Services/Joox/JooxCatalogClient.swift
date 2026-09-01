@@ -1,0 +1,321 @@
+import Foundation
+
+/// Read-only access to JOOX's public catalog endpoints.
+///
+/// The host is intentionally fixed here. Playback, artwork fallback, and
+/// lyrics remain owned by `PyncmdClient`; this client only reads catalog data.
+actor JooxCatalogClient {
+    static let shared = JooxCatalogClient()
+
+    private static let scheme = "https"
+    private static let host = "cache.api.joox.com"
+    private static let country = "hk"
+    private static let language = "zh_TW"
+
+    private let session: URLSession
+    private let decoder = JSONDecoder()
+
+    init(session: URLSession? = nil) {
+        if let session {
+            self.session = session
+        } else {
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.timeoutIntervalForRequest = 20
+            configuration.timeoutIntervalForResource = 30
+            configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+            self.session = URLSession(configuration: configuration)
+        }
+    }
+
+    func search(_ query: String) async throws -> JooxSearchPage {
+        let response: SearchResponse = try await get(
+            path: "/openjoox/v2/search_type",
+            queryItems: [
+                URLQueryItem(name: "country", value: Self.country),
+                URLQueryItem(name: "lang", value: Self.language),
+                URLQueryItem(name: "key", value: query),
+                URLQueryItem(name: "type", value: "0")
+            ]
+        )
+        try response.validate()
+        return JooxSearchPage(
+            tracks: response.tracks.compactMap(\.track),
+            hasMore: response.hasMore ?? false
+        )
+    }
+
+    func albumTracks(
+        id: String,
+        index: Int,
+        limit: Int
+    ) async throws -> JooxTrackPage {
+        let response: AlbumTracksResponse = try await get(
+            pathSegments: ["openjoox", "v1", "album", id, "tracks"],
+            queryItems: paginationQueryItems(index: index, limit: limit)
+        )
+        return JooxTrackPage(response.tracks)
+    }
+
+    func artistTracks(
+        id: String,
+        index: Int,
+        limit: Int
+    ) async throws -> JooxTrackPage {
+        let response: ArtistTracksResponse = try await get(
+            pathSegments: ["openjoox", "v1", "artist", id, "tracks"],
+            queryItems: paginationQueryItems(index: index, limit: limit)
+        )
+        return JooxTrackPage(response.tracks)
+    }
+
+    func artistAlbums(
+        id: String,
+        index: Int,
+        limit: Int
+    ) async throws -> JooxAlbumPage {
+        let response: ArtistAlbumsResponse = try await get(
+            pathSegments: ["openjoox", "v1", "artist", id, "albums"],
+            queryItems: paginationQueryItems(index: index, limit: limit)
+        )
+        return JooxAlbumPage(response.albums)
+    }
+
+    private func paginationQueryItems(index: Int, limit: Int) -> [URLQueryItem] {
+        [
+            URLQueryItem(name: "country", value: Self.country),
+            URLQueryItem(name: "lang", value: Self.language),
+            URLQueryItem(name: "index", value: String(max(index, 0))),
+            URLQueryItem(name: "num", value: String(max(limit, 1)))
+        ]
+    }
+
+    private func get<Response: Decodable>(
+        path: String,
+        queryItems: [URLQueryItem]
+    ) async throws -> Response {
+        var components = URLComponents()
+        components.scheme = Self.scheme
+        components.host = Self.host
+        components.path = path
+        components.queryItems = queryItems
+        return try await get(components)
+    }
+
+    private func get<Response: Decodable>(
+        pathSegments: [String],
+        queryItems: [URLQueryItem]
+    ) async throws -> Response {
+        var components = URLComponents()
+        components.scheme = Self.scheme
+        components.host = Self.host
+        components.percentEncodedPath = "/" + pathSegments
+            .map(Self.percentEncodedPathSegment)
+            .joined(separator: "/")
+        components.queryItems = queryItems
+        return try await get(components)
+    }
+
+    private func get<Response: Decodable>(
+        _ components: URLComponents
+    ) async throws -> Response {
+        try Task.checkCancellation()
+        guard let url = components.url,
+              url.scheme == Self.scheme,
+              url.host == Self.host
+        else {
+            throw MusicServiceError.requestFailed("无法构造 JOOX 请求")
+        }
+
+        do {
+            var request = URLRequest(url: url)
+            request.httpMethod = "GET"
+            request.setValue("application/json", forHTTPHeaderField: "Accept")
+            request.setValue("https://www.joox.com/", forHTTPHeaderField: "Referer")
+
+            let (data, response) = try await session.data(for: request)
+            try Task.checkCancellation()
+            guard let httpResponse = response as? HTTPURLResponse,
+                  httpResponse.url?.scheme == Self.scheme,
+                  httpResponse.url?.host == Self.host
+            else {
+                throw MusicServiceError.invalidResponse
+            }
+            guard (200..<300).contains(httpResponse.statusCode) else {
+                throw MusicServiceError.requestFailed(
+                    "JOOX 请求失败（HTTP \(httpResponse.statusCode)）"
+                )
+            }
+            do {
+                return try decoder.decode(Response.self, from: data)
+            } catch {
+                throw MusicServiceError.invalidResponse
+            }
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let error as MusicServiceError {
+            throw error
+        } catch let error as URLError {
+            if error.code == .cancelled || Task.isCancelled {
+                throw CancellationError()
+            }
+            throw MusicServiceError.transientNetwork(error.localizedDescription)
+        } catch {
+            throw MusicServiceError.requestFailed(error.localizedDescription)
+        }
+    }
+
+    private static func percentEncodedPathSegment(_ value: String) -> String {
+        value.addingPercentEncoding(
+            withAllowedCharacters: CharacterSet.alphanumerics.union(
+                CharacterSet(charactersIn: "-._~")
+            )
+        ) ?? ""
+    }
+}
+
+nonisolated struct JooxSearchPage: Sendable {
+    let tracks: [JooxCatalogTrack]
+    let hasMore: Bool
+}
+
+nonisolated struct JooxTrackPage: Sendable {
+    let tracks: [JooxCatalogTrack]
+    let nextIndex: Int?
+    let totalCount: Int
+
+    fileprivate init(_ container: JooxItemContainer<JooxCatalogTrack>) {
+        tracks = container.items
+        nextIndex = container.nextIndex
+        totalCount = container.totalCount
+    }
+}
+
+nonisolated struct JooxAlbumPage: Sendable {
+    let albums: [JooxCatalogAlbum]
+    let nextIndex: Int?
+    let totalCount: Int
+
+    fileprivate init(_ container: JooxItemContainer<JooxCatalogAlbum>) {
+        albums = container.items
+        nextIndex = container.nextIndex
+        totalCount = container.totalCount
+    }
+}
+
+nonisolated struct JooxCatalogTrack: Decodable, Sendable {
+    let albumID: String
+    let id: String
+    let name: String
+    let albumName: String
+    let artistList: [JooxCatalogArtist]
+    let playDuration: Double
+    let images: [JooxCatalogImage]
+
+    var artworkURL: String? {
+        images.max { lhs, rhs in
+            (lhs.width * lhs.height) < (rhs.width * rhs.height)
+        }?.url
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case albumID = "album_id"
+        case id
+        case name
+        case albumName = "album_name"
+        case artistList = "artist_list"
+        case playDuration = "play_duration"
+        case images
+    }
+}
+
+nonisolated struct JooxCatalogArtist: Decodable, Sendable {
+    let id: String
+    let name: String
+}
+
+nonisolated struct JooxCatalogAlbum: Decodable, Sendable {
+    let id: String
+    let name: String
+    let artistList: [JooxCatalogArtist]
+    let images: [JooxCatalogImage]
+
+    var artworkURL: String? {
+        images.max { lhs, rhs in
+            (lhs.width * lhs.height) < (rhs.width * rhs.height)
+        }?.url
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case name
+        case artistList = "artist_list"
+        case images
+    }
+}
+
+nonisolated struct JooxCatalogImage: Decodable, Sendable {
+    let width: Int
+    let height: Int
+    let url: String
+}
+
+nonisolated private struct SearchResponse: Decodable {
+    let error: String?
+    let errorCode: Int?
+    let hasMore: Bool?
+    let tracks: [JooxSearchTrackGroup]
+
+    func validate() throws {
+        guard errorCode == nil || errorCode == 0 else {
+            let message = error?.trimmingCharacters(in: .whitespacesAndNewlines)
+            throw MusicServiceError.requestFailed(
+                message.flatMap { $0.isEmpty ? nil : $0 }
+                    ?? "JOOX 搜索失败（代码 \(errorCode ?? -1)）"
+            )
+        }
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case error
+        case errorCode = "error_code"
+        case hasMore = "has_more"
+        case tracks
+    }
+}
+
+nonisolated private struct JooxSearchTrackGroup: Decodable {
+    let track: JooxCatalogTrack?
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if let tracks = try? container.decode([JooxCatalogTrack].self) {
+            track = tracks.first
+        } else {
+            track = try container.decode(JooxCatalogTrack.self)
+        }
+    }
+}
+
+nonisolated private struct AlbumTracksResponse: Decodable {
+    let tracks: JooxItemContainer<JooxCatalogTrack>
+}
+
+nonisolated private struct ArtistTracksResponse: Decodable {
+    let tracks: JooxItemContainer<JooxCatalogTrack>
+}
+
+nonisolated private struct ArtistAlbumsResponse: Decodable {
+    let albums: JooxItemContainer<JooxCatalogAlbum>
+}
+
+nonisolated private struct JooxItemContainer<Item: Decodable & Sendable>: Decodable, Sendable {
+    let items: [Item]
+    let nextIndex: Int?
+    let totalCount: Int
+
+    private enum CodingKeys: String, CodingKey {
+        case items
+        case nextIndex = "next_index"
+        case totalCount = "total_count"
+    }
+}

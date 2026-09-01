@@ -278,6 +278,7 @@ final class Playlist {
     var ownerAccountID: String?
     var isEditable: Bool
     var isFeatured: Bool
+    var isFavorite: Bool = false
     var createdAt: Date
     var lastSyncedAt: Date?
     var remoteTrackCount: Int
@@ -335,6 +336,7 @@ final class Playlist {
         ownerAccountID: String? = nil,
         isEditable: Bool = false,
         isFeatured: Bool = false,
+        isFavorite: Bool = false,
         createdAt: Date = .now,
         lastSyncedAt: Date? = nil,
         remoteTrackCount: Int = 0
@@ -351,6 +353,7 @@ final class Playlist {
         self.ownerAccountID = ownerAccountID
         self.isEditable = isEditable
         self.isFeatured = isFeatured
+        self.isFavorite = isFavorite
         self.createdAt = createdAt
         self.lastSyncedAt = lastSyncedAt
         self.remoteTrackCount = remoteTrackCount

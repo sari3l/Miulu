@@ -132,6 +132,7 @@ actor PyncmdArtworkCache {
     private let client: PyncmdClient
     private let session: URLSession
     private let cacheDirectory: URL
+    private let requestGate: PyncmdArtworkRequestGate
     private let memory = NSCache<NSString, NSData>()
     private var inFlight: [PyncmdArtworkRequest: Task<Data, Error>] = [:]
     private var failedUntil: [PyncmdArtworkRequest: Date] = [:]
@@ -139,11 +140,15 @@ actor PyncmdArtworkCache {
     init(
         client: PyncmdClient = .shared,
         session: URLSession? = nil,
-        cacheDirectory: URL? = nil
+        cacheDirectory: URL? = nil,
+        maximumConcurrentRequests: Int = 4
     ) {
         self.client = client
         self.session = session ?? Self.makeSession()
         self.cacheDirectory = cacheDirectory ?? Self.defaultCacheDirectory()
+        self.requestGate = PyncmdArtworkRequestGate(
+            limit: maximumConcurrentRequests
+        )
         memory.countLimit = 80
         memory.totalCostLimit = 80 * 1_024 * 1_024
     }
@@ -178,14 +183,20 @@ actor PyncmdArtworkCache {
         } else {
             let client = client
             let session = session
+            let gate = requestGate
             task = Task {
-                try Task.checkCancellation()
-                let artworkURL = try await client.artwork(
-                    source: request.source,
-                    id: request.id,
-                    size: request.size
-                )
-                return try await Self.downloadAndValidate(from: artworkURL, session: session)
+                try await gate.withPermit {
+                    try Task.checkCancellation()
+                    let artworkURL = try await client.artwork(
+                        source: request.source,
+                        id: request.id,
+                        size: request.size
+                    )
+                    return try await Self.downloadAndValidate(
+                        from: artworkURL,
+                        session: session
+                    )
+                }
             }
             inFlight[request] = task
         }
@@ -441,6 +452,76 @@ actor PyncmdArtworkCache {
         return root
             .appendingPathComponent("elk", isDirectory: true)
             .appendingPathComponent("PyncmdArtwork", isDirectory: true)
+    }
+}
+
+/// A cancellation-aware FIFO gate shared by visible loads and prefetches from
+/// one cache instance. The shared cache therefore provides a process-wide
+/// request limit, while tests can construct isolated caches with smaller limits.
+private actor PyncmdArtworkRequestGate {
+    private struct Waiter {
+        let id: UUID
+        let continuation: CheckedContinuation<Void, Error>
+    }
+
+    private let limit: Int
+    private var activeCount = 0
+    private var waiters: [Waiter] = []
+
+    init(limit: Int) {
+        self.limit = max(1, limit)
+    }
+
+    func withPermit<T: Sendable>(
+        _ operation: @Sendable () async throws -> T
+    ) async throws -> T {
+        try await acquire()
+        defer { release() }
+
+        // Cancellation can race with a queued continuation being resumed. In
+        // that case this check returns the transferred permit immediately.
+        try Task.checkCancellation()
+        return try await operation()
+    }
+
+    private func acquire() async throws {
+        try Task.checkCancellation()
+        guard activeCount >= limit else {
+            activeCount += 1
+            return
+        }
+
+        let id = UUID()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation {
+                (continuation: CheckedContinuation<Void, Error>) in
+                if Task.isCancelled {
+                    continuation.resume(throwing: CancellationError())
+                } else {
+                    waiters.append(Waiter(id: id, continuation: continuation))
+                }
+            }
+        } onCancel: {
+            Task { await self.cancelWaiter(id: id) }
+        }
+    }
+
+    private func cancelWaiter(id: UUID) {
+        guard let index = waiters.firstIndex(where: { $0.id == id }) else {
+            return
+        }
+        let waiter = waiters.remove(at: index)
+        waiter.continuation.resume(throwing: CancellationError())
+    }
+
+    private func release() {
+        if waiters.isEmpty {
+            activeCount = max(0, activeCount - 1)
+        } else {
+            // Keep activeCount unchanged while transferring this permit to the
+            // oldest waiter.
+            waiters.removeFirst().continuation.resume()
+        }
     }
 }
 

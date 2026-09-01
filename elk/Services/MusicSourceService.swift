@@ -105,6 +105,9 @@ nonisolated struct MusicPlaylistSnapshot: Identifiable, Equatable, Sendable {
     let isEditable: Bool
 
     var id: String { "\(source.rawValue):playlist:\(externalID)" }
+    var entityID: CatalogEntityID {
+        CatalogEntityID(source: source, kind: .playlist, providerID: externalID)
+    }
 
     init(
         source: CatalogSource,
@@ -128,6 +131,19 @@ nonisolated struct MusicPlaylistSnapshot: Identifiable, Equatable, Sendable {
         self.ownerAccountID = ownerAccountID
         self.kind = kind
         self.isEditable = isEditable
+    }
+}
+
+nonisolated struct MusicHomeRecommendations: Equatable, Sendable {
+    let playlists: [MusicPlaylistSnapshot]
+    let tracks: [MusicTrackSnapshot]
+
+    init(
+        playlists: [MusicPlaylistSnapshot],
+        tracks: [MusicTrackSnapshot]
+    ) {
+        self.playlists = playlists
+        self.tracks = tracks
     }
 }
 
@@ -188,7 +204,65 @@ actor MusicSessionEventBus {
 nonisolated protocol MusicCatalogSourceService: Sendable {
     var source: CatalogSource { get }
 
-    func search(_ query: String, limit: Int) async throws -> [MusicTrackSnapshot]
+    /// Searches one provider page. Page numbering is one-based across all
+    /// catalog services even when the upstream API uses an offset.
+    func search(
+        _ query: String,
+        page: Int,
+        limit: Int
+    ) async throws -> [MusicTrackSnapshot]
+}
+
+nonisolated extension MusicCatalogSourceService {
+    /// Compatibility entry point for existing callers.
+    func search(_ query: String, limit: Int) async throws -> [MusicTrackSnapshot] {
+        try await search(query, page: 1, limit: limit)
+    }
+}
+
+/// One provider page plus the upstream pagination metadata needed to request
+/// the next page without guessing from the number of mapped rows.
+nonisolated struct MusicCatalogPage<Item: Sendable>: Sendable {
+    let items: [Item]
+    let page: Int
+    let pageSize: Int
+    let totalCount: Int?
+    let hasMore: Bool
+
+    init(
+        items: [Item],
+        page: Int,
+        pageSize: Int,
+        totalCount: Int?,
+        hasMore: Bool
+    ) {
+        self.items = items
+        self.page = page
+        self.pageSize = pageSize
+        self.totalCount = totalCount
+        self.hasMore = hasMore
+    }
+}
+
+nonisolated struct MusicArtistContent: Sendable {
+    let tracks: MusicCatalogPage<MusicTrackSnapshot>
+    let albums: MusicCatalogPage<MusicAlbumSnapshot>
+}
+
+/// Optional catalog-detail capability. Sources that only support search do
+/// not need to manufacture empty album or artist responses.
+nonisolated protocol MusicCatalogDetailService: MusicCatalogSourceService {
+    func albumTracks(
+        id: String,
+        page: Int,
+        limit: Int
+    ) async throws -> MusicCatalogPage<MusicTrackSnapshot>
+
+    func artistContent(
+        id: String,
+        page: Int,
+        limit: Int
+    ) async throws -> MusicArtistContent
 }
 
 /// Official playback capability. Joox deliberately does not conform: its
@@ -228,6 +302,17 @@ nonisolated protocol MusicAccountPlaylistService: Sendable {
     func removeTrack(id: String, from playlistID: String) async throws
 }
 
+/// Optional account-scoped recommendations. This capability is intentionally
+/// separate from `MusicSourceService` because not every account provider has a
+/// stable recommendation endpoint.
+nonisolated protocol MusicHomeRecommendationService: Sendable {
+    var source: CatalogSource { get }
+
+    func homeRecommendations(
+        for account: MusicSourceAccount
+    ) async throws -> MusicHomeRecommendations
+}
+
 /// Full source service used by NetEase and QQ Music.
 nonisolated protocol MusicSourceService:
     MusicCatalogSourceService,
@@ -264,6 +349,12 @@ nonisolated struct MusicSourceRegistry: Sendable {
         }
     }
 
+    func catalogDetailService(
+        for source: CatalogSource
+    ) -> (any MusicCatalogDetailService)? {
+        catalogService(for: source) as? any MusicCatalogDetailService
+    }
+
     func accountService(for source: CatalogSource) -> (any MusicAccountService)? {
         switch source {
         case .netease: netease
@@ -278,6 +369,16 @@ nonisolated struct MusicSourceRegistry: Sendable {
         switch source {
         case .netease: netease
         case .qq: qq
+        case .mock, .joox, .spotify: nil
+        }
+    }
+
+    func homeRecommendationService(
+        for source: CatalogSource
+    ) -> (any MusicHomeRecommendationService)? {
+        switch source {
+        case .netease: netease as? any MusicHomeRecommendationService
+        case .qq: qq as? any MusicHomeRecommendationService
         case .mock, .joox, .spotify: nil
         }
     }

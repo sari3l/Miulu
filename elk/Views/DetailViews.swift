@@ -6,6 +6,8 @@ struct AlbumDetailView: View {
     @Query private var albums: [Album]
     @Environment(PlayerController.self) private var player
     @Environment(\.modelContext) private var modelContext
+    @Environment(\.appTheme) private var appTheme
+    @Environment(\.colorScheme) private var colorScheme
 
     init(localID: UUID) {
         self.localID = localID
@@ -16,33 +18,117 @@ struct AlbumDetailView: View {
     var body: some View {
         if let album = albums.first {
             let tracks = album.orderedTracks
+            let layout = PlaylistTrackLayout(content: .album, ownership: .local)
             List {
-                header(album)
-                    .listRowInsets(EdgeInsets())
-                    .listRowSeparator(.hidden)
-                    .listRowBackground(Color.clear)
+                CollectionDetailHeader(
+                    hasTracks: !tracks.isEmpty,
+                    play: { play(tracks) },
+                    shuffle: { play(tracks.shuffled()) }
+                ) {
+                    ArtworkView(
+                        seed: albumArtworkSeed(album),
+                        url: album.pictureID,
+                        cornerRadius: 10,
+                        targetSize: 900
+                    )
+                } metadata: {
+                    VStack(alignment: .leading, spacing: 9) {
+                        Text(album.name)
+                            .font(.largeTitle.weight(.bold))
+                            .lineLimit(2)
 
-                PlayShuffleButtons {
-                    if let first = tracks.first {
-                        player.play(first, in: tracks, context: modelContext)
-                    }
-                } shuffle: {
-                    let shuffled = tracks.shuffled()
-                    if let first = shuffled.first {
-                        player.play(first, in: shuffled, context: modelContext)
+                        if let artist = album.artist {
+                            NavigationLink(value: Route.artist(artist.localID)) {
+                                Text(album.artistName)
+                                    .font(.title3)
+                                    .foregroundStyle(appTheme.accentText(in: colorScheme))
+                            }
+                            .buttonStyle(.plain)
+                        } else {
+                            Text(album.artistName)
+                                .font(.title3)
+                                .foregroundStyle(.secondary)
+                        }
+
+                        HStack(spacing: 10) {
+                            SourceBadge(source: album.source)
+
+                            Text("\(tracks.count) 首")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+
+                            let details = [album.genreName, album.yearText]
+                                .filter { !$0.isEmpty }
+                                .joined(separator: " · ")
+                            if !details.isEmpty {
+                                Text(details)
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
                     }
                 }
+                .listRowInsets(EdgeInsets())
                 .listRowSeparator(.hidden)
+                .listRowBackground(Color.clear)
+
+                if !tracks.isEmpty {
+                    PlaylistTrackColumnHeader(layout: layout)
+                        .listRowInsets(EdgeInsets())
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
+                }
 
                 ForEach(Array(tracks.enumerated()), id: \.element.localID) { index, track in
                     TrackRow(
                         track: track,
                         index: index + 1,
-                        playbackQueue: tracks
+                        playbackQueue: tracks,
+                        playlistLayout: layout
                     )
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
+                    .alignmentGuide(.listRowSeparatorLeading) { dimensions in
+                        dimensions[.leading]
+                            + PlaylistTrackColumnMetrics.separatorLeadingInset
+                    }
+                    .alignmentGuide(.listRowSeparatorTrailing) { dimensions in
+                        dimensions[.trailing]
+                            - PlaylistTrackColumnMetrics.separatorTrailingInset
+                    }
                 }
+
+                if tracks.isEmpty {
+                    ContentUnavailableView(
+                        "专辑为空",
+                        systemImage: "music.note.list",
+                        description: Text("这张专辑暂时没有歌曲。")
+                    )
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+                }
+
+                if !tracks.isEmpty {
+                    TrackCollectionSummary(
+                        trackCount: tracks.count,
+                        totalDuration: tracks.reduce(0) {
+                            $0 + max(0, $1.duration)
+                        }
+                    )
+                    .listRowInsets(EdgeInsets())
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+                }
+
+                RelatedArtistsSection(
+                    artists: RelatedArtistItem.localArtists(in: tracks)
+                )
+                .listRowInsets(EdgeInsets())
+                .listRowSeparator(.hidden)
+                .listRowBackground(RelatedArtistsSection.backgroundColor)
             }
             .listStyle(.plain)
+            .contentMargins(.horizontal, 0, for: .scrollContent)
             .navigationTitle(album.name)
 #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -52,37 +138,9 @@ struct AlbumDetailView: View {
         }
     }
 
-    private func header(_ album: Album) -> some View {
-        VStack(spacing: 16) {
-            ArtworkView(
-                seed: albumArtworkSeed(album),
-                url: album.pictureID,
-                cornerRadius: 10,
-                targetSize: 240
-            )
-            .frame(width: 240, height: 240)
-            .shadow(color: .black.opacity(0.25), radius: 24, y: 12)
-            .padding(.top, 16)
-            Text(album.name)
-                .font(.title.weight(.bold))
-                .multilineTextAlignment(.center)
-            if let artist = album.artist {
-                NavigationLink(value: Route.artist(artist.localID)) {
-                    Text(album.artistName)
-                        .font(.title3)
-                        .foregroundStyle(.pink)
-                }
-            } else {
-                Text(album.artistName)
-                    .font(.title3)
-                    .foregroundStyle(.secondary)
-            }
-            Text([album.genreName, album.yearText].filter { !$0.isEmpty }.joined(separator: " · "))
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.bottom, 8)
+    private func play(_ tracks: [Track]) {
+        guard let first = tracks.first else { return }
+        player.play(first, in: tracks, context: modelContext)
     }
 }
 
@@ -170,8 +228,9 @@ struct PlaylistDetailView: View {
                     .listRowSeparator(.hidden)
                     .listRowBackground(Color.clear)
 
-                if !visibleTracks.isEmpty {
+                if !visibleTracks.isEmpty || (tracks.isEmpty && isRefreshing) {
                     PlaylistTrackColumnHeader(layout: layout)
+                    .listRowInsets(EdgeInsets())
                     .listRowSeparator(.hidden)
                     .listRowBackground(Color.clear)
                 }
@@ -186,22 +245,36 @@ struct PlaylistDetailView: View {
                             playlistEntry: entry,
                             playlistLayout: layout
                         )
+                        .listRowInsets(EdgeInsets())
+                        .listRowBackground(Color.clear)
+                        .alignmentGuide(.listRowSeparatorLeading) { dimensions in
+                            dimensions[.leading]
+                                + PlaylistTrackColumnMetrics.separatorLeadingInset
+                        }
+                        .alignmentGuide(.listRowSeparatorTrailing) { dimensions in
+                            dimensions[.trailing]
+                                - PlaylistTrackColumnMetrics.separatorTrailingInset
+                        }
                     }
                 }
 
                 if tracks.isEmpty {
-                    ContentUnavailableView {
-                        Label(
-                            isRefreshing ? "正在载入歌曲" : "播放列表为空",
-                            systemImage: isRefreshing ? "arrow.clockwise" : "music.note.list"
-                        )
-                    } description: {
-                        if playlist.ownership == .account && !isRefreshing {
-                            Text("刷新以载入这个账号播放列表的歌曲。")
+                    if isRefreshing {
+                        PlaylistTrackListSkeleton(layout: layout)
+                            .listRowInsets(EdgeInsets())
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
+                    } else {
+                        ContentUnavailableView {
+                            Label("播放列表为空", systemImage: "music.note.list")
+                        } description: {
+                            if playlist.ownership == .account {
+                                Text("刷新以载入这个账号播放列表的歌曲。")
+                            }
                         }
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
                     }
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
                 } else if visibleTracks.isEmpty {
                     ContentUnavailableView {
                         Label("没有找到歌曲", systemImage: "magnifyingglass")
@@ -211,14 +284,37 @@ struct PlaylistDetailView: View {
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
                 }
+
+                if !tracks.isEmpty {
+                    TrackCollectionSummary(
+                        trackCount: tracks.count,
+                        totalDuration: tracks.reduce(0) {
+                            $0 + max(0, $1.duration)
+                        }
+                    )
+                    .listRowInsets(EdgeInsets())
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+                }
+
+                RelatedArtistsSection(
+                    artists: RelatedArtistItem.localArtists(in: tracks)
+                )
+                .listRowInsets(EdgeInsets())
+                .listRowSeparator(.hidden)
+                .listRowBackground(RelatedArtistsSection.backgroundColor)
             }
             .listStyle(.plain)
+            .contentMargins(.horizontal, 0, for: .scrollContent)
             .navigationTitle(playlist.name)
             .toolbar {
+#if os(macOS)
                 ToolbarItem(placement: .principal) {
                     Text("")
                 }
                 .hidden()
+#endif
+
                 ToolbarItemGroup(placement: .primaryAction) {
                     downloadButton(hasTracks: !tracks.isEmpty)
                     actionsMenu(
@@ -248,7 +344,7 @@ struct PlaylistDetailView: View {
                 guard playlist.ownership == .account,
                       playlist.lastSyncedAt == nil
                 else { return }
-                await refreshAccountPlaylist(playlist)
+                await refreshAccountPlaylist(playlist, forceRefresh: false)
             }
             .onChange(of: localID) {
                 playlistSearchText = ""
@@ -415,6 +511,15 @@ struct PlaylistDetailView: View {
             }
             .disabled(tracks.isEmpty)
 
+            Divider()
+
+            Button(
+                playlist.isFavorite ? "取消喜爱" : "喜爱",
+                systemImage: playlist.isFavorite ? "star.slash" : "star"
+            ) {
+                toggleFavorite(playlist)
+            }
+
             if playlist.ownership == .account {
                 Divider()
                 Button("刷新播放列表", systemImage: "arrow.clockwise") {
@@ -449,6 +554,15 @@ struct PlaylistDetailView: View {
         canEditMetadata(playlist)
     }
 
+    private func toggleFavorite(_ playlist: Playlist) {
+        do {
+            try library.toggleFavorite(playlist, in: modelContext)
+        } catch {
+            modelContext.rollback()
+            present(error, title: "无法更新播放列表")
+        }
+    }
+
     private func deletePlaylist(_ playlist: Playlist) {
         do {
             try library.deleteLocalPlaylist(playlist, in: modelContext)
@@ -471,16 +585,23 @@ struct PlaylistDetailView: View {
 
     private func refresh(_ playlist: Playlist) {
         Task {
-            await refreshAccountPlaylist(playlist)
+            await refreshAccountPlaylist(playlist, forceRefresh: true)
         }
     }
 
-    private func refreshAccountPlaylist(_ playlist: Playlist) async {
+    private func refreshAccountPlaylist(
+        _ playlist: Playlist,
+        forceRefresh: Bool
+    ) async {
         guard !isRefreshing else { return }
         isRefreshing = true
         defer { isRefreshing = false }
         do {
-            try await library.refreshAccountPlaylist(playlist, context: modelContext)
+            try await library.refreshAccountPlaylist(
+                playlist,
+                context: modelContext,
+                forceRefresh: forceRefresh
+            )
         } catch {
             present(error, title: "无法载入播放列表")
         }
@@ -570,6 +691,8 @@ private struct PlaylistSearchToolbarField: View {
 }
 
 private struct PlaylistDetailHeader: View {
+    @Environment(\.appTheme) private var appTheme
+
     let playlist: Playlist
     let trackCount: Int
     let hasTracks: Bool
@@ -577,14 +700,14 @@ private struct PlaylistDetailHeader: View {
     let shuffle: () -> Void
 
     var body: some View {
-        HStack(alignment: .bottom, spacing: 28) {
+        CollectionDetailHeader(
+            hasTracks: hasTracks,
+            play: play,
+            shuffle: shuffle
+        ) {
             artwork
-                .frame(width: 220, height: 220)
-                .shadow(color: .black.opacity(0.25), radius: 24, y: 12)
-
+        } metadata: {
             VStack(alignment: .leading, spacing: 9) {
-                Spacer(minLength: 0)
-
                 HStack(spacing: 8) {
                     Text(playlist.name)
                         .font(.largeTitle.weight(.bold))
@@ -593,7 +716,7 @@ private struct PlaylistDetailHeader: View {
                     if playlist.kind == .favorites {
                         Image(systemName: "star.fill")
                             .font(.title2.weight(.semibold))
-                            .foregroundStyle(.pink)
+                            .foregroundStyle(appTheme.accentForeground)
                             .accessibilityHidden(true)
                     }
                 }
@@ -617,18 +740,8 @@ private struct PlaylistDetailHeader: View {
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
-
-                Spacer(minLength: 8)
-
-                PlayShuffleButtons(play: play, shuffle: shuffle)
-                    .frame(maxWidth: 440)
-                    .disabled(!hasTracks)
             }
-            .frame(maxWidth: .infinity, minHeight: 220, alignment: .leading)
         }
-        .padding(.horizontal, 20)
-        .padding(.top, 20)
-        .padding(.bottom, 16)
     }
 
     @ViewBuilder
@@ -639,14 +752,14 @@ private struct PlaylistDetailHeader: View {
                 .overlay {
                     Image(systemName: "star.fill")
                         .font(.system(size: 96, weight: .bold))
-                        .foregroundStyle(.pink)
+                        .foregroundStyle(appTheme.accentForeground)
                 }
         } else {
             ArtworkView(
                 seed: playlist.coverSeed,
                 url: playlist.pictureID,
                 cornerRadius: 10,
-                targetSize: 220
+                targetSize: 900
             )
         }
     }
@@ -655,8 +768,6 @@ private struct PlaylistDetailHeader: View {
 struct ArtistDetailView: View {
     let localID: UUID
     @Query private var artists: [Artist]
-    @Environment(PlayerController.self) private var player
-    @Environment(\.modelContext) private var modelContext
 
     init(localID: UUID) {
         self.localID = localID
@@ -666,37 +777,62 @@ struct ArtistDetailView: View {
 
     var body: some View {
         if let artist = artists.first {
-            let artistTracks = artist.tracks.sorted { $0.name < $1.name }
+            let artistTracks = artist.tracks.sorted {
+                if $0.addedAt != $1.addedAt { return $0.addedAt > $1.addedAt }
+                return $0.name.localizedStandardCompare($1.name) == .orderedAscending
+            }
+            let artistAlbums = artist.albums.sorted {
+                let leftDate = $0.releaseDate ?? .distantPast
+                let rightDate = $1.releaseDate ?? .distantPast
+                if leftDate != rightDate { return leftDate > rightDate }
+                return $0.name.localizedStandardCompare($1.name) == .orderedAscending
+            }
+            let songsDestination: Route = artist.source == .mock
+                ? .librarySongs
+                : .catalogSongs(
+                    CatalogQueryRoute(query: artist.name, source: artist.source)
+                )
+            let albumsDestination: Route = artist.source == .mock
+                ? .libraryAlbums
+                : .catalogAlbums(
+                    CatalogQueryRoute(query: artist.name, source: artist.source)
+                )
             ScrollView {
-                VStack(alignment: .leading, spacing: 24) {
-                    HStack(spacing: 20) {
-                        ArtworkView(
-                            seed: artistArtworkSeed(artist),
-                            url: artist.pictureID,
-                            cornerRadius: 64,
-                            showsNote: false,
-                            targetSize: 128
-                        )
-                        .frame(width: 128, height: 128)
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text(artist.name)
-                                .font(.largeTitle.weight(.bold))
-                            if !artist.bio.isEmpty {
-                                Text(artist.bio)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Button("播放") {
-                                if let first = artistTracks.first {
-                                    player.play(first, in: artistTracks, context: modelContext)
-                                }
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .tint(.pink)
-                        }
-                    }
-                    .padding(.horizontal, 20)
+                LazyVStack(alignment: .leading, spacing: 30) {
+                    ArtistHeroHeader(
+                        name: artist.name,
+                        artworkSeed: artistArtworkSeed(artist),
+                        artworkURL: artist.pictureID,
+                        sourceName: artist.source == .mock ? nil : artist.source.displayName,
+                        tracks: artistTracks,
+                        remoteTracks: []
+                    )
 
-                    Shelf(title: "专辑", items: artist.albums.sorted { $0.name < $1.name }) { album in
+                    if !artist.bio.isEmpty {
+                        Text(artist.bio)
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 20)
+                    }
+
+                    LocalTopTracksSection(
+                        title: "歌曲排行",
+                        tracks: Array(artistTracks.prefix(24)),
+                        destination: songsDestination
+                    )
+
+                    LocalAlbumGridSection(
+                        title: "代表专辑",
+                        albums: Array(artistAlbums.prefix(4))
+                    )
+
+                    Shelf(
+                        title: "专辑",
+                        items: artistAlbums,
+                        minimumCardWidth: 180,
+                        maximumVisibleCards: 5,
+                        showsTitleChevron: true,
+                        titleRoute: albumsDestination
+                    ) { album in
                         NavigationLink(value: Route.album(album.localID)) {
                             MediaCard(
                                 title: album.name,
@@ -708,18 +844,28 @@ struct ArtistDetailView: View {
                         .buttonStyle(.plain)
                     }
 
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("歌曲")
-                            .font(.title2.weight(.bold))
-                            .padding(.horizontal, 20)
-                        ForEach(artistTracks) { track in
-                            TrackRow(track: track, playbackQueue: artistTracks)
-                                .padding(.horizontal, 20)
-                        }
-                    }
+                    RelatedArtistsSection(
+                        title: "合作艺人",
+                        artists: RelatedArtistItem.localArtists(in: artistTracks)
+                            .filter {
+                                $0.name.compare(
+                                    artist.name,
+                                    options: [.caseInsensitive, .diacriticInsensitive]
+                                ) != .orderedSame
+                            }
+                    )
+                    .background(RelatedArtistsSection.backgroundColor)
                 }
-                .padding(.vertical, 16)
+#if os(macOS)
+                .padding(.bottom, 18)
+#else
+                .padding(.vertical, 18)
+#endif
             }
+#if os(macOS)
+            .ignoresSafeArea(.container, edges: .top)
+            .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+#endif
             .navigationTitle(artist.name)
 #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)

@@ -299,17 +299,28 @@ actor QQMusicService: MusicSourceService {
         try? await KeychainSessionStore.shared.delete(for: .qq)
     }
 
-    func search(_ query: String, limit: Int) async throws -> [MusicTrackSnapshot] {
+    func search(
+        _ query: String,
+        page: Int,
+        limit: Int
+    ) async throws -> [MusicTrackSnapshot] {
         try Task.checkCancellation()
         let keyword = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !keyword.isEmpty else { return [] }
+        let requestedPage = max(page, 1)
         let snapshot = try await optionalCredentialSnapshot()
 
         do {
-            return try await search(keyword, limit: limit, snapshot: snapshot)
+            return try await search(
+                keyword,
+                page: requestedPage,
+                limit: limit,
+                snapshot: snapshot
+            )
         } catch MusicServiceError.loginExpired where snapshot.credential != nil {
             return try await search(
                 keyword,
+                page: requestedPage,
                 limit: limit,
                 snapshot: credentialSnapshot(credential: nil)
             )
@@ -318,25 +329,23 @@ actor QQMusicService: MusicSourceService {
 
     private func search(
         _ keyword: String,
+        page: Int,
         limit: Int,
         snapshot: QQCredentialSnapshot
     ) async throws -> [MusicTrackSnapshot] {
         let current = snapshot.credential
         let envelope = try await postMusicU(
-            requestKey: "req_0",
+            requestKey: "music.search.SearchCgiService",
             module: "music.search.SearchCgiService",
             method: "DoSearchForQQMusicDesktop",
             parameter: [
-                "remoteplace": "yqq.yqq.yqq",
-                "searchid": randomSearchID(),
                 "search_type": 0,
                 "query": keyword,
-                "page_num": 1,
+                "page_num": page,
                 "num_per_page": min(max(limit, 1), 50),
-                "highlight": false,
             ],
             credential: current,
-            common: webCommon(credential: current),
+            common: nil,
             credentialRevision: snapshot.authenticatedRevision
         )
 
@@ -347,12 +356,27 @@ actor QQMusicService: MusicSourceService {
             ?? array(body["item_song"])
             ?? []
         let results = mapSearchTracks(rawSongs)
-        if !results.isEmpty { return results }
-        return try await legacyWebSearch(keyword, limit: limit, snapshot: snapshot)
+        if !results.isEmpty {
+            CatalogResponseDiagnostics.mappedSearch(source: .qq, page: page, tracks: results)
+            return results
+        }
+        let legacyResults = try await legacyWebSearch(
+            keyword,
+            page: page,
+            limit: limit,
+            snapshot: snapshot
+        )
+        CatalogResponseDiagnostics.mappedSearch(
+            source: .qq,
+            page: page,
+            tracks: legacyResults
+        )
+        return legacyResults
     }
 
     private func legacyWebSearch(
         _ keyword: String,
+        page: Int,
         limit: Int,
         snapshot: QQCredentialSnapshot
     ) async throws -> [MusicTrackSnapshot] {
@@ -362,10 +386,9 @@ actor QQMusicService: MusicSourceService {
             query: [
                 "w": keyword,
                 "format": "json",
-                "p": "1",
+                "p": String(page),
                 "n": String(min(max(limit, 1), 50)),
                 "cr": "1",
-                "new_json": "1",
             ]
         )
         var request = URLRequest(url: url)
@@ -399,41 +422,74 @@ actor QQMusicService: MusicSourceService {
     private func mapSearchTracks(_ rawSongs: [Any]) -> [MusicTrackSnapshot] {
         rawSongs.compactMap { value -> MusicTrackSnapshot? in
             guard let song = dictionary(value) else { return nil }
-            let mid = string(song["mid"])
-                ?? string(song["songmid"])
-                ?? string(song["song_mid"])
-            let title = cleanText(string(song["title"]) ?? string(song["name"]) ?? "")
+            let mid = firstNonEmptyString(song["mid"], song["songmid"], song["song_mid"])
+            let title = cleanText(
+                string(song["title"])
+                    ?? string(song["name"])
+                    ?? string(song["songname"])
+                    ?? ""
+            )
             guard let mid, !mid.isEmpty, !title.isEmpty else { return nil }
 
-            let singers: [String] = (array(song["singer"]) ?? array(song["singers"]) ?? []).compactMap { value -> String? in
+            let singerSnapshots: [MusicArtistSnapshot] = (array(song["singer"]) ?? array(song["singers"]) ?? []).compactMap { value -> MusicArtistSnapshot? in
                 guard let singer = dictionary(value) else { return nil }
                 let name = cleanText(string(singer["name"]) ?? string(singer["title"]) ?? "")
-                return name.isEmpty ? nil : name
+                guard !name.isEmpty else { return nil }
+                let providerID = firstNonEmptyString(
+                    singer["mid"],
+                    singer["singer_mid"],
+                    singer["singermid"],
+                    singer["id"],
+                    singer["singer_id"]
+                )
+                    ?? displayFallbackProviderID(name)
+                return MusicArtistSnapshot(
+                    source: .qq,
+                    providerID: providerID,
+                    name: name
+                )
             }
             let album = dictionary(song["album"]) ?? [:]
-            let albumName = cleanText(string(album["name"]) ?? string(album["title"]) ?? "")
-            let albumMID = string(album["mid"])
-                ?? string(album["pmid"])
-                ?? string(song["albummid"])
+            let albumName = cleanText(
+                string(album["name"])
+                    ?? string(album["title"])
+                    ?? string(song["albumname"])
+                    ?? ""
+            )
+            let albumMID = firstNonEmptyString(
+                album["mid"], album["pmid"], song["albummid"]
+            )
+            let albumProviderID = albumMID
+                ?? firstNonEmptyString(album["id"], song["albumid"])
             let artwork = albumMID.flatMap { value -> String? in
                 guard !value.isEmpty else { return nil }
                 return "https://y.gtimg.cn/music/photo_new/T002R300x300M000\(value).jpg?max_age=2592000"
             }
             let duration = max(0, double(song["interval"]) ?? double(song["duration"]) ?? 0)
-            let catalogID = string(song["id"])
-                ?? string(song["songid"])
+            let catalogID = firstNonEmptyString(song["id"], song["songid"])
                 ?? mid
+            let albumSnapshot = albumName.isEmpty ? nil : MusicAlbumSnapshot(
+                source: .qq,
+                providerID: albumProviderID ?? displayFallbackProviderID(
+                    "\(albumName):\(singerSnapshots.map(\.providerID).joined(separator: ":"))"
+                ),
+                title: albumName,
+                artists: singerSnapshots,
+                artworkURL: artwork
+            )
 
             return MusicTrackSnapshot(
                 source: .qq,
                 catalogID: catalogID,
                 playbackID: mid,
                 title: title,
-                artists: singers,
+                artists: singerSnapshots.map(\.name),
                 album: albumName,
                 pictureID: artwork,
                 lyricID: mid,
-                duration: duration
+                duration: duration,
+                artistSnapshots: singerSnapshots,
+                albumSnapshot: albumSnapshot
             )
         }
     }
@@ -734,17 +790,30 @@ actor QQMusicService: MusicSourceService {
             guard let song = dictionary(value),
                   let numericID = int(song["id"]) ?? int(song["songid"]),
                   numericID > 0 else { return nil }
-            let playbackID = string(song["mid"])
-                ?? string(song["songmid"])
-                ?? string(song["song_mid"])
+            let playbackID = firstNonEmptyString(
+                song["mid"], song["songmid"], song["song_mid"]
+            )
             let title = cleanText(string(song["title"]) ?? string(song["name"]) ?? "")
             guard let playbackID, !playbackID.isEmpty, !title.isEmpty else { return nil }
 
-            let singers: [String] = (array(song["singer"]) ?? array(song["singers"]) ?? [])
-                .compactMap { value -> String? in
+            let singerSnapshots: [MusicArtistSnapshot] = (array(song["singer"]) ?? array(song["singers"]) ?? [])
+                .compactMap { value -> MusicArtistSnapshot? in
                     guard let singer = dictionary(value) else { return nil }
                     let name = cleanText(string(singer["name"]) ?? string(singer["title"]) ?? "")
-                    return name.isEmpty ? nil : name
+                    guard !name.isEmpty else { return nil }
+                    let providerID = firstNonEmptyString(
+                        singer["mid"],
+                        singer["singer_mid"],
+                        singer["singermid"],
+                        singer["id"],
+                        singer["singer_id"]
+                    )
+                        ?? displayFallbackProviderID(name)
+                    return MusicArtistSnapshot(
+                        source: .qq,
+                        providerID: providerID,
+                        name: name
+                    )
                 }
             let album = dictionary(song["album"]) ?? [:]
             let albumName = cleanText(
@@ -753,23 +822,36 @@ actor QQMusicService: MusicSourceService {
                     ?? string(song["albumname"])
                     ?? ""
             )
-            let albumMID = string(album["mid"])
-                ?? string(album["pmid"])
-                ?? string(song["albummid"])
+            let albumMID = firstNonEmptyString(
+                album["mid"], album["pmid"], song["albummid"]
+            )
+            let albumProviderID = albumMID
+                ?? firstNonEmptyString(album["id"], song["albumid"])
             let artwork = albumMID.flatMap { value -> String? in
                 guard !value.isEmpty else { return nil }
                 return "https://y.gtimg.cn/music/photo_new/T002R300x300M000\(value).jpg?max_age=2592000"
             }
+            let albumSnapshot = albumName.isEmpty ? nil : MusicAlbumSnapshot(
+                source: .qq,
+                providerID: albumProviderID ?? displayFallbackProviderID(
+                    "\(albumName):\(singerSnapshots.map(\.providerID).joined(separator: ":"))"
+                ),
+                title: albumName,
+                artists: singerSnapshots,
+                artworkURL: artwork
+            )
             return MusicTrackSnapshot(
                 source: .qq,
                 catalogID: String(numericID),
                 playbackID: playbackID,
                 title: title,
-                artists: singers,
+                artists: singerSnapshots.map(\.name),
                 album: albumName,
                 pictureID: artwork,
                 lyricID: playbackID,
-                duration: max(0, double(song["interval"]) ?? double(song["duration"]) ?? 0)
+                duration: max(0, double(song["interval"]) ?? double(song["duration"]) ?? 0),
+                artistSnapshots: singerSnapshots,
+                albumSnapshot: albumSnapshot
             )
         }
     }
@@ -800,23 +882,27 @@ actor QQMusicService: MusicSourceService {
     ) async throws -> URL {
         let current = snapshot.credential
         let guid = randomGUID()
+        let fileNames = playbackFileNames(for: playbackID)
+        let songMIDs = Array(repeating: playbackID, count: fileNames.count)
+        let songTypes = Array(repeating: 0, count: fileNames.count)
 
         do {
             let envelope = try await postMusicU(
-                requestKey: "req_0",
-                module: "music.vkey.GetEVkey",
-                method: "GetUrl",
+                requestKey: "vkey.GetVkeyServer.CgiGetVkey",
+                module: "vkey.GetVkeyServer",
+                method: "CgiGetVkey",
                 parameter: [
                     "guid": guid,
-                    "songmid": [playbackID],
+                    "filename": fileNames,
+                    "songmid": songMIDs,
+                    "songtype": songTypes,
                     "uin": current?.musicID ?? "0",
                     "loginflag": current == nil ? 0 : 1,
                     "platform": "20",
-                    "xcdn": 1,
                 ],
                 credential: current,
-                common: webCommon(credential: current),
-                fallbackOnUnknownBusinessError: true,
+                common: playbackCommon(credential: current),
+                compatibilityFallbackCodes: [1000],
                 credentialRevision: snapshot.authenticatedRevision
             )
             return try resolveStreamURL(
@@ -847,21 +933,73 @@ actor QQMusicService: MusicSourceService {
         snapshot: QQCredentialSnapshot
     ) async throws -> URL {
         let current = snapshot.credential
-        let fileName = "M500\(playbackID)\(playbackID).mp3"
+        let fileNames = playbackFileNames(for: playbackID)
+        let songMIDs = Array(repeating: playbackID, count: fileNames.count)
+        let songTypes = Array(repeating: 0, count: fileNames.count)
+
+        do {
+            let envelope = try await postMusicU(
+                requestKey: "music.vkey.GetEVkey.CgiGetEVkey",
+                module: "music.vkey.GetEVkey",
+                method: "CgiGetEVkey",
+                parameter: [
+                    "guid": guid,
+                    "filename": fileNames,
+                    "songmid": songMIDs,
+                    "songtype": songTypes,
+                    "uin": current?.musicID ?? "0",
+                    "loginflag": current == nil ? 0 : 1,
+                    "platform": "20",
+                ],
+                credential: current,
+                common: playbackCommon(credential: current),
+                compatibilityFallbackCodes: [1000],
+                credentialRevision: snapshot.authenticatedRevision
+            )
+            return try resolveStreamURL(
+                envelope: envelope,
+                playbackID: playbackID,
+                defaultCDN: "https://isure.stream.qqmusic.qq.com/"
+            )
+        } catch is QQMusicCompatibilityError {
+            // Older deployments may expose only UrlGetVkey.
+        } catch MusicServiceError.streamUnavailable {
+            // Try the legacy endpoint without hiding account/permission errors.
+        }
+
+        return try await legacyStreamURL(
+            playbackID: playbackID,
+            guid: guid,
+            fileNames: fileNames,
+            songMIDs: songMIDs,
+            songTypes: songTypes,
+            snapshot: snapshot
+        )
+    }
+
+    private func legacyStreamURL(
+        playbackID: String,
+        guid: String,
+        fileNames: [String],
+        songMIDs: [String],
+        songTypes: [Int],
+        snapshot: QQCredentialSnapshot
+    ) async throws -> URL {
+        let current = snapshot.credential
         let envelope = try await postMusicU(
             requestKey: "music.vkey.GetVkey.UrlGetVkey",
             module: "music.vkey.GetVkey",
             method: "UrlGetVkey",
             parameter: [
                 "uin": current?.musicID ?? "0",
-                "filename": [fileName],
+                "filename": fileNames,
                 "guid": guid,
-                "songmid": [playbackID],
-                "songtype": [0],
+                "songmid": songMIDs,
+                "songtype": songTypes,
                 "ctx": 0,
             ],
             credential: current,
-            common: appCommon(credential: current).merging(["ct": 19]) { _, new in new },
+            common: playbackCommon(credential: current),
             credentialRevision: snapshot.authenticatedRevision
         )
         return try resolveStreamURL(
@@ -877,34 +1015,57 @@ actor QQMusicService: MusicSourceService {
         defaultCDN: String
     ) throws -> URL {
         let data = dictionary(envelope["data"]) ?? [:]
-        let entries = array(data["midurlinfo"])
+        let rawEntries = array(data["midurlinfo"])
             ?? array(data["urlinfo"])
             ?? array(data["data"])
             ?? []
-        guard let item = entries.compactMap(dictionary).first(where: {
-            (string($0["songmid"]) ?? string($0["mid"]) ?? playbackID) == playbackID
-        }) ?? entries.compactMap(dictionary).first else {
+        let entries = rawEntries.compactMap(dictionary)
+        let matchingEntries = entries.filter {
+            guard let songMID = string($0["songmid"]) ?? string($0["mid"]),
+                  !songMID.isEmpty else { return true }
+            return songMID == playbackID
+        }
+        guard !matchingEntries.isEmpty else {
             throw MusicServiceError.streamUnavailable
         }
 
-        if let result = int(item["result"]), result != 0 {
-            throw playbackError(code: result)
-        }
-        guard let purl = string(item["purl"]), !purl.isEmpty else {
-            throw MusicServiceError.streamUnavailable
-        }
-        if let absoluteValue = secureURLString(purl),
-           let absolute = validatedHTTPURL(absoluteValue) {
-            return absolute
-        }
+        let cdns = allCDNs(in: data, defaultCDN: defaultCDN)
+        var deferredPlaybackError: MusicServiceError?
+        for item in matchingEntries {
+            if let result = int(item["result"]), result != 0 {
+                switch result {
+                case 1000:
+                    throw QQMusicCompatibilityError.unsupported(code: result)
+                case 104003, 104004, 104013:
+                    if deferredPlaybackError == nil {
+                        deferredPlaybackError = playbackError(code: result)
+                    }
+                    continue
+                default:
+                    continue
+                }
+            }
 
-        let thirdIP = firstCDN(in: data)
-        let base = thirdIP ?? defaultCDN
-        guard let url = URL(string: purl, relativeTo: URL(string: ensureTrailingSlash(base)))?.absoluteURL,
-              let result = validatedHTTPURL(url.absoluteString) else {
-            throw MusicServiceError.streamUnavailable
+            for key in ["purl", "wifiurl", "flowurl"] {
+                guard let rawPath = string(item[key])?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !rawPath.isEmpty else { continue }
+                if let absoluteValue = secureURLString(rawPath),
+                   let absolute = validatedHTTPURL(absoluteValue) {
+                    return absolute
+                }
+
+                for cdn in cdns {
+                    guard let base = URL(string: ensureTrailingSlash(cdn)),
+                          let url = URL(string: rawPath, relativeTo: base)?.absoluteURL,
+                          let result = validatedHTTPURL(url.absoluteString) else { continue }
+                    return result
+                }
+            }
         }
-        return result
+        if let deferredPlaybackError {
+            throw deferredPlaybackError
+        }
+        throw MusicServiceError.streamUnavailable
     }
 
     // MARK: - Login authorization
@@ -1199,22 +1360,24 @@ actor QQMusicService: MusicSourceService {
         method: String,
         parameter: [String: Any],
         credential current: QQMusicCredential?,
-        common: [String: Any],
-        fallbackOnUnknownBusinessError: Bool = false,
+        common: [String: Any]? = nil,
+        compatibilityFallbackCodes: Set<Int> = [],
         credentialRevision expectedRevision: UInt64? = nil
     ) async throws -> [String: Any] {
         try Task.checkCancellation()
         guard current == nil || expectedRevision != nil else {
             throw MusicServiceError.invalidResponse
         }
-        let body: [String: Any] = [
-            "comm": common,
+        var body: [String: Any] = [
             requestKey: [
                 "module": module,
                 "method": method,
                 "param": parameter,
             ],
         ]
+        if let common {
+            body["comm"] = common
+        }
         let payload: Data
         do {
             payload = try JSONSerialization.data(withJSONObject: body)
@@ -1242,12 +1405,7 @@ actor QQMusicService: MusicSourceService {
             throw MusicServiceError.invalidResponse
         }
         if let topCode = int(root["code"]), topCode != 0 {
-            if current == nil,
-               fallbackOnUnknownBusinessError,
-               Self.credentialExpiredCodes.contains(topCode) {
-                throw QQMusicCompatibilityError.unsupported(code: topCode)
-            }
-            if fallbackOnUnknownBusinessError, !Self.recognizedBusinessCodes.contains(topCode) {
+            if current == nil, compatibilityFallbackCodes.contains(topCode) {
                 throw QQMusicCompatibilityError.unsupported(code: topCode)
             }
             try await throwBusinessError(
@@ -1267,12 +1425,7 @@ actor QQMusicService: MusicSourceService {
 
         let code = int(envelope["code"]) ?? 0
         if code != 0 {
-            if current == nil,
-               fallbackOnUnknownBusinessError,
-               Self.credentialExpiredCodes.contains(code) {
-                throw QQMusicCompatibilityError.unsupported(code: code)
-            }
-            if fallbackOnUnknownBusinessError, !Self.recognizedBusinessCodes.contains(code) {
+            if current == nil, compatibilityFallbackCodes.contains(code) {
                 throw QQMusicCompatibilityError.unsupported(code: code)
             }
             try await throwBusinessError(
@@ -1357,6 +1510,19 @@ actor QQMusicService: MusicSourceService {
             "notice": 0,
             "needNewCode": 1,
         ]
+    }
+
+    private func playbackCommon(credential current: QQMusicCredential?) -> [String: Any] {
+        var value: [String: Any] = [
+            "uin": current?.musicID ?? "0",
+            "format": "json",
+            "ct": current == nil ? 24 : 19,
+            "cv": 0,
+        ]
+        if let current {
+            value["authst"] = current.musicKey
+        }
+        return value
     }
 
     private func webLoginCommon(loginType: Int) -> [String: Any] {
@@ -1586,11 +1752,6 @@ actor QQMusicService: MusicSourceService {
     // MARK: - Value helpers
 
     private static let credentialExpiredCodes: Set<Int> = [1000, 104400, 104401]
-    private static let recognizedBusinessCodes: Set<Int> = [
-        1000, 104400, 104401, 104003, 104004, 104013,
-        20277, 20278, 20279, 20450, 104604,
-    ]
-
     private func dictionary(_ value: Any?) -> [String: Any]? {
         value as? [String: Any]
     }
@@ -1603,6 +1764,12 @@ actor QQMusicService: MusicSourceService {
         if let value = value as? String { return value }
         if let number = value as? NSNumber { return number.stringValue }
         return nil
+    }
+
+    private func firstNonEmptyString(_ values: Any?...) -> String? {
+        values.lazy.compactMap(string).map {
+            $0.trimmingCharacters(in: .whitespacesAndNewlines)
+        }.first { !$0.isEmpty }
     }
 
     private func int(_ value: Any?) -> Int? {
@@ -1887,12 +2054,16 @@ actor QQMusicService: MusicSourceService {
         return Int(result & 0x7fff_ffff)
     }
 
-    private func randomSearchID() -> String {
-        String(Int64.random(in: 1_000_000_000_000_000...9_999_999_999_999_999))
+    private func randomGUID() -> String {
+        String(Int.random(in: 10_000_000...99_999_999))
     }
 
-    private func randomGUID() -> String {
-        UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+    private func playbackFileNames(for playbackID: String) -> [String] {
+        [
+            "M800\(playbackID)\(playbackID).mp3",
+            "M500\(playbackID)\(playbackID).mp3",
+            "C400\(playbackID)\(playbackID).m4a",
+        ]
     }
 
     private func cleanText(_ value: String) -> String {
@@ -1905,6 +2076,17 @@ actor QQMusicService: MusicSourceService {
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    private func displayFallbackProviderID(_ value: String) -> String {
+        let normalized = cleanText(value)
+            .folding(
+                options: [.caseInsensitive, .diacriticInsensitive],
+                locale: Locale(identifier: "en_US_POSIX")
+            )
+            .split(whereSeparator: \.isWhitespace)
+            .joined(separator: " ")
+        return "display:\(normalized)"
+    }
+
     private func secureURLString(_ value: String?) -> String? {
         guard let value, !value.isEmpty else { return nil }
         return value.hasPrefix("http://") ? "https://" + value.dropFirst(7) : value
@@ -1915,22 +2097,32 @@ actor QQMusicService: MusicSourceService {
               let scheme = url.scheme?.lowercased(),
               scheme == "https",
               let host = url.host?.lowercased(),
-              host == "qqmusic.qq.com" || host.hasSuffix(".qqmusic.qq.com"),
+              host == "qqmusic.qq.com"
+                || host.hasSuffix(".qqmusic.qq.com")
+                || host == "aqqmusic.tc.qq.com",
               url.user == nil,
               url.password == nil,
               url.port == nil || url.port == 443 else { return nil }
         return url
     }
 
-    private func firstCDN(in data: [String: Any]) -> String? {
-        if let value = string(data["thirdip"]), !value.isEmpty { return secureURLString(value) }
-        if let values = array(data["thirdip"]) {
-            return values.compactMap(string).first(where: { !$0.isEmpty }).flatMap(secureURLString)
+    private func allCDNs(in data: [String: Any], defaultCDN: String) -> [String] {
+        var candidates: [String] = []
+        for key in ["sip", "thirdip"] {
+            if let value = string(data[key]), !value.isEmpty {
+                candidates.append(value)
+            }
+            if let values = array(data[key]) {
+                candidates.append(contentsOf: values.compactMap(string).filter { !$0.isEmpty })
+            }
         }
-        if let values = array(data["sip"]) {
-            return values.compactMap(string).first(where: { !$0.isEmpty }).flatMap(secureURLString)
+        candidates.append(defaultCDN)
+
+        var seen = Set<String>()
+        return candidates.compactMap(secureURLString).filter { value in
+            guard validatedHTTPURL(value) != nil else { return false }
+            return seen.insert(ensureTrailingSlash(value)).inserted
         }
-        return nil
     }
 
     private func ensureTrailingSlash(_ value: String) -> String {

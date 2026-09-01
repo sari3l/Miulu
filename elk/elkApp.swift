@@ -7,6 +7,9 @@ struct elkApp: App {
     @State private var search: SearchState
     @State private var accounts: MusicAccountStore
     @State private var library: LibraryCollectionStore
+#if os(macOS)
+    private let desktopLyricsController: DesktopLyricsPanelController
+#endif
 
     init() {
         let registry = MusicSourceRegistry(
@@ -16,10 +19,14 @@ struct elkApp: App {
         )
         let catalog = MusicCatalogService(registry: registry)
         let library = LibraryCollectionStore(registry: registry)
+        let player = PlayerController(catalog: catalog, library: library)
         _library = State(initialValue: library)
-        _player = State(initialValue: PlayerController(catalog: catalog, library: library))
+        _player = State(initialValue: player)
         _search = State(initialValue: SearchState(catalog: catalog))
         _accounts = State(initialValue: MusicAccountStore(registry: registry))
+#if os(macOS)
+        desktopLyricsController = DesktopLyricsPanelController(player: player)
+#endif
     }
 
     var sharedModelContainer: ModelContainer = {
@@ -38,15 +45,32 @@ struct elkApp: App {
 
     var body: some Scene {
         WindowGroup {
-            ContentView()
-                .environment(player)
-                .environment(search)
-                .environment(accounts)
-                .environment(library)
+            AppThemeContainer {
+                ContentView()
+                    .environment(player)
+                    .environment(search)
+                    .environment(accounts)
+                    .environment(library)
+            }
+#if os(macOS)
+            .task {
+                desktopLyricsController.syncWithStoredPreference()
+            }
+#endif
         }
 #if os(macOS)
         .windowStyle(.hiddenTitleBar)
 #endif
         .modelContainer(sharedModelContainer)
+
+#if os(macOS)
+        Settings {
+            AppThemeContainer {
+                ThemeSettingsView { isDesktopLyricsEnabled in
+                    desktopLyricsController.sync(with: isDesktopLyricsEnabled)
+                }
+            }
+        }
+#endif
     }
 }

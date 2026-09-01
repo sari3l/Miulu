@@ -1,5 +1,64 @@
 import Foundation
 
+nonisolated enum CatalogEntityKind: String, Codable, Hashable, Sendable {
+    case artist
+    case album
+    case track
+    case playlist
+}
+
+/// A provider-scoped identity. Provider identifiers must not be compared
+/// across sources, even when two services describe the same recording.
+nonisolated struct CatalogEntityID: Codable, Hashable, Sendable {
+    let source: CatalogSource
+    let kind: CatalogEntityKind
+    let providerID: String
+}
+
+nonisolated struct MusicArtistSnapshot: Identifiable, Hashable, Sendable {
+    let id: CatalogEntityID
+    let name: String
+    let artworkURL: String?
+
+    init(
+        source: CatalogSource,
+        providerID: String,
+        name: String,
+        artworkURL: String? = nil
+    ) {
+        id = CatalogEntityID(source: source, kind: .artist, providerID: providerID)
+        self.name = name
+        self.artworkURL = artworkURL
+    }
+
+    var source: CatalogSource { id.source }
+    var providerID: String { id.providerID }
+}
+
+nonisolated struct MusicAlbumSnapshot: Identifiable, Hashable, Sendable {
+    let id: CatalogEntityID
+    let title: String
+    let artists: [MusicArtistSnapshot]
+    let artworkURL: String?
+
+    init(
+        source: CatalogSource,
+        providerID: String,
+        title: String,
+        artists: [MusicArtistSnapshot] = [],
+        artworkURL: String? = nil
+    ) {
+        id = CatalogEntityID(source: source, kind: .album, providerID: providerID)
+        self.title = title
+        self.artists = artists
+        self.artworkURL = artworkURL
+    }
+
+    var source: CatalogSource { id.source }
+    var providerID: String { id.providerID }
+    var artistNames: [String] { artists.map(\.name) }
+}
+
 nonisolated struct MusicTrackSnapshot: Identifiable, Hashable, Sendable {
     let source: CatalogSource
     let catalogID: String
@@ -10,8 +69,64 @@ nonisolated struct MusicTrackSnapshot: Identifiable, Hashable, Sendable {
     let pictureID: String?
     let lyricID: String?
     let duration: TimeInterval
+    let artistSnapshots: [MusicArtistSnapshot]
+    let albumSnapshot: MusicAlbumSnapshot?
 
     var id: String { "\(source.rawValue):track:\(playbackID)" }
+
+    var entityID: CatalogEntityID {
+        CatalogEntityID(source: source, kind: .track, providerID: catalogID)
+    }
+
+    init(
+        source: CatalogSource,
+        catalogID: String,
+        playbackID: String,
+        title: String,
+        artists: [String],
+        album: String,
+        pictureID: String?,
+        lyricID: String?,
+        duration: TimeInterval,
+        artistSnapshots: [MusicArtistSnapshot]? = nil,
+        albumSnapshot: MusicAlbumSnapshot? = nil
+    ) {
+        self.source = source
+        self.catalogID = catalogID
+        self.playbackID = playbackID
+        self.title = title
+        self.artists = artists
+        self.album = album
+        self.pictureID = pictureID
+        self.lyricID = lyricID
+        self.duration = duration
+
+        let resolvedArtists = artistSnapshots ?? artists.map {
+            MusicArtistSnapshot(
+                source: source,
+                providerID: Self.displayFallbackID(for: $0),
+                name: $0
+            )
+        }
+        self.artistSnapshots = resolvedArtists
+        if let albumSnapshot {
+            self.albumSnapshot = albumSnapshot
+        } else if album.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            self.albumSnapshot = nil
+        } else {
+            // Display-only fallback identities deliberately remain scoped to
+            // one source. They are not evidence that records should be merged
+            // in the persistent library.
+            let artistKey = resolvedArtists.map(\.providerID).joined(separator: ":")
+            self.albumSnapshot = MusicAlbumSnapshot(
+                source: source,
+                providerID: "\(Self.displayFallbackID(for: album)):\(artistKey)",
+                title: album,
+                artists: resolvedArtists,
+                artworkURL: pictureID
+            )
+        }
+    }
 
     var artistName: String {
         artists.isEmpty ? "未知艺人" : artists.joined(separator: " / ")
@@ -46,14 +161,54 @@ nonisolated struct MusicTrackSnapshot: Identifiable, Hashable, Sendable {
             size: 800
         )?.reference
     }
+
+    private static func displayFallbackID(for value: String) -> String {
+        let normalized = value
+            .folding(
+                options: [.caseInsensitive, .diacriticInsensitive],
+                locale: Locale(identifier: "en_US_POSIX")
+            )
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .split(whereSeparator: \.isWhitespace)
+            .joined(separator: " ")
+        return "display:\(normalized)"
+    }
 }
 
 nonisolated struct SourceSearchResult: Identifiable, Equatable, Sendable {
     let source: CatalogSource
+    let page: Int
+    let hasMore: Bool
     let tracks: [MusicTrackSnapshot]
+    let artists: [MusicArtistSnapshot]
+    let albums: [MusicAlbumSnapshot]
     let errorMessage: String?
 
     var id: CatalogSource { source }
+
+    init(
+        source: CatalogSource,
+        page: Int = 1,
+        hasMore: Bool = false,
+        tracks: [MusicTrackSnapshot],
+        artists: [MusicArtistSnapshot]? = nil,
+        albums: [MusicAlbumSnapshot]? = nil,
+        errorMessage: String?
+    ) {
+        self.source = source
+        self.page = page
+        self.hasMore = hasMore
+        self.tracks = tracks
+        self.artists = artists ?? Self.uniqued(tracks.flatMap(\.artistSnapshots))
+        self.albums = albums ?? Self.uniqued(tracks.compactMap(\.albumSnapshot))
+        self.errorMessage = errorMessage
+    }
+
+    private static func uniqued<Entity: Identifiable>(_ values: [Entity]) -> [Entity]
+    where Entity.ID: Hashable {
+        var seen: Set<Entity.ID> = []
+        return values.filter { seen.insert($0.id).inserted }
+    }
 }
 
 nonisolated struct MusicCatalogService: Sendable {
@@ -66,29 +221,43 @@ nonisolated struct MusicCatalogService: Sendable {
     func search(
         _ query: String,
         sources: [CatalogSource],
+        page: Int = 1,
         limit: Int = 12
     ) async -> [SourceSearchResult] {
+        let requestedPage = max(page, 1)
+        let requestedLimit = max(limit, 1)
         let requestedSources = registry.catalogSources.filter(sources.contains)
         return await withTaskGroup(of: SourceSearchResult.self) { group in
             for source in requestedSources {
                 guard let service = registry.catalogService(for: source) else { continue }
+                let sourceLimit = min(requestedLimit, source == .joox ? 100 : 50)
                 group.addTask {
                     do {
-                        let tracks = try await service.search(query, limit: limit)
+                        let tracks = try await service.search(
+                            query,
+                            page: requestedPage,
+                            limit: sourceLimit
+                        )
                         return SourceSearchResult(
                             source: source,
+                            page: requestedPage,
+                            hasMore: tracks.count >= sourceLimit,
                             tracks: tracks,
                             errorMessage: nil
                         )
                     } catch is CancellationError {
                         return SourceSearchResult(
                             source: source,
+                            page: requestedPage,
+                            hasMore: false,
                             tracks: [],
                             errorMessage: nil
                         )
                     } catch {
                         return SourceSearchResult(
                             source: source,
+                            page: requestedPage,
+                            hasMore: false,
                             tracks: [],
                             errorMessage: error.localizedDescription
                         )
@@ -104,6 +273,58 @@ nonisolated struct MusicCatalogService: Sendable {
                 sourceOrder(lhs.source) < sourceOrder(rhs.source)
             }
         }
+    }
+
+    func albumTracks(
+        for album: MusicAlbumSnapshot,
+        page: Int = 1,
+        limit: Int = 50
+    ) async throws -> MusicCatalogPage<MusicTrackSnapshot> {
+        try await albumTracks(for: album.id, page: page, limit: limit)
+    }
+
+    func albumTracks(
+        for albumID: CatalogEntityID,
+        page: Int = 1,
+        limit: Int = 50
+    ) async throws -> MusicCatalogPage<MusicTrackSnapshot> {
+        try Task.checkCancellation()
+        guard albumID.kind == .album,
+              let service = registry.catalogDetailService(for: albumID.source)
+        else {
+            throw MusicServiceError.sourceUnavailable
+        }
+        return try await service.albumTracks(
+            id: albumID.providerID,
+            page: max(page, 1),
+            limit: max(limit, 1)
+        )
+    }
+
+    func artistContent(
+        for artist: MusicArtistSnapshot,
+        page: Int = 1,
+        limit: Int = 20
+    ) async throws -> MusicArtistContent {
+        try await artistContent(for: artist.id, page: page, limit: limit)
+    }
+
+    func artistContent(
+        for artistID: CatalogEntityID,
+        page: Int = 1,
+        limit: Int = 20
+    ) async throws -> MusicArtistContent {
+        try Task.checkCancellation()
+        guard artistID.kind == .artist,
+              let service = registry.catalogDetailService(for: artistID.source)
+        else {
+            throw MusicServiceError.sourceUnavailable
+        }
+        return try await service.artistContent(
+            id: artistID.providerID,
+            page: max(page, 1),
+            limit: max(limit, 1)
+        )
     }
 
     func streamURL(for request: CatalogPlaybackRequest) async throws -> URL {

@@ -57,10 +57,6 @@ struct RecentlyAddedView: View {
     @Environment(PlayerController.self) private var player
     @Environment(\.modelContext) private var modelContext
 
-    private let columns = [
-        GridItem(.adaptive(minimum: 160), spacing: 16)
-    ]
-
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 28) {
@@ -69,23 +65,20 @@ struct RecentlyAddedView: View {
                         Text(group.period.title)
                             .font(.title2.weight(.bold))
 
-                        LazyVGrid(columns: columns, alignment: .leading, spacing: 20) {
-                            ForEach(group.tracks) { track in
-                                Button {
-                                    player.play(track, in: sortedTracks, context: modelContext)
-                                } label: {
-                                    MediaCard(
-                                        title: track.name,
-                                        subtitle: albumName(for: track),
-                                        seed: track.sourceIdentity,
-                                        url: track.coverURL,
-                                        size: 160
-                                    )
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel("\(track.name)，专辑\(albumName(for: track))")
-                                .accessibilityHint("播放歌曲")
+                        ResponsiveMediaGrid(items: group.tracks) { track in
+                            Button {
+                                player.play(track, in: sortedTracks, context: modelContext)
+                            } label: {
+                                MediaCard(
+                                    title: track.name,
+                                    subtitle: albumName(for: track),
+                                    seed: track.sourceIdentity,
+                                    url: track.coverURL
+                                )
                             }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("\(track.name)，专辑\(albumName(for: track))")
+                            .accessibilityHint("播放歌曲")
                         }
                     }
                 }
@@ -218,21 +211,16 @@ struct AlbumsView: View {
 
     var body: some View {
         ScrollView {
-            LazyVGrid(
-                columns: [GridItem(.adaptive(minimum: 160), spacing: 16)],
-                spacing: 20
-            ) {
-                ForEach(albums) { album in
-                    NavigationLink(value: Route.album(album.localID)) {
-                        MediaCard(
-                            title: album.name,
-                            subtitle: album.artistName,
-                            seed: albumArtworkSeed(album),
-                            url: album.pictureID
-                        )
-                    }
-                    .buttonStyle(.plain)
+            ResponsiveMediaGrid(items: albums) { album in
+                NavigationLink(value: Route.album(album.localID)) {
+                    MediaCard(
+                        title: album.name,
+                        subtitle: album.artistName,
+                        seed: albumArtworkSeed(album),
+                        url: album.pictureID
+                    )
                 }
+                .buttonStyle(.plain)
             }
             .padding(20)
         }
@@ -270,6 +258,20 @@ struct SongsView: View {
     }
 }
 
+private enum PlaylistsFilter: String, CaseIterable, Identifiable {
+    case all
+    case favorites
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .all: "所有播放列表"
+        case .favorites: "仅喜爱"
+        }
+    }
+}
+
 struct PlaylistsView: View {
     @Environment(LibraryCollectionStore.self) private var library
     @Environment(MusicAccountStore.self) private var accounts
@@ -277,62 +279,72 @@ struct PlaylistsView: View {
     @Query(sort: \Playlist.name) private var playlists: [Playlist]
     @State private var isCreatingPlaylist = false
     @State private var isSyncingAccounts = false
+    @State private var filter: PlaylistsFilter = .all
+    @State private var searchText = ""
     @State private var errorMessage = ""
     @State private var isShowingError = false
 
-    var body: some View {
-        List {
-            if !systemPlaylists.isEmpty {
-                Section("系统列表") {
-                    ForEach(systemPlaylists) { playlist in
-                        playlistLink(playlist, showsSource: false)
-                    }
-                }
-            }
+    private let columns = [
+        GridItem(.adaptive(minimum: 170, maximum: 220), spacing: 20, alignment: .top)
+    ]
 
-            Section {
-                if localPlaylists.isEmpty {
-                    Text("还没有本地播放列表")
-                        .foregroundStyle(.secondary)
-                } else {
-                    ForEach(localPlaylists) { playlist in
-                        playlistLink(playlist, showsSource: false)
-                            .contextMenu {
-                                if canDelete(playlist) {
-                                    Button("删除播放列表", systemImage: "trash", role: .destructive) {
-                                        delete(playlist)
-                                    }
-                                }
-                            }
-                    }
-                }
-            } header: {
-                HStack {
-                    Text("本地播放列表")
-                    Spacer()
-                    Button {
-                        isCreatingPlaylist = true
-                    } label: {
-                        Image(systemName: "plus")
+    var body: some View {
+        ScrollView {
+            LazyVGrid(columns: columns, alignment: .leading, spacing: 24) {
+                ForEach(displayedPlaylists) { playlist in
+                    NavigationLink(value: Route.playlist(playlist.localID)) {
+                        PlaylistGridCard(playlist: playlist)
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("新建本地播放列表")
-                }
-            } footer: {
-                Text("本地播放列表可以混合收录不同音乐来源的歌曲。")
-            }
+                    .contextMenu {
+                        Button(
+                            playlist.isFavorite ? "取消喜爱" : "喜爱",
+                            systemImage: playlist.isFavorite ? "star.slash" : "star"
+                        ) {
+                            toggleFavorite(playlist)
+                        }
 
-            ForEach(accountSources, id: \.self) { source in
-                Section("\(source.displayName)账号") {
-                    ForEach(accountPlaylists(for: source)) { playlist in
-                        playlistLink(playlist, showsSource: true)
+                        if canDelete(playlist) {
+                            Divider()
+                            Button("删除播放列表", systemImage: "trash", role: .destructive) {
+                                delete(playlist)
+                            }
+                        }
                     }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(20)
+        }
+        .overlay {
+            if allPlaylists.isEmpty {
+                ContentUnavailableView(
+                    "还没有播放列表",
+                    systemImage: "music.note.list",
+                    description: Text("本地和账号同步的播放列表会显示在这里。")
+                )
+            } else if displayedPlaylists.isEmpty {
+                if !normalizedSearchText.isEmpty {
+                    ContentUnavailableView.search(text: searchText)
+                } else {
+                    ContentUnavailableView(
+                        "没有喜爱列表",
+                        systemImage: "star",
+                        description: Text("将播放列表标记为喜爱后会显示在这里。")
+                    )
                 }
             }
         }
         .navigationTitle("播放列表")
         .toolbar {
-            ToolbarItemGroup(placement: .primaryAction) {
+#if os(macOS)
+            ToolbarItem(placement: .principal) {
+                Text("")
+            }
+            .hidden()
+#endif
+
+            ToolbarItem(placement: .primaryAction) {
                 if !accounts.activeAccounts.isEmpty {
                     Button {
                         syncAccounts()
@@ -346,13 +358,30 @@ struct PlaylistsView: View {
                     }
                     .disabled(isSyncingAccounts)
                 }
+            }
 
+            ToolbarSpacer(.fixed, placement: .primaryAction)
+
+            ToolbarItem(placement: .primaryAction) {
                 Button {
                     isCreatingPlaylist = true
                 } label: {
                     Label("新建播放列表", systemImage: "plus")
                 }
             }
+
+            ToolbarSpacer(.fixed, placement: .primaryAction)
+
+            ToolbarItem(placement: .primaryAction) {
+                PlaylistsFilterMenu(filter: $filter)
+            }
+
+            ToolbarSpacer(.fixed, placement: .primaryAction)
+
+            ToolbarItem(placement: .primaryAction) {
+                PlaylistsSearchToolbarField(text: $searchText)
+            }
+            .sharedBackgroundVisibility(.hidden)
         }
         .sheet(isPresented: $isCreatingPlaylist) {
             CreateLocalPlaylistSheet()
@@ -364,38 +393,36 @@ struct PlaylistsView: View {
         }
     }
 
-    @ViewBuilder
-    private func playlistLink(_ playlist: Playlist, showsSource: Bool) -> some View {
-        NavigationLink(value: Route.playlist(playlist.localID)) {
-            PlaylistListRow(playlist: playlist, showsSource: showsSource)
-        }
-    }
-
-    private var systemPlaylists: [Playlist] {
+    private var allPlaylists: [Playlist] {
         playlists
-            .filter(\.isSystemCollection)
-            .sorted { lhs, rhs in
-                if lhs.kind == rhs.kind { return lhs.name < rhs.name }
-                return lhs.kind == .favorites
+            .filter { playlist in
+                playlist.ownership == .account
+                    || (
+                        playlist.ownership == .local
+                            && playlist.kind == .playlist
+                            && playlist.isEditable
+                    )
             }
     }
 
-    private var localPlaylists: [Playlist] {
-        playlists.filter {
-            $0.ownership == .local
-                && $0.kind == .playlist
-                && !$0.isSystemCollection
-                && $0.isEditable
+    private var normalizedSearchText: String {
+        searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var displayedPlaylists: [Playlist] {
+        let filtered = allPlaylists.filter { playlist in
+            switch filter {
+            case .all:
+                true
+            case .favorites:
+                playlist.isFavorite
+            }
         }
-    }
 
-    private var accountSources: [CatalogSource] {
-        let present = Set(playlists.lazy.filter { $0.ownership == .account }.map(\.source))
-        return accounts.loggedInSources.filter(present.contains)
-    }
-
-    private func accountPlaylists(for source: CatalogSource) -> [Playlist] {
-        playlists.filter { $0.ownership == .account && $0.source == source }
+        guard !normalizedSearchText.isEmpty else { return filtered }
+        return filtered.filter {
+            $0.name.localizedCaseInsensitiveContains(normalizedSearchText)
+        }
     }
 
     private func canDelete(_ playlist: Playlist) -> Bool {
@@ -403,6 +430,14 @@ struct PlaylistsView: View {
             && playlist.kind == .playlist
             && !playlist.isSystemCollection
             && playlist.isEditable
+    }
+
+    private func toggleFavorite(_ playlist: Playlist) {
+        do {
+            try library.toggleFavorite(playlist, in: modelContext)
+        } catch {
+            present(error)
+        }
     }
 
     private func delete(_ playlist: Playlist) {
@@ -421,7 +456,8 @@ struct PlaylistsView: View {
             do {
                 try await library.syncAccountPlaylists(
                     accounts: accounts.activeAccounts,
-                    context: modelContext
+                    context: modelContext,
+                    forceRefresh: true
                 )
             } catch {
                 present(error)
@@ -435,62 +471,140 @@ struct PlaylistsView: View {
     }
 }
 
-struct PlaylistListRow: View {
-    let playlist: Playlist
-    var showsSource = false
+private struct PlaylistsFilterMenu: View {
+    @Binding var filter: PlaylistsFilter
 
     var body: some View {
-        HStack(spacing: 12) {
-            ArtworkView(
-                seed: playlist.coverSeed,
-                url: playlist.pictureID,
-                cornerRadius: 6,
-                targetSize: 48
-            )
-            .frame(width: 48, height: 48)
-
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Text(playlist.name)
-                        .lineLimit(1)
-                    if showsSource {
-                        SourceBadge(source: playlist.source)
+        Menu {
+            ForEach(PlaylistsFilter.allCases) { option in
+                Button {
+                    filter = option
+                } label: {
+                    if filter == option {
+                        Label(option.title, systemImage: "checkmark")
+                    } else {
+                        Text(option.title)
                     }
                 }
-
-                Text(playlistSecondaryText)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
             }
+        } label: {
+            Label("筛选播放列表", systemImage: "line.3.horizontal.decrease")
+        }
+        .tint(.primary)
+        .menuIndicator(.hidden)
+        .help("筛选播放列表")
+        .accessibilityLabel("筛选播放列表")
+        .accessibilityValue(filter.title)
+    }
+}
+
+private struct PlaylistsSearchToolbarField: View {
+    @Binding var text: String
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+
+            TextField("在所有播放列表中查找", text: $text)
+                .textFieldStyle(.plain)
+
+            Button {
+                text = ""
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .foregroundStyle(.secondary)
+                    .frame(width: 16, height: 16)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .opacity(text.isEmpty ? 0 : 1)
+            .allowsHitTesting(!text.isEmpty)
+            .accessibilityHidden(text.isEmpty)
+            .accessibilityLabel("清除播放列表搜索")
+        }
+        .foregroundStyle(.primary)
+        .padding(.horizontal, 9)
+        .frame(width: 220, height: 28)
+        .background(.regularMaterial, in: Capsule())
+        .tint(.primary)
+    }
+}
+
+private struct PlaylistGridCard: View {
+    @Environment(\.appTheme) private var appTheme
+
+    let playlist: Playlist
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            artwork
+                .aspectRatio(1, contentMode: .fit)
+
+            Text(playlist.name)
+                .font(.subheadline.weight(.semibold))
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(accessibilityLabel)
+        .accessibilityHint("打开播放列表")
+    }
+
+    @ViewBuilder
+    private var artwork: some View {
+        if playlist.isSystemCollection {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(.quaternary)
+                .overlay {
+                    Image(systemName: systemArtworkName)
+                        .font(.system(size: 52, weight: .semibold))
+                        .foregroundStyle(appTheme.accentForeground)
+                }
+        } else {
+            ArtworkView(
+                seed: playlist.coverSeed,
+                url: artworkURL,
+                cornerRadius: 10,
+                targetSize: 220
+            )
         }
     }
 
-    private var playlistSecondaryText: String {
-        let count = max(playlist.entries.count, playlist.remoteTrackCount)
-        if playlist.ownership == .local,
-           playlist.kind == .playlist,
-           !playlist.isSystemCollection
-        {
-            return "可混合来源 · \(count) 首"
-        }
-        return "\(count) 首"
+    private var artworkURL: String? {
+        playlist.pictureID
+            ?? playlist.orderedTracks.lazy.compactMap(\.coverURL).first
+    }
+
+    private var systemArtworkName: String {
+        playlist.kind == .favorites ? "star.fill" : "clock.arrow.circlepath"
+    }
+
+    private var accessibilityLabel: String {
+        guard playlist.ownership == .account else { return playlist.name }
+        return "\(playlist.name)，来源\(playlist.source.displayName)"
     }
 }
 
 struct SourceBadge: View {
     let source: CatalogSource
+    var isEmphasized = false
 
     var body: some View {
         Label(source.displayName, systemImage: source.systemImage)
             .font(.caption2.weight(.medium))
-            .foregroundStyle(.secondary)
+            .foregroundStyle(isEmphasized ? Color.white.opacity(0.9) : .secondary)
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
-            .background(.quaternary, in: Capsule())
+            .background(badgeBackground, in: Capsule())
             .labelStyle(.titleOnly)
             .fixedSize()
             .accessibilityLabel("来源：\(source.displayName)")
+    }
+
+    private var badgeBackground: Color {
+        isEmphasized ? Color.white.opacity(0.16) : Color.secondary.opacity(0.12)
     }
 }
 

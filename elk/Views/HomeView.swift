@@ -3,26 +3,21 @@ import SwiftData
 
 struct HomeView: View {
     @Environment(PlayerController.self) private var player
+    @Environment(MusicAccountStore.self) private var accounts
     @Environment(\.modelContext) private var modelContext
-    @Query private var recentPlaylists: [Playlist]
-    @Query(filter: #Predicate<Playlist> { $0.isFeatured == true }, sort: \Playlist.name)
-    private var featured: [Playlist]
+    @Query(sort: \Playlist.name) private var playlists: [Playlist]
+    @Query(sort: \Track.addedAt, order: .reverse) private var tracks: [Track]
     @Query(sort: \Album.addedAt, order: .reverse) private var albums: [Album]
-
-    init() {
-        let recentlyPlayed = PlaylistKind.recentlyPlayed.rawValue
-        _recentPlaylists = Query(
-            filter: #Predicate<Playlist> { $0.kindRaw == recentlyPlayed }
-        )
-    }
+    @State private var neteaseRecommendationPhase: HomeRecommendationLoadPhase = .idle
+    @State private var neteaseRecommendationPlaylists: [HomeRecommendedPlaylist] = []
+    @State private var neteaseDailyTracks: [Track] = []
+    @State private var loadedNeteaseAccountID: String?
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 28) {
+            LazyVStack(alignment: .leading, spacing: 30) {
 #if os(macOS)
-                homeHeader
-                personalBanner
-                familyBanner
+                HomeHeader()
 #else
                 Text(greeting)
                     .font(.largeTitle.weight(.bold))
@@ -30,51 +25,50 @@ struct HomeView: View {
                     .padding(.top, 8)
 #endif
 
-                Shelf(title: "最近播放", items: recentTracks) { track in
-                    Button {
-                        player.play(
-                            track,
-                            in: recentTracks,
-                            context: modelContext,
-                            originPlaylist: recentPlaylist
-                        )
-                    } label: {
-                        MediaCard(
-                            title: track.name,
-                            subtitle: track.artistName,
-                            seed: track.coverSeed,
-                            url: track.coverURL
-                        )
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("播放\(track.name)，\(track.artistName)")
+                HomeFeaturedSection(
+                    items: featuredRecommendations,
+                    playTrack: play,
+                    playAlbum: play
+                )
+
+                HomeNeteaseRecommendationsSection(
+                    isLoggedIn: neteaseAccountID != nil,
+                    phase: neteaseRecommendationPhase,
+                    playlists: neteaseRecommendationPlaylists,
+                    dailyTracks: neteaseDailyTracks,
+                    retry: retryNeteaseRecommendations,
+                    playPlaylist: play,
+                    playTrack: playDailyRecommendation
+                )
+
+                HomeRecentlyPlayedSection(
+                    tracks: recentTracks,
+                    playlistID: recentPlaylist?.localID,
+                    playTrack: play
+                )
+
+                ForEach(sourceSections) { section in
+                    HomeMusicServiceSection(
+                        section: section,
+                        playTrack: play,
+                        playAlbum: play
+                    )
                 }
 
-                Shelf(title: "为你精选", items: featured.filter { $0.kind != .radio }) { playlist in
-                    NavigationLink(value: Route.playlist(playlist.localID)) {
-                        MediaCard(
-                            title: playlist.name,
-                            subtitle: playlist.descriptionText,
-                            seed: playlist.coverSeed,
-                            url: playlist.pictureID
-                        )
-                    }
-                    .buttonStyle(.plain)
-                }
-
-                Shelf(title: "新专速递", items: Array(albums.prefix(10))) { album in
-                    NavigationLink(value: Route.album(album.localID)) {
-                        MediaCard(
-                            title: album.name,
-                            subtitle: album.artistName,
-                            seed: albumArtworkSeed(album),
-                            url: album.pictureID
-                        )
-                    }
-                    .buttonStyle(.plain)
-                }
+                HomeAlbumsSection(
+                    albums: newestAlbums,
+                    playAlbum: play
+                )
             }
             .padding(.bottom, 110)
+        }
+#if DEBUG
+        .task(id: diagnosticFingerprint) {
+            CatalogResponseDiagnostics.homeLibrarySnapshot(diagnostics)
+        }
+#endif
+        .task(id: neteaseAccountID) {
+            await loadNeteaseRecommendations(for: neteaseAccountID)
         }
 #if os(macOS)
         .navigationTitle("")
@@ -83,129 +77,170 @@ struct HomeView: View {
 #endif
     }
 
-#if os(macOS)
-    private var homeHeader: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("主页")
-                .font(.system(size: 34, weight: .bold))
-            Rectangle()
-                .fill(Color.primary.opacity(0.12))
-                .frame(height: 1)
-        }
-        .padding(.horizontal, 28)
-        .padding(.top, 6)
+    private var featuredRecommendations: [HomeDiscoveryItem] {
+        HomeDiscoveryComposer.featuredRecommendations(
+            playlists: playlists,
+            recentTracks: recentTracks,
+            albums: albums,
+            tracks: tracks
+        )
     }
 
-    private var personalBanner: some View {
-        Button {
-            startListening()
-        } label: {
-            ZStack {
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .fill(
-                        LinearGradient(
-                            colors: [
-                                Color(red: 0.93, green: 0.08, blue: 0.22),
-                                Color(red: 1.0, green: 0.18, blue: 0.46),
-                                Color(red: 1.0, green: 0.38, blue: 0.62),
-                            ],
-                            startPoint: .leading,
-                            endPoint: .trailing
-                        )
-                    )
-                VStack(spacing: 0) {
-                    Text("专属你的音乐")
-                        .font(.title2.weight(.semibold))
-                        .padding(.top, 28)
-                    Spacer(minLength: 12)
-                    HStack(spacing: 8) {
-                        Image(systemName: "music.note")
-                            .font(.system(size: 54, weight: .bold))
-                        Text("elk")
-                            .font(.system(size: 64, weight: .bold))
-                            .tracking(-1.5)
-                    }
-                    .shadow(color: .black.opacity(0.18), radius: 10, y: 4)
-                    Spacer(minLength: 12)
-                    VStack(spacing: 6) {
-                        Text("开始畅听")
-                            .font(.headline.weight(.semibold))
-                        Text("方案将以 ¥12.00/月的价格自动续期，直到取消为止。")
-                            .font(.subheadline)
-                            .opacity(0.92)
-                    }
-                    .padding(.bottom, 28)
-                }
-                .foregroundStyle(.white)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 24)
-            }
-            .frame(maxWidth: .infinity)
-            .frame(height: 300)
-        }
-        .buttonStyle(.plain)
-        .padding(.horizontal, 28)
+    private var sourceSections: [HomeMusicServiceCollection] {
+        HomeDiscoveryComposer.musicServiceCollections(
+            playlists: playlists,
+            recentTracks: recentTracks,
+            albums: albums,
+            tracks: tracks
+        )
     }
-
-    private var familyBanner: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(
-                    LinearGradient(
-                        colors: [
-                            Color(red: 0.62, green: 0.05, blue: 0.32),
-                            Color(red: 0.92, green: 0.08, blue: 0.28),
-                            Color(red: 0.55, green: 0.04, blue: 0.18),
-                        ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                )
-            VStack(spacing: 0) {
-                Text("全家一起畅听音乐")
-                    .font(.title2.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .padding(.top, 22)
-                Spacer(minLength: 8)
-                Image(systemName: "plus")
-                    .font(.system(size: 28, weight: .medium))
-                    .foregroundStyle(.white)
-                    .frame(width: 44, height: 44)
-                Spacer(minLength: 48)
-            }
-        }
-        .frame(maxWidth: .infinity)
-        .frame(height: 220)
-        .padding(.horizontal, 28)
-    }
-
-    private func startListening() {
-        if let mix = featured.first(where: { $0.kind != .radio }),
-           let track = mix.orderedTracks.first
-        {
-            player.play(
-                track,
-                in: mix.orderedTracks,
-                context: modelContext,
-                originPlaylist: mix
-            )
-        } else if let track = recentTracks.first {
-            player.play(
-                track,
-                in: recentTracks,
-                context: modelContext,
-                originPlaylist: recentPlaylist
-            )
-        }
-    }
-#endif
 
     private var recentPlaylist: Playlist? {
-        recentPlaylists.first
+        playlists
+            .filter {
+                $0.ownership == .local
+                    && $0.source == .mock
+                    && $0.kind == .recentlyPlayed
+            }
+            .min { $0.createdAt < $1.createdAt }
     }
 
     private var recentTracks: [Track] {
         recentPlaylist?.orderedEntries.compactMap(\.track) ?? []
+    }
+
+    private var newestAlbums: [Album] {
+        Array(
+            albums
+                .filter { HomeDiscoveryItem(album: $0).artworkURL != nil }
+                .sorted { lhs, rhs in
+                    let lhsDate = lhs.releaseDate ?? lhs.addedAt
+                    let rhsDate = rhs.releaseDate ?? rhs.addedAt
+                    if lhsDate != rhsDate { return lhsDate > rhsDate }
+                    return lhs.localID.uuidString < rhs.localID.uuidString
+                }
+                .prefix(12)
+        )
+    }
+
+    private var neteaseAccountID: String? {
+        accounts.account(for: .netease)?.id
+    }
+
+    private var diagnostics: [HomeSourceDiagnostic] {
+        HomeSourceDiagnostic.make(
+            playlists: playlists,
+            tracks: tracks,
+            albums: albums
+        )
+    }
+
+    private var diagnosticFingerprint: String {
+        diagnostics.map(\.fingerprint).joined(separator: "|")
+    }
+
+    private func play(_ track: Track) {
+        let sameSourceRecentTracks = recentTracks.filter { $0.source == track.source }
+        let queue = sameSourceRecentTracks.contains(where: { $0.localID == track.localID })
+            ? sameSourceRecentTracks
+            : [track]
+        player.play(
+            track,
+            in: queue,
+            context: modelContext,
+            originPlaylist: queue.count > 1 ? recentPlaylist : nil
+        )
+    }
+
+    private func play(_ album: Album) {
+        let queue = album.orderedTracks.filter { track in
+            !track.playbackID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || track.streamURL?.isEmpty == false
+        }
+        guard let first = queue.first else { return }
+        player.play(first, in: queue, context: modelContext)
+    }
+
+    private func playDailyRecommendation(_ track: Track) {
+        player.play(track, in: neteaseDailyTracks, context: modelContext)
+    }
+
+    private func play(_ playlist: MusicPlaylistSnapshot) async throws {
+        let snapshots = try await accounts.playlistTracks(for: playlist)
+        let queue = try importTracks(snapshots)
+        guard let first = queue.first else {
+            throw MusicServiceError.streamUnavailable
+        }
+        try modelContext.save()
+        player.play(first, in: queue, context: modelContext)
+    }
+
+    private func retryNeteaseRecommendations() {
+        Task {
+            await loadNeteaseRecommendations(
+                for: neteaseAccountID,
+                forceRefresh: true
+            )
+        }
+    }
+
+    private func loadNeteaseRecommendations(
+        for accountID: String?,
+        forceRefresh: Bool = false
+    ) async {
+        guard let accountID else {
+            loadedNeteaseAccountID = nil
+            neteaseRecommendationPlaylists = []
+            neteaseDailyTracks = []
+            neteaseRecommendationPhase = .idle
+            return
+        }
+
+        if loadedNeteaseAccountID != accountID {
+            loadedNeteaseAccountID = accountID
+            neteaseRecommendationPlaylists = []
+            neteaseDailyTracks = []
+            neteaseRecommendationPhase = .idle
+        }
+        guard neteaseRecommendationPhase != .loading else { return }
+
+        neteaseRecommendationPhase = .loading
+        do {
+            let recommendations = try await accounts.homeRecommendations(
+                for: .netease,
+                forceRefresh: forceRefresh
+            )
+            try Task.checkCancellation()
+            let importedTracks = try importTracks(Array(recommendations.tracks.prefix(30)))
+            try modelContext.save()
+            guard neteaseAccountID == accountID else { return }
+
+            neteaseRecommendationPlaylists = recommendations.playlists.map {
+                HomeRecommendedPlaylist(snapshot: $0)
+            }
+            neteaseDailyTracks = importedTracks
+            neteaseRecommendationPhase = neteaseRecommendationPlaylists.isEmpty
+                && neteaseDailyTracks.isEmpty
+                ? .empty
+                : .loaded
+        } catch is CancellationError {
+            return
+        } catch {
+            guard neteaseAccountID == accountID else { return }
+            neteaseRecommendationPhase = .failed(error.localizedDescription)
+        }
+    }
+
+    private func importTracks(_ snapshots: [MusicTrackSnapshot]) throws -> [Track] {
+        var imported: [Track] = []
+        for snapshot in snapshots {
+            let track = try CatalogSearchImporter.track(from: snapshot, in: modelContext)
+            let playbackID = track.playbackID
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !playbackID.isEmpty || track.streamURL?.isEmpty == false else { continue }
+            imported.append(track)
+        }
+        return imported
     }
 
     private var greeting: String {

@@ -1,6 +1,14 @@
 import SwiftUI
 import SwiftData
 
+#if os(macOS)
+private enum MacLibraryLayout {
+    static let sidebarWidth: CGFloat = 200
+    static let inspectorWidth: CGFloat = 300
+    static let miniPlayerContentSpacing: CGFloat = 8
+}
+#endif
+
 struct ContentView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(PlayerController.self) private var player
@@ -22,12 +30,10 @@ struct ContentView: View {
         Group {
 #if os(macOS)
             macRoot
-                .frame(minWidth: 980, minHeight: 550)
 #else
             iosTabShell
 #endif
         }
-        .tint(.pink)
         .task {
             MockCatalog.seedIfNeeded(in: modelContext)
             do {
@@ -71,60 +77,77 @@ struct ContentView: View {
 #if os(macOS)
     private var macRoot: some View {
         Group {
-            switch player.macChrome {
-            case .nowPlaying:
+            if player.showNowPlaying {
                 MacNowPlayingView()
                     .tint(.primary)
+                    .environment(\.colorScheme, .dark)
                     .toolbar {
-                        NowPlayingToolbarItems()
+                        NowPlayingNavigationToolbarItems()
+                        ToolbarSpacer(.flexible)
+                        NowPlayingPrimaryActionToolbarItems()
                     }
-            case .library:
+                    .ignoresSafeArea(.container, edges: .top)
+            } else {
                 splitShell
-                    .tint(.pink)
             }
         }
+        .frame(minWidth: 980, minHeight: 550)
     }
+
+    private var macInspectorPresentation: Binding<Bool> {
+        Binding(
+            get: {
+                player.isInspectorPresented && !player.showNowPlaying
+            },
+            set: { isPresented in
+                guard !player.showNowPlaying else { return }
+                player.isInspectorPresented = isPresented
+            }
+        )
+    }
+
 #endif
 
 #if os(macOS)
     private var splitShell: some View {
         NavigationSplitView {
             SidebarView(selection: $selection)
-                .navigationSplitViewColumnWidth(200)
+                .navigationSplitViewColumnWidth(MacLibraryLayout.sidebarWidth)
         } detail: {
-            NavigationStack(path: $macPath) {
-                detailRoot
-                    .withMusicDestinations()
-            }
-            .toolbar {
-                if showsSearchToolbar {
-                    ToolbarItem(placement: .principal) {
-                        SearchToolbarControls(search: search)
-                    }
-                    .sharedBackgroundVisibility(.hidden)
-
-                    if search.showsSourceSwitcher {
-                        ToolbarItem(placement: .primaryAction) {
-                            SearchSourceSwitcher(
-                                selection: Bindable(search).selectedSource,
-                                sources: search.availableSources
-                            )
+            VStack(spacing: MacLibraryLayout.miniPlayerContentSpacing) {
+                NavigationStack(path: $macPath) {
+                    detailRoot
+                        .withMusicDestinations()
+                }
+                .toolbar {
+                    if showsSearchToolbar {
+                        ToolbarItem(placement: .principal) {
+                            SearchToolbarControls(search: search)
                         }
                         .sharedBackgroundVisibility(.hidden)
+
+                        if search.showsSourceSwitcher {
+                            ToolbarItem(placement: .primaryAction) {
+                                SearchSourceSwitcher(
+                                    selection: Bindable(search).selectedSource,
+                                    sources: search.availableSources
+                                )
+                            }
+                            .sharedBackgroundVisibility(.hidden)
+                        }
                     }
                 }
-            }
-            .overlay(alignment: .bottom) {
+
                 MacMiniPlayerView()
+                    .frame(maxWidth: .infinity)
             }
         }
-
         .onChange(of: selection) {
             if !macPath.isEmpty {
                 macPath.removeAll()
             }
         }
-        .inspector(isPresented: Bindable(player).isInspectorPresented) {
+        .inspector(isPresented: macInspectorPresentation) {
             Group {
                 switch player.inspector {
                 case .lyrics:
@@ -133,7 +156,7 @@ struct ContentView: View {
                     QueueInspectorView()
                 }
             }
-            .inspectorColumnWidth(300)
+            .inspectorColumnWidth(MacLibraryLayout.inspectorWidth)
             .ignoresSafeArea()
             .toolbar {
                 // BUG 必须要这么做，否则detailview的toolbar会入侵
@@ -147,13 +170,7 @@ struct ContentView: View {
 #endif
 
     private var showsSearchToolbar: Bool {
-        guard macPath.isEmpty else { return false }
-        switch selection ?? .home {
-        case .home, .search:
-            return true
-        default:
-            return false
-        }
+        !player.showNowPlaying && macPath.isEmpty && selection == .search
     }
 
 #if !os(macOS)
@@ -191,6 +208,9 @@ struct ContentView: View {
             }
         }
         .searchable(text: Bindable(search).text, prompt: "歌曲、艺人、歌词")
+        .onSubmit(of: .search) {
+            search.retryRemoteResults()
+        }
         .tabBarMinimizeBehavior(.onScrollDown)
         .tabViewBottomAccessory {
             MiniPlayerView()
@@ -231,7 +251,8 @@ struct ContentView: View {
     private func syncAccountPlaylists() async throws {
         try await library.syncAccountPlaylists(
             accounts: accounts.activeAccounts,
-            context: modelContext
+            context: modelContext,
+            forceRefresh: false
         )
     }
 
@@ -251,6 +272,9 @@ private struct SearchToolbarControls: View {
                 .accessibilityHidden(true)
             TextField("搜索", text: $search.text)
                 .textFieldStyle(.plain)
+                .onSubmit {
+                    search.retryRemoteResults()
+                }
         }
         .padding(.horizontal, 9)
         .frame(width: 220, height: 28)
@@ -264,7 +288,8 @@ struct SidebarView: View {
     @Environment(MusicAccountStore.self) private var accounts
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \Playlist.name) private var playlists: [Playlist]
-    @State private var isCreatingPlaylist = false
+    @State private var arePlaylistsExpanded = true
+    @State private var isPlaylistHeaderHovering = false
     @State private var errorMessage = ""
     @State private var isShowingError = false
 
@@ -278,6 +303,10 @@ struct SidebarView: View {
                 .tag(SidebarItem.radio)
 
             Section("资料库") {
+                if let recentlyPlayedPlaylist {
+                    Label(recentlyPlayedPlaylist.name, systemImage: "clock.arrow.circlepath")
+                        .tag(SidebarItem.playlist(recentlyPlayedPlaylist.localID))
+                }
                 Label("最近添加", systemImage: "clock")
                     .tag(SidebarItem.recentlyAdded)
                 Label("艺人", systemImage: "music.mic")
@@ -288,41 +317,64 @@ struct SidebarView: View {
                     .tag(SidebarItem.songs)
             }
 
-            if !systemPlaylists.isEmpty {
-                Section("系统列表") {
-                    ForEach(systemPlaylists) { playlist in
-                        Label(playlist.name, systemImage: systemImage(for: playlist))
-                            .tag(SidebarItem.playlist(playlist.localID))
-                    }
-                }
-            }
-
             Section {
-                Label("所有播放列表", systemImage: "square.grid.2x2")
-                    .tag(SidebarItem.playlists)
-                ForEach(localPlaylists) { playlist in
-                    Label(playlist.name, systemImage: "music.note.list")
-                        .tag(SidebarItem.playlist(playlist.localID))
-                        .contextMenu {
-                            if canDelete(playlist) {
-                                Button("删除播放列表", systemImage: "trash", role: .destructive) {
-                                    delete(playlist)
+                if arePlaylistsExpanded {
+                    Label("所有播放列表", systemImage: "square.grid.2x2")
+                        .tag(SidebarItem.playlists)
+                        .transition(SidebarDisclosureMotion.itemTransition)
+
+                    if let favoritesPlaylist {
+                        Label(favoritesPlaylist.name, systemImage: "star.fill")
+                            .tag(SidebarItem.playlist(favoritesPlaylist.localID))
+                            .transition(SidebarDisclosureMotion.itemTransition)
+                    }
+
+                    ForEach(localPlaylists) { playlist in
+                        Label(playlist.name, systemImage: "music.note.list")
+                            .tag(SidebarItem.playlist(playlist.localID))
+                            .transition(SidebarDisclosureMotion.itemTransition)
+                            .contextMenu {
+                                if canDelete(playlist) {
+                                    Button("删除播放列表", systemImage: "trash", role: .destructive) {
+                                        delete(playlist)
+                                    }
                                 }
                             }
-                        }
+                    }
                 }
             } header: {
-                HStack {
-                    Text("本地播放列表")
-                    Spacer()
-                    Button {
-                        isCreatingPlaylist = true
-                    } label: {
-                        Image(systemName: "plus")
+                Button {
+                    withAnimation(SidebarDisclosureMotion.animation) {
+                        arePlaylistsExpanded.toggle()
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("新建本地播放列表")
+                } label: {
+                    HStack(spacing: 6) {
+                        Text("播放列表")
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.caption2.weight(.semibold))
+                            .rotationEffect(
+                                .degrees(arePlaylistsExpanded ? 90 : 0)
+                            )
+                            .opacity(isPlaylistHeaderHovering ? 1 : 0)
+                            .scaleEffect(isPlaylistHeaderHovering ? 1 : 0.88)
+                            .accessibilityHidden(true)
+                            .padding(.trailing, 10)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .onHover { hovering in
+                    isPlaylistHeaderHovering = hovering
+                }
+                .animation(
+                    .easeInOut(duration: 0.18),
+                    value: isPlaylistHeaderHovering
+                )
+                .accessibilityLabel("播放列表")
+                .accessibilityValue(arePlaylistsExpanded ? "已展开" : "已折叠")
             }
 
             ForEach(accountSources, id: \.self) { source in
@@ -336,11 +388,6 @@ struct SidebarView: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             AccountFooter()
         }
-        .sheet(isPresented: $isCreatingPlaylist) {
-            CreateLocalPlaylistSheet { playlist in
-                selection = .playlist(playlist.localID)
-            }
-        }
         .alert("操作失败", isPresented: $isShowingError) {
             Button("好", role: .cancel) {}
         } message: {
@@ -348,13 +395,12 @@ struct SidebarView: View {
         }
     }
 
-    private var systemPlaylists: [Playlist] {
-        playlists
-            .filter(\.isSystemCollection)
-            .sorted { lhs, rhs in
-                if lhs.kind == rhs.kind { return lhs.name < rhs.name }
-                return lhs.kind == .favorites
-            }
+    private var recentlyPlayedPlaylist: Playlist? {
+        systemPlaylist(kind: .recentlyPlayed)
+    }
+
+    private var favoritesPlaylist: Playlist? {
+        systemPlaylist(kind: .favorites)
     }
 
     private var localPlaylists: [Playlist] {
@@ -375,12 +421,14 @@ struct SidebarView: View {
         playlists.filter { $0.ownership == .account && $0.source == source }
     }
 
-    private func systemImage(for playlist: Playlist) -> String {
-        switch playlist.kind {
-        case .favorites: "star.fill"
-        case .recentlyPlayed: "clock.arrow.circlepath"
-        default: "music.note.list"
-        }
+    private func systemPlaylist(kind: PlaylistKind) -> Playlist? {
+        playlists
+            .filter {
+                $0.ownership == .local
+                    && $0.source == .mock
+                    && $0.kind == kind
+            }
+            .min { $0.createdAt < $1.createdAt }
     }
 
     private func canDelete(_ playlist: Playlist) -> Bool {
@@ -406,30 +454,70 @@ private struct AccountPlaylistSidebarSection: View {
     let source: CatalogSource
     let playlists: [Playlist]
     @State private var isExpanded = true
+    @State private var isHeaderHovering = false
 
     var body: some View {
-        Section("\(source.displayName)账号", isExpanded: $isExpanded) {
-            ForEach(playlists) { playlist in
-                HStack(spacing: 8) {
-                    ArtworkView(
-                        seed: playlist.coverSeed,
-                        url: playlist.pictureID,
-                        cornerRadius: 4,
-                        showsNote: false,
-                        fallbackSystemImage: "music.note",
-                        targetSize: 18
-                    )
-                    .frame(width: 18, height: 18)
-                    .accessibilityHidden(true)
+        Section {
+            if isExpanded {
+                ForEach(playlists) { playlist in
+                    HStack(spacing: 8) {
+                        ArtworkView(
+                            seed: playlist.coverSeed,
+                            url: playlist.pictureID,
+                            cornerRadius: 4,
+                            showsNote: false,
+                            fallbackSystemImage: "music.note",
+                            targetSize: 18
+                        )
+                        .frame(width: 18, height: 18)
+                        .accessibilityHidden(true)
 
-                    Text(playlist.name)
-                        .lineLimit(1)
+                        Text(playlist.name)
+                            .lineLimit(1)
+                    }
+                    .tag(SidebarItem.playlist(playlist.localID))
+                    .transition(SidebarDisclosureMotion.itemTransition)
+                    .accessibilityLabel("\(playlist.name)，来源\(source.displayName)")
                 }
-                .tag(SidebarItem.playlist(playlist.localID))
-                .accessibilityLabel("\(playlist.name)，来源\(source.displayName)")
             }
+        } header: {
+            Button {
+                withAnimation(SidebarDisclosureMotion.animation) {
+                    isExpanded.toggle()
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Text(source.displayName)
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption2.weight(.semibold))
+                        .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                        .opacity(isHeaderHovering ? 1 : 0)
+                        .scaleEffect(isHeaderHovering ? 1 : 0.88)
+                        .accessibilityHidden(true)
+                        .padding(.trailing, 10)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.secondary)
+            .onHover { hovering in
+                isHeaderHovering = hovering
+            }
+            .animation(.easeInOut(duration: 0.18), value: isHeaderHovering)
+            .accessibilityLabel("\(source.displayName)账号播放列表")
+            .accessibilityValue(isExpanded ? "已展开" : "已折叠")
         }
     }
+}
+
+private enum SidebarDisclosureMotion {
+    static let animation = Animation.easeInOut(duration: 0.2)
+    static let itemTransition = AnyTransition.asymmetric(
+        insertion: .move(edge: .top).combined(with: .opacity),
+        removal: .move(edge: .top).combined(with: .opacity)
+    )
 }
 
 struct AccountFooter: View {

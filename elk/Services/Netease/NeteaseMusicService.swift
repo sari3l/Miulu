@@ -5,7 +5,7 @@ import Foundation
 /// The URL session does not own a cookie store. The actor merges cookies from
 /// every response. Only jars containing the authenticated MUSIC_U credential
 /// are persisted, exclusively through the source-specific Keychain entry.
-actor NeteaseMusicService: MusicSourceService {
+actor NeteaseMusicService: MusicSourceService, MusicHomeRecommendationService {
     static let shared = NeteaseMusicService()
 
     nonisolated let source: CatalogSource = .netease
@@ -16,6 +16,8 @@ actor NeteaseMusicService: MusicSourceService {
     private static let userAgent =
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) " +
         "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36"
+    private static let artistArtworkLookupLimit = 4
+    private static let artistArtworkLookupConcurrency = 2
 
     private let session: URLSession
     private var cookieJar: [String: String] = [:]
@@ -23,6 +25,10 @@ actor NeteaseMusicService: MusicSourceService {
     private var sessionLoadTask: Task<[String: String], Error>?
     private var sessionRevision = 0
     private var activeLoginToken: String?
+    // Keep only successful stable-ID matches. Missing artwork is deliberately
+    // uncached so a later search can retry the optional enrichment request.
+    private let artistArtworkURLCache = NSCache<NSNumber, NSString>()
+    private var artistArtworkLookupOffset = 0
 
     init(session: URLSession? = nil) {
         let configuration = session?.configuration ?? URLSessionConfiguration.ephemeral
@@ -33,6 +39,7 @@ actor NeteaseMusicService: MusicSourceService {
         configuration.timeoutIntervalForRequest = 15
         configuration.timeoutIntervalForResource = 25
         self.session = URLSession(configuration: configuration)
+        artistArtworkURLCache.countLimit = 512
     }
 
     func restoreAccount() async -> MusicSourceAccount? {
@@ -151,24 +158,34 @@ actor NeteaseMusicService: MusicSourceService {
         try? await KeychainSessionStore.shared.delete(for: .netease)
     }
 
-    func search(_ query: String, limit: Int) async throws -> [MusicTrackSnapshot] {
+    func search(
+        _ query: String,
+        page: Int,
+        limit: Int
+    ) async throws -> [MusicTrackSnapshot] {
         try Task.checkCancellation()
         let keywords = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !keywords.isEmpty else { return [] }
+        let requestedPage = max(page, 1)
         try await loadStoredSessionForPublicRequest()
 
         let wasAuthenticated = hasAuthenticatedSession
         do {
-            return try await performSearch(keywords, limit: limit)
+            return try await performSearch(keywords, page: requestedPage, limit: limit)
         } catch MusicServiceError.loginExpired where wasAuthenticated {
             // Search is public. If a formerly valid account expired, retry the
             // current request once after dropping MUSIC_U instead of making the
             // user repeat the search.
-            return try await performSearch(keywords, limit: limit)
+            return try await performSearch(keywords, page: requestedPage, limit: limit)
         }
     }
 
-    private func performSearch(_ keywords: String, limit: Int) async throws -> [MusicTrackSnapshot] {
+    private func performSearch(
+        _ keywords: String,
+        page: Int,
+        limit: Int
+    ) async throws -> [MusicTrackSnapshot] {
+        let pageSize = min(max(limit, 1), 50)
         let requestRevision = sessionRevision
         let wasAuthenticated = hasAuthenticatedSession
         let data = try await eapi(
@@ -176,8 +193,8 @@ actor NeteaseMusicService: MusicSourceService {
             payload: [
                 "s": keywords,
                 "type": 1,
-                "limit": min(max(limit, 1), 50),
-                "offset": 0,
+                "limit": pageSize,
+                "offset": (page - 1) * pageSize,
                 "total": true,
             ]
         )
@@ -186,18 +203,212 @@ actor NeteaseMusicService: MusicSourceService {
             data,
             authenticatedRequest: wasAuthenticated
         )
-        return (response.result?.songs ?? []).map { song in
-            MusicTrackSnapshot(
-                source: .netease,
-                catalogID: String(song.id),
-                playbackID: String(song.id),
-                title: cleanText(song.name),
-                artists: song.artists.map { cleanText($0.name) }.filter { !$0.isEmpty },
-                album: cleanText(song.album.name),
-                pictureID: secureURLString(song.album.pictureURL),
-                lyricID: String(song.id),
-                duration: max(0, TimeInterval(song.durationMS) / 1_000)
+        guard requestRevision == sessionRevision else { throw CancellationError() }
+        let songs = response.result?.songs ?? []
+        var artistArtworkByID: [Int64: String] = [:]
+        for song in songs {
+            for artist in song.artists where artist.id > 0 {
+                if let artwork = secureURLString(artist.pictureURL)
+                    ?? secureURLString(artist.squarePictureURL) {
+                    cacheArtistArtworkURL(artwork, for: artist.id)
+                    artistArtworkByID[artist.id] = artwork
+                } else if let artwork = cachedArtistArtworkURL(for: artist.id) {
+                    artistArtworkByID[artist.id] = artwork
+                }
+            }
+        }
+        let hasMissingStableArtwork = songs.contains { song in
+            song.artists.contains {
+                $0.id > 0 && artistArtworkByID[$0.id] == nil
+            }
+        }
+        if page == 1, hasMissingStableArtwork {
+            let queryArtworkByID = try await fetchArtistArtworkIndex(
+                keywords: keywords,
+                requestRevision: requestRevision
             )
+            artistArtworkByID.merge(queryArtworkByID) { _, enriched in enriched }
+            cacheArtistArtworkURLs(queryArtworkByID)
+        }
+        let missingArtists = missingArtistArtworkLookups(
+            in: songs,
+            artworkByID: artistArtworkByID,
+            limit: Self.artistArtworkLookupLimit
+        )
+        let retryArtworkByID = try await fetchArtistArtworkIndex(
+            for: missingArtists,
+            requestRevision: requestRevision
+        )
+        artistArtworkByID.merge(retryArtworkByID) { _, enriched in enriched }
+        cacheArtistArtworkURLs(retryArtworkByID)
+
+        let tracks = songs.map {
+            catalogTrack(from: $0, artistArtworkByID: artistArtworkByID)
+        }
+        CatalogResponseDiagnostics.mappedSearch(
+            source: .netease,
+            page: page,
+            tracks: tracks
+        )
+        return tracks
+    }
+
+    /// Song search intentionally returns lightweight artist records. Enrich
+    /// those stable provider IDs through NetEase's public artist search so UI
+    /// surfaces can render a real portrait instead of borrowing album artwork.
+    /// Artwork bytes themselves are cached by `RemoteArtworkCache`.
+    private func fetchArtistArtworkIndex(
+        keywords: String,
+        requestRevision: Int
+    ) async throws -> [Int64: String] {
+        do {
+            let data = try await eapi(
+                path: "/cloudsearch/pc",
+                payload: [
+                    "s": keywords,
+                    "type": 100,
+                    "limit": 30,
+                    "offset": 0,
+                    "total": true,
+                ]
+            )
+            guard requestRevision == sessionRevision else { throw CancellationError() }
+            let response: NeteaseArtistSearchResponse = try await decodeBusinessResponse(data)
+            guard requestRevision == sessionRevision else { throw CancellationError() }
+            var artworkByID: [Int64: String] = [:]
+            for artist in response.result?.artists ?? [] where artist.id > 0 {
+                guard let artwork = secureURLString(artist.pictureURL)
+                    ?? secureURLString(artist.squarePictureURL)
+                else { continue }
+                artworkByID[artist.id] = artwork
+                cacheArtistArtworkURL(artwork, for: artist.id)
+            }
+            return artworkByID
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            // Artist artwork is optional enrichment. A transient failure must
+            // not hide otherwise valid song results.
+            return [:]
+        }
+    }
+
+    private func missingArtistArtworkLookups(
+        in songs: [NeteaseSearchSong],
+        artworkByID: [Int64: String],
+        limit: Int
+    ) -> [NeteaseArtistArtworkLookup] {
+        guard limit > 0 else { return [] }
+        var seen: Set<Int64> = []
+        var lookups: [NeteaseArtistArtworkLookup] = []
+        for song in songs {
+            for artist in song.artists
+            where artist.id > 0 && artworkByID[artist.id] == nil {
+                let name = cleanText(artist.name)
+                guard !name.isEmpty, seen.insert(artist.id).inserted else { continue }
+                lookups.append(NeteaseArtistArtworkLookup(id: artist.id, name: name))
+            }
+        }
+        guard lookups.count > limit else {
+            artistArtworkLookupOffset = 0
+            return lookups
+        }
+
+        // Rotate the bounded retry window so permanently missing early artists
+        // cannot starve later collaborators on repeated searches.
+        let start = artistArtworkLookupOffset % lookups.count
+        let selected = (0..<limit).map { lookups[(start + $0) % lookups.count] }
+        artistArtworkLookupOffset = (start + limit) % lookups.count
+        return selected
+    }
+
+    private func fetchArtistArtworkIndex(
+        for lookups: [NeteaseArtistArtworkLookup],
+        requestRevision: Int
+    ) async throws -> [Int64: String] {
+        guard !lookups.isEmpty else { return [:] }
+        return try await withThrowingTaskGroup(
+            of: NeteaseArtistArtworkMatch?.self,
+            returning: [Int64: String].self
+        ) { group in
+            var remainingLookups = lookups.makeIterator()
+
+            func addNextLookup() {
+                guard let lookup = remainingLookups.next() else { return }
+                group.addTask { [self] in
+                    try await fetchArtistArtwork(
+                        for: lookup,
+                        requestRevision: requestRevision
+                    )
+                }
+            }
+
+            for _ in 0..<min(Self.artistArtworkLookupConcurrency, lookups.count) {
+                addNextLookup()
+            }
+
+            var artworkByID: [Int64: String] = [:]
+            while let match = try await group.next() {
+                if let match {
+                    artworkByID[match.id] = match.artworkURL
+                }
+                addNextLookup()
+            }
+            guard requestRevision == sessionRevision else { throw CancellationError() }
+            return artworkByID
+        }
+    }
+
+    private func fetchArtistArtwork(
+        for lookup: NeteaseArtistArtworkLookup,
+        requestRevision: Int
+    ) async throws -> NeteaseArtistArtworkMatch? {
+        do {
+            let data = try await eapi(
+                path: "/cloudsearch/pc",
+                payload: [
+                    "s": lookup.name,
+                    "type": 100,
+                    "limit": 30,
+                    "offset": 0,
+                    "total": false,
+                ]
+            )
+            guard requestRevision == sessionRevision else { throw CancellationError() }
+            let response: NeteaseArtistSearchResponse = try await decodeBusinessResponse(data)
+            guard requestRevision == sessionRevision else { throw CancellationError() }
+            guard let artist = response.result?.artists?.first(where: { $0.id == lookup.id }),
+                  let artwork = secureURLString(artist.pictureURL)
+                    ?? secureURLString(artist.squarePictureURL)
+            else {
+                return nil
+            }
+            cacheArtistArtworkURL(artwork, for: lookup.id)
+            return NeteaseArtistArtworkMatch(id: lookup.id, artworkURL: artwork)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            // Per-artist artwork is optional; keep the valid songs and leave
+            // this positive-ID miss available for a later retry.
+            return nil
+        }
+    }
+
+    private func cachedArtistArtworkURL(for id: Int64) -> String? {
+        artistArtworkURLCache.object(forKey: NSNumber(value: id)) as String?
+    }
+
+    private func cacheArtistArtworkURL(_ artworkURL: String, for id: Int64) {
+        guard id > 0 else { return }
+        artistArtworkURLCache.setObject(
+            artworkURL as NSString,
+            forKey: NSNumber(value: id)
+        )
+    }
+
+    private func cacheArtistArtworkURLs(_ artworkByID: [Int64: String]) {
+        for (id, artworkURL) in artworkByID {
+            cacheArtistArtworkURL(artworkURL, for: id)
         }
     }
 
@@ -285,6 +496,65 @@ actor NeteaseMusicService: MusicSourceService {
                 isEditable: ownerID == String(accountID) && playlist.specialType != 5
             )
         }
+    }
+
+    func homeRecommendations(
+        for account: MusicSourceAccount
+    ) async throws -> MusicHomeRecommendations {
+        try Task.checkCancellation()
+        guard account.source == .netease,
+              positiveInt64(account.userID) != nil else {
+            throw MusicServiceError.loginRequired
+        }
+        try await requireAuthenticatedSession()
+
+        let requestRevision = sessionRevision
+        let playlistData = try await weapi(
+            path: "/v1/discovery/recommend/resource",
+            payload: [:]
+        )
+        guard requestRevision == sessionRevision else { throw CancellationError() }
+        let playlistResponse: NeteaseHomePlaylistResponse = try await decodeBusinessResponse(
+            playlistData,
+            authenticatedRequest: true
+        )
+
+        try Task.checkCancellation()
+        guard requestRevision == sessionRevision else { throw CancellationError() }
+        let trackData = try await weapi(
+            path: "/v3/discovery/recommend/songs",
+            payload: [:]
+        )
+        guard requestRevision == sessionRevision else { throw CancellationError() }
+        let trackResponse: NeteaseDailySongsResponse = try await decodeBusinessResponse(
+            trackData,
+            authenticatedRequest: true
+        )
+        guard requestRevision == sessionRevision else { throw CancellationError() }
+        guard let recommendedPlaylists = playlistResponse.recommend,
+              let dailySongs = trackResponse.data?.dailySongs else {
+            throw MusicServiceError.invalidResponse
+        }
+
+        let playlists: [MusicPlaylistSnapshot] = recommendedPlaylists.compactMap { playlist in
+            let title = cleanText(playlist.name)
+            guard let id = playlist.id, id > 0, !title.isEmpty else { return nil }
+            return MusicPlaylistSnapshot(
+                source: .netease,
+                externalID: String(id),
+                title: title,
+                subtitle: cleanText(playlist.copywriter),
+                artworkURL: secureURLString(playlist.pictureURL),
+                trackCount: max(0, playlist.trackCount ?? 0),
+                ownerAccountID: account.userID,
+                kind: .playlist,
+                isEditable: false
+            )
+        }
+        let tracks = dailySongs.map {
+            catalogTrack(from: $0, artistArtworkByID: [:])
+        }
+        return MusicHomeRecommendations(playlists: playlists, tracks: tracks)
     }
 
     func playlistTracks(id: String) async throws -> [MusicTrackSnapshot] {
@@ -458,16 +728,86 @@ actor NeteaseMusicService: MusicSourceService {
 
     private func catalogTrack(from track: NeteasePlaylistTrack) -> MusicTrackSnapshot? {
         guard let id = track.id, id > 0 else { return nil }
+        let artistSnapshots = track.artists.compactMap { artist -> MusicArtistSnapshot? in
+            let name = cleanText(artist.name)
+            guard !name.isEmpty else { return nil }
+            return MusicArtistSnapshot(
+                source: .netease,
+                providerID: artist.id.flatMap { $0 > 0 ? String($0) : nil }
+                    ?? displayFallbackProviderID(name),
+                name: name
+            )
+        }
+        let albumTitle = cleanText(track.album?.name)
+        let artworkURL = secureURLString(track.album?.pictureURL)
+        let albumSnapshot: MusicAlbumSnapshot?
+        if let albumID = track.album?.id, albumID > 0, !albumTitle.isEmpty {
+            albumSnapshot = MusicAlbumSnapshot(
+                source: .netease,
+                providerID: String(albumID),
+                title: albumTitle,
+                artists: artistSnapshots,
+                artworkURL: artworkURL
+            )
+        } else {
+            albumSnapshot = nil
+        }
         return MusicTrackSnapshot(
             source: .netease,
             catalogID: String(id),
             playbackID: String(id),
             title: cleanText(track.name),
-            artists: track.artists.map { cleanText($0.name) }.filter { !$0.isEmpty },
-            album: cleanText(track.album?.name),
-            pictureID: secureURLString(track.album?.pictureURL),
+            artists: artistSnapshots.map(\.name),
+            album: albumTitle,
+            pictureID: artworkURL,
             lyricID: String(id),
-            duration: max(0, TimeInterval(track.durationMS ?? 0) / 1_000)
+            duration: max(0, TimeInterval(track.durationMS ?? 0) / 1_000),
+            artistSnapshots: artistSnapshots,
+            albumSnapshot: albumSnapshot
+        )
+    }
+
+    private func catalogTrack(
+        from song: NeteaseSearchSong,
+        artistArtworkByID: [Int64: String]
+    ) -> MusicTrackSnapshot {
+        let artistSnapshots = song.artists.compactMap { artist -> MusicArtistSnapshot? in
+            let name = cleanText(artist.name)
+            guard !name.isEmpty else { return nil }
+            return MusicArtistSnapshot(
+                source: .netease,
+                providerID: artist.id > 0
+                    ? String(artist.id)
+                    : displayFallbackProviderID(name),
+                name: name,
+                artworkURL: artistArtworkByID[artist.id]
+                    ?? secureURLString(artist.pictureURL)
+                    ?? secureURLString(artist.squarePictureURL)
+            )
+        }
+        let albumTitle = cleanText(song.album.name)
+        let artworkURL = secureURLString(song.album.pictureURL)
+        let albumSnapshot = song.album.id > 0 && !albumTitle.isEmpty
+            ? MusicAlbumSnapshot(
+                source: .netease,
+                providerID: String(song.album.id),
+                title: albumTitle,
+                artists: artistSnapshots,
+                artworkURL: artworkURL
+            )
+            : nil
+        return MusicTrackSnapshot(
+            source: .netease,
+            catalogID: String(song.id),
+            playbackID: String(song.id),
+            title: cleanText(song.name),
+            artists: artistSnapshots.map(\.name),
+            album: albumTitle,
+            pictureID: artworkURL,
+            lyricID: String(song.id),
+            duration: max(0, TimeInterval(song.durationMS) / 1_000),
+            artistSnapshots: artistSnapshots,
+            albumSnapshot: albumSnapshot
         )
     }
 
@@ -684,6 +1024,7 @@ actor NeteaseMusicService: MusicSourceService {
         let cookies = HTTPCookie.cookies(withResponseHeaderFields: headers, for: responseURL)
         guard !cookies.isEmpty else { return }
 
+        let hadAuthenticatedSession = hasAuthenticatedSession
         let now = Date()
         for cookie in cookies {
             if cookie.value.isEmpty || cookie.expiresDate.map({ $0 <= now }) == true {
@@ -692,7 +1033,9 @@ actor NeteaseMusicService: MusicSourceService {
                 cookieJar[cookie.name] = cookie.value
             }
         }
-        try await persistCookieJar()
+        if hadAuthenticatedSession || hasAuthenticatedSession {
+            try await persistCookieJar()
+        }
     }
 
     private func absorbCookieString(_ rawValue: String) async throws {
@@ -861,6 +1204,17 @@ actor NeteaseMusicService: MusicSourceService {
     private func cleanText(_ value: String?) -> String {
         value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     }
+
+    private func displayFallbackProviderID(_ value: String) -> String {
+        let normalized = cleanText(value)
+            .folding(
+                options: [.caseInsensitive, .diacriticInsensitive],
+                locale: Locale(identifier: "en_US_POSIX")
+            )
+            .split(whereSeparator: \.isWhitespace)
+            .joined(separator: " ")
+        return "display:\(normalized)"
+    }
 }
 
 // MARK: - NetEase response DTOs
@@ -900,6 +1254,77 @@ nonisolated private struct NeteaseSearchResult: Decodable {
     let songs: [NeteaseSearchSong]?
 }
 
+nonisolated private struct NeteaseHomePlaylistResponse: Decodable {
+    let recommend: [NeteaseHomePlaylist]?
+}
+
+nonisolated private struct NeteaseHomePlaylist: Decodable {
+    let id: Int64?
+    let name: String?
+    let pictureURL: String?
+    let trackCount: Int?
+    let copywriter: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, trackCount, copywriter
+        case pictureURL = "picUrl"
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = values.lossyInt64(forKey: .id)
+        name = try? values.decodeIfPresent(String.self, forKey: .name)
+        pictureURL = try? values.decodeIfPresent(String.self, forKey: .pictureURL)
+        trackCount = values.lossyInt(forKey: .trackCount)
+        copywriter = try? values.decodeIfPresent(String.self, forKey: .copywriter)
+    }
+}
+
+nonisolated private struct NeteaseDailySongsResponse: Decodable {
+    let data: NeteaseDailySongsData?
+}
+
+nonisolated private struct NeteaseDailySongsData: Decodable {
+    let dailySongs: [NeteaseSearchSong]?
+}
+
+nonisolated private struct NeteaseArtistSearchResponse: Decodable {
+    let result: NeteaseArtistSearchResult?
+}
+
+nonisolated private struct NeteaseArtistSearchResult: Decodable {
+    let artists: [NeteaseCatalogArtist]?
+}
+
+nonisolated private struct NeteaseArtistArtworkLookup: Sendable {
+    let id: Int64
+    let name: String
+}
+
+nonisolated private struct NeteaseArtistArtworkMatch: Sendable {
+    let id: Int64
+    let artworkURL: String
+}
+
+nonisolated private struct NeteaseCatalogArtist: Decodable {
+    let id: Int64
+    let pictureURL: String?
+    let squarePictureURL: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case pictureURL = "picUrl"
+        case squarePictureURL = "img1v1Url"
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = values.lossyInt64(forKey: .id) ?? 0
+        pictureURL = try? values.decodeIfPresent(String.self, forKey: .pictureURL)
+        squarePictureURL = try? values.decodeIfPresent(String.self, forKey: .squarePictureURL)
+    }
+}
+
 nonisolated private struct NeteaseSearchSong: Decodable {
     let id: Int64
     let name: String
@@ -916,16 +1341,41 @@ nonisolated private struct NeteaseSearchSong: Decodable {
 }
 
 nonisolated private struct NeteaseSearchArtist: Decodable {
+    let id: Int64
     let name: String
+    let pictureURL: String?
+    let squarePictureURL: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name
+        case pictureURL = "picUrl"
+        case squarePictureURL = "img1v1Url"
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = values.lossyInt64(forKey: .id) ?? 0
+        name = (try? values.decodeIfPresent(String.self, forKey: .name)) ?? ""
+        pictureURL = try? values.decodeIfPresent(String.self, forKey: .pictureURL)
+        squarePictureURL = try? values.decodeIfPresent(String.self, forKey: .squarePictureURL)
+    }
 }
 
 nonisolated private struct NeteaseSearchAlbum: Decodable {
+    let id: Int64
     let name: String
     let pictureURL: String?
 
     private enum CodingKeys: String, CodingKey {
-        case name
+        case id, name
         case pictureURL = "picUrl"
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = values.lossyInt64(forKey: .id) ?? 0
+        name = (try? values.decodeIfPresent(String.self, forKey: .name)) ?? ""
+        pictureURL = try? values.decodeIfPresent(String.self, forKey: .pictureURL)
     }
 }
 
@@ -1058,22 +1508,25 @@ nonisolated private struct NeteasePlaylistTrack: Decodable {
 }
 
 nonisolated private struct NeteasePlaylistArtist: Decodable {
+    let id: Int64?
     let name: String
 
-    private enum CodingKeys: String, CodingKey { case name }
+    private enum CodingKeys: String, CodingKey { case id, name }
 
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = values.lossyInt64(forKey: .id)
         name = (try? values.decodeIfPresent(String.self, forKey: .name)) ?? ""
     }
 }
 
 nonisolated private struct NeteasePlaylistAlbum: Decodable {
+    let id: Int64?
     let name: String?
     let pictureURL: String?
 
     private enum CodingKeys: String, CodingKey {
-        case name
+        case id, name
         case pictureURL = "picUrl"
     }
 }

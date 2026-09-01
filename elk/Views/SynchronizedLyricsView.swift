@@ -1,7 +1,52 @@
 import SwiftUI
 
+enum LyricsPresentation {
+    case inspector
+    case nowPlaying
+
+    var lineSpacing: CGFloat {
+        switch self {
+        case .inspector: 18
+        case .nowPlaying: 52
+        }
+    }
+
+    var originalFont: Font {
+        switch self {
+        case .inspector: .title3
+        case .nowPlaying: .system(size: 30)
+        }
+    }
+
+    var translatedFont: Font {
+        switch self {
+        case .inspector: .subheadline
+        case .nowPlaying: .title3
+        }
+    }
+
+    var plainOriginalFont: Font {
+        switch self {
+        case .inspector: .title3.weight(.medium)
+        case .nowPlaying: .system(size: 30, weight: .semibold)
+        }
+    }
+
+    var plainTranslatedFont: Font {
+        switch self {
+        case .inspector: .body
+        case .nowPlaying: .title3
+        }
+    }
+}
+
 struct SynchronizedLyricsView: View {
     @Environment(PlayerController.self) private var player
+    let presentation: LyricsPresentation
+
+    init(presentation: LyricsPresentation = .inspector) {
+        self.presentation = presentation
+    }
 
     var body: some View {
         Group {
@@ -17,7 +62,8 @@ struct SynchronizedLyricsView: View {
                 if let document = player.lyricsDocument {
                     LyricsDocumentView(
                         document: document,
-                        activeLineID: player.activeLyricsLineID
+                        activeLineID: player.activeLyricsLineID,
+                        presentation: presentation
                     )
                 } else {
                     LyricsStatusView(
@@ -47,17 +93,20 @@ struct SynchronizedLyricsView: View {
 private struct LyricsDocumentView: View {
     let document: LyricsDocument
     let activeLineID: LyricsLine.ID?
+    let presentation: LyricsPresentation
 
     var body: some View {
         if !document.lines.isEmpty {
             TimedLyricsView(
                 lines: document.lines,
-                activeLineID: activeLineID
+                activeLineID: activeLineID,
+                presentation: presentation
             )
         } else if let plainText = document.plainText, !plainText.isEmpty {
             PlainLyricsView(
                 original: plainText,
-                translated: document.translatedPlainText
+                translated: document.translatedPlainText,
+                presentation: presentation
             )
         } else {
             LyricsStatusView(
@@ -70,9 +119,11 @@ private struct LyricsDocumentView: View {
 }
 
 private struct TimedLyricsView: View {
+    @State private var nowPlayingScrollTargetID: LyricsLine.ID?
+
     let lines: [LyricsLine]
     let activeLineID: LyricsLine.ID?
-    @State private var centeredLineID: LyricsLine.ID?
+    let presentation: LyricsPresentation
 
     var body: some View {
         let activeIndex = activeLineID.flatMap { activeID in
@@ -80,40 +131,152 @@ private struct TimedLyricsView: View {
         }
 
         GeometryReader { geometry in
-            ScrollView(.vertical, showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 18) {
-                    ForEach(Array(lines.enumerated()), id: \.element.id) { index, line in
-                        TimedLyricsLineButton(
-                            line: line,
-                            isActive: line.id == activeLineID,
-                            distanceFromActive: activeIndex.map { abs(index - $0) }
-                        )
-                        .id(line.id)
-                    }
-                }
-                .scrollTargetLayout()
-                .padding(.horizontal, 24)
-                .padding(.top, max(84, geometry.size.height * 0.34))
-                .padding(.bottom, max(32, geometry.size.height * 0.64))
-            }
-            .scrollPosition(
-                id: $centeredLineID,
-                anchor: UnitPoint(x: 0.5, y: 0.36)
-            )
-            .onAppear {
-                centeredLineID = activeLineID
-            }
-            .onChange(of: activeLineID) { oldID, newID in
-                guard newID != oldID, let newID else { return }
-                withAnimation(
-                    .smooth(duration: 0.82, extraBounce: 0)
-                        .delay(0.06)
-                ) {
-                    centeredLineID = newID
-                }
+            switch presentation {
+            case .inspector:
+                inspectorLyrics(in: geometry, activeIndex: activeIndex)
+            case .nowPlaying:
+                nowPlayingLyrics(
+                    in: geometry,
+                    activeIndex: activeIndex ?? lines.indices.first
+                )
             }
         }
     }
+
+    private func nowPlayingLyrics(
+        in geometry: GeometryProxy,
+        activeIndex: Int?
+    ) -> some View {
+        let lineSpacing = max(
+            presentation.lineSpacing,
+            min(96, geometry.size.height / 6.4 - 30)
+        )
+
+        return ScrollView(.vertical, showsIndicators: false) {
+            lyricsStack(
+                activeIndex: activeIndex,
+                spacing: lineSpacing,
+                nowPlayingViewportHeight: geometry.size.height
+            )
+                .scrollTargetLayout()
+                .padding(.horizontal, 24)
+                .padding(.top, max(84, geometry.size.height * 0.30))
+                .padding(.bottom, max(32, geometry.size.height * 0.70))
+        }
+        .scrollPosition(
+            id: $nowPlayingScrollTargetID,
+            anchor: LyricsScrollBehavior.nowPlayingAnchor
+        )
+        .onAppear {
+            nowPlayingScrollTargetID = activeLineID
+        }
+        .onChange(of: activeLineID) { oldID, newID in
+            guard newID != oldID, let newID else { return }
+            withAnimation(LyricsScrollBehavior.nowPlayingScrollAnimation) {
+                nowPlayingScrollTargetID = newID
+            }
+        }
+    }
+
+    private func inspectorLyrics(
+        in geometry: GeometryProxy,
+        activeIndex: Int?
+    ) -> some View {
+        ScrollViewReader { proxy in
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(alignment: .leading, spacing: presentation.lineSpacing) {
+                    Color.clear
+                        .frame(height: 6)
+                        .id(LyricsScrollMarker.top)
+                        .accessibilityHidden(true)
+
+                    lyricsRows(activeIndex: activeIndex)
+                }
+                .padding(.horizontal, 24)
+                .padding(.bottom, max(32, geometry.size.height * 0.64))
+            }
+            .onAppear {
+                scrollInspector(to: activeLineID, using: proxy, animated: false)
+            }
+            .onChange(of: activeLineID) { oldID, newID in
+                guard newID != oldID else { return }
+                scrollInspector(to: newID, using: proxy, animated: true)
+            }
+        }
+    }
+
+    private func scrollInspector(
+        to lineID: LyricsLine.ID?,
+        using proxy: ScrollViewProxy,
+        animated: Bool
+    ) {
+        let scroll = {
+            if let lineID,
+                let activeIndex = lines.firstIndex(where: { $0.id == lineID }),
+               activeIndex >= LyricsScrollBehavior.leadingVisibleLineCount {
+                proxy.scrollTo(lineID, anchor: LyricsScrollBehavior.inspectorAnchor)
+            } else {
+                proxy.scrollTo(LyricsScrollMarker.top, anchor: .top)
+            }
+        }
+
+        if animated {
+            withAnimation(
+                .smooth(duration: 0.82, extraBounce: 0)
+                    .delay(0.06),
+                scroll
+            )
+        } else {
+            scroll()
+        }
+    }
+
+    private func lyricsStack(
+        activeIndex: Int?,
+        spacing: CGFloat,
+        nowPlayingViewportHeight: CGFloat
+    ) -> some View {
+        VStack(alignment: .leading, spacing: spacing) {
+            lyricsRows(
+                activeIndex: activeIndex,
+                nowPlayingViewportHeight: nowPlayingViewportHeight
+            )
+        }
+    }
+
+    private func lyricsRows(
+        activeIndex: Int?,
+        nowPlayingViewportHeight: CGFloat? = nil
+    ) -> some View {
+        ForEach(Array(lines.enumerated()), id: \.element.id) { index, line in
+            TimedLyricsLineButton(
+                line: line,
+                isActive: line.id == activeLineID,
+                distanceFromActive: activeIndex.map { abs(index - $0) },
+                presentation: presentation,
+                nowPlayingViewportHeight: nowPlayingViewportHeight
+            )
+            .id(line.id)
+        }
+    }
+}
+
+private enum LyricsScrollMarker: Hashable {
+    case top
+}
+
+private enum LyricsScrollBehavior {
+    static let leadingVisibleLineCount = 4
+    static let inspectorAnchor = UnitPoint(x: 0.5, y: 0.36)
+    static let nowPlayingAnchor = UnitPoint(x: 0.5, y: 0.30)
+    static let nowPlayingScrollAnimation = Animation.smooth(
+        duration: 0.82,
+        extraBounce: 0
+    ).delay(0.06)
+    static let nowPlayingEmphasisAnimation = Animation.smooth(
+        duration: 0.72,
+        extraBounce: 0
+    )
 }
 
 private struct TimedLyricsLineButton: View {
@@ -123,6 +286,8 @@ private struct TimedLyricsLineButton: View {
     let line: LyricsLine
     let isActive: Bool
     let distanceFromActive: Int?
+    let presentation: LyricsPresentation
+    let nowPlayingViewportHeight: CGFloat?
 
     var body: some View {
         Button {
@@ -130,12 +295,14 @@ private struct TimedLyricsLineButton: View {
         } label: {
             VStack(alignment: .leading, spacing: 5) {
                 Text(line.original)
-                    .font(.title3)
-                    .fontWeight(isActive ? .bold : .regular)
+                    .font(presentation.originalFont)
+                    .fontWeight(originalFontWeight)
+                    .fixedSize(horizontal: false, vertical: true)
                 if let translation = line.translated, !translation.isEmpty {
                     Text(translation)
-                        .font(.subheadline)
-                        .fontWeight(isActive ? .semibold : .regular)
+                        .font(presentation.translatedFont)
+                        .fontWeight(translatedFontWeight)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             .multilineTextAlignment(.leading)
@@ -144,12 +311,22 @@ private struct TimedLyricsLineButton: View {
         }
         .buttonStyle(.plain)
         .foregroundStyle(isActive || isHoverHighlighted ? .primary : .secondary)
-        .opacity(visualOpacity)
-        .blur(radius: blurRadius)
-        .scaleEffect(isActive ? 1.14 : (isHoverHighlighted ? 1.015 : 1), anchor: .leading)
+        .modifier(
+            LyricsVisualFocusModifier(
+                presentation: presentation,
+                fallbackBlurRadius: blurRadius,
+                fallbackOpacity: visualOpacity,
+                nowPlayingViewportHeight: nowPlayingViewportHeight,
+                isHoverHighlighted: isHoverHighlighted
+            )
+        )
+        .scaleEffect(
+            isActive ? activeScale : (isHoverHighlighted ? 1.015 : 1),
+            anchor: .leading
+        )
         .zIndex(isActive ? 1 : 0)
         .animation(
-            .smooth(duration: 0.42, extraBounce: 0),
+            distanceAnimation,
             value: distanceFromActive
         )
         .animation(
@@ -173,15 +350,59 @@ private struct TimedLyricsLineButton: View {
         isHovering && !isActive
     }
 
+    private var originalFontWeight: Font.Weight {
+        switch presentation {
+        case .inspector:
+            isActive ? .bold : .regular
+        case .nowPlaying:
+            .semibold
+        }
+    }
+
+    private var translatedFontWeight: Font.Weight {
+        switch presentation {
+        case .inspector:
+            isActive ? .semibold : .regular
+        case .nowPlaying:
+            .medium
+        }
+    }
+
     private var blurRadius: CGFloat {
         guard !isActive, !isHoverHighlighted else { return 0 }
-        return min(0.7, 0.08 + max(0, clampedDistance - 1) * 0.09)
+        switch presentation {
+        case .inspector:
+            return min(0.7, 0.08 + max(0, clampedDistance - 1) * 0.09)
+        case .nowPlaying:
+            return min(5.5, 0.80 + clampedDistance * 0.85)
+        }
     }
 
     private var visualOpacity: Double {
         guard !isActive else { return 1 }
         if isHoverHighlighted { return 0.96 }
-        return max(0.72, 0.92 - Double(clampedDistance) * 0.025)
+        switch presentation {
+        case .inspector:
+            return max(0.72, 0.92 - Double(clampedDistance) * 0.025)
+        case .nowPlaying:
+            return max(0.44, 0.88 - Double(clampedDistance) * 0.065)
+        }
+    }
+
+    private var activeScale: CGFloat {
+        switch presentation {
+        case .inspector: 1.14
+        case .nowPlaying: 1
+        }
+    }
+
+    private var distanceAnimation: Animation {
+        switch presentation {
+        case .inspector:
+            .smooth(duration: 0.42, extraBounce: 0)
+        case .nowPlaying:
+            LyricsScrollBehavior.nowPlayingEmphasisAnimation
+        }
     }
 
     private var accessibilityLabel: String {
@@ -192,18 +413,52 @@ private struct TimedLyricsLineButton: View {
     }
 }
 
+private struct LyricsVisualFocusModifier: ViewModifier {
+    let presentation: LyricsPresentation
+    let fallbackBlurRadius: CGFloat
+    let fallbackOpacity: Double
+    let nowPlayingViewportHeight: CGFloat?
+    let isHoverHighlighted: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        switch presentation {
+        case .inspector:
+            content
+                .opacity(fallbackOpacity)
+                .blur(radius: fallbackBlurRadius)
+        case .nowPlaying:
+            content.visualEffect { effect, geometry in
+                let lineFrame = geometry.frame(in: .scrollView(axis: .vertical))
+                let viewportHeight = nowPlayingViewportHeight ?? 0
+                let focusY = viewportHeight * 0.30
+                let distanceFromFocus = max(0, abs(lineFrame.midY - focusY) - 28)
+                let baseBlur = min(9.5, distanceFromFocus / 70 * 3)
+                let blur = isHoverHighlighted ? 0 : baseBlur
+                let baseOpacity = max(0.38, 1 - Double(distanceFromFocus / 430))
+                let opacity = isHoverHighlighted ? 1 : baseOpacity
+
+                return effect
+                    .opacity(opacity)
+                    .blur(radius: blur)
+            }
+        }
+    }
+}
+
 private struct PlainLyricsView: View {
     let original: String
     let translated: String?
+    let presentation: LyricsPresentation
 
     var body: some View {
         ScrollView(.vertical, showsIndicators: false) {
             VStack(alignment: .leading, spacing: 14) {
                 Text(original)
-                    .font(.title3.weight(.medium))
+                    .font(presentation.plainOriginalFont)
                 if let translated, !translated.isEmpty {
                     Text(translated)
-                        .font(.body)
+                        .font(presentation.plainTranslatedFont)
                         .foregroundStyle(.secondary)
                 }
             }
