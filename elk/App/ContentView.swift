@@ -27,6 +27,7 @@ struct ContentView: View {
     @State private var macPath: [Route] = []
     @State private var collectionErrorMessage = ""
     @State private var isShowingCollectionError = false
+    @State private var trackRowHoverState = TrackRowHoverState()
 
     var body: some View {
         Group {
@@ -36,9 +37,10 @@ struct ContentView: View {
             iosTabShell
 #endif
         }
+        .environment(trackRowHoverState)
         .task {
-            MockCatalog.seedIfNeeded(in: modelContext)
             do {
+                try LegacyMockCatalogCleanup.run(in: modelContext)
                 try library.bootstrap(in: modelContext)
                 player.restore(from: modelContext)
                 await accounts.bootstrap()

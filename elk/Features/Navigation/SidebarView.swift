@@ -252,6 +252,11 @@ struct AccountFooter: View {
     }
 
     var body: some View {
+#if os(macOS)
+        MusicAccountCapsule()
+            .padding(.horizontal, 5)
+            .padding(.vertical, 4)
+#else
         Button {
             isShowingAccounts.toggle()
         } label: {
@@ -291,6 +296,7 @@ struct AccountFooter: View {
         .popover(isPresented: $isShowingAccounts, arrowEdge: .trailing) {
             MusicAccountsPopover()
         }
+#endif
     }
 
     private var accountPlaceholder: some View {

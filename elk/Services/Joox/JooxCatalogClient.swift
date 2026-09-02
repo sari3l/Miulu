@@ -28,19 +28,53 @@ actor JooxCatalogClient {
     }
 
     func search(_ query: String) async throws -> JooxSearchPage {
-        let response: SearchResponse = try await get(
-            path: "/openjoox/v2/search_type",
-            queryItems: [
-                URLQueryItem(name: "country", value: Self.country),
-                URLQueryItem(name: "lang", value: Self.language),
-                URLQueryItem(name: "key", value: query),
-                URLQueryItem(name: "type", value: "0")
-            ]
+        let response: TrackSearchResponse = try await searchResponse(
+            query,
+            type: 0
         )
         try response.validate()
         return JooxSearchPage(
             tracks: response.tracks.compactMap(\.track),
             hasMore: response.hasMore ?? false
+        )
+    }
+
+    func searchAlbums(_ query: String) async throws -> JooxAlbumSearchPage {
+        let response: AlbumSearchResponse = try await searchResponse(
+            query,
+            type: 1
+        )
+        try response.validate()
+        return JooxAlbumSearchPage(
+            albums: response.albums,
+            hasMore: response.hasMore ?? false
+        )
+    }
+
+    func searchArtists(_ query: String) async throws -> JooxArtistSearchPage {
+        let response: ArtistSearchResponse = try await searchResponse(
+            query,
+            type: 2
+        )
+        try response.validate()
+        return JooxArtistSearchPage(
+            artists: response.artists,
+            hasMore: response.hasMore ?? false
+        )
+    }
+
+    private func searchResponse<Response: Decodable>(
+        _ query: String,
+        type: Int
+    ) async throws -> Response {
+        try await get(
+            path: "/openjoox/v2/search_type",
+            queryItems: [
+                URLQueryItem(name: "country", value: Self.country),
+                URLQueryItem(name: "lang", value: Self.language),
+                URLQueryItem(name: "key", value: query),
+                URLQueryItem(name: "type", value: String(type))
+            ]
         )
     }
 
@@ -178,6 +212,16 @@ nonisolated struct JooxSearchPage: Sendable {
     let hasMore: Bool
 }
 
+nonisolated struct JooxAlbumSearchPage: Sendable {
+    let albums: [JooxCatalogAlbum]
+    let hasMore: Bool
+}
+
+nonisolated struct JooxArtistSearchPage: Sendable {
+    let artists: [JooxCatalogArtist]
+    let hasMore: Bool
+}
+
 nonisolated struct JooxTrackPage: Sendable {
     let tracks: [JooxCatalogTrack]
     let nextIndex: Int?
@@ -231,6 +275,29 @@ nonisolated struct JooxCatalogTrack: Decodable, Sendable {
 nonisolated struct JooxCatalogArtist: Decodable, Sendable {
     let id: String
     let name: String
+    let images: [JooxCatalogImage]
+
+    var artworkURL: String? {
+        images.max { lhs, rhs in
+            (lhs.width * lhs.height) < (rhs.width * rhs.height)
+        }?.url
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case name
+        case images
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        name = try container.decode(String.self, forKey: .name)
+        images = try container.decodeIfPresent(
+            [JooxCatalogImage].self,
+            forKey: .images
+        ) ?? []
+    }
 }
 
 nonisolated struct JooxCatalogAlbum: Decodable, Sendable {
@@ -259,7 +326,7 @@ nonisolated struct JooxCatalogImage: Decodable, Sendable {
     let url: String
 }
 
-nonisolated private struct SearchResponse: Decodable {
+nonisolated private struct TrackSearchResponse: Decodable {
     let error: String?
     let errorCode: Int?
     let hasMore: Bool?
@@ -280,6 +347,54 @@ nonisolated private struct SearchResponse: Decodable {
         case errorCode = "error_code"
         case hasMore = "has_more"
         case tracks
+    }
+}
+
+nonisolated private struct AlbumSearchResponse: Decodable {
+    let error: String?
+    let errorCode: Int?
+    let hasMore: Bool?
+    let albums: [JooxCatalogAlbum]
+
+    func validate() throws {
+        guard errorCode == nil || errorCode == 0 else {
+            let message = error?.trimmingCharacters(in: .whitespacesAndNewlines)
+            throw MusicServiceError.requestFailed(
+                message.flatMap { $0.isEmpty ? nil : $0 }
+                    ?? "JOOX 专辑搜索失败（代码 \(errorCode ?? -1)）"
+            )
+        }
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case error
+        case errorCode = "error_code"
+        case hasMore = "has_more"
+        case albums
+    }
+}
+
+nonisolated private struct ArtistSearchResponse: Decodable {
+    let error: String?
+    let errorCode: Int?
+    let hasMore: Bool?
+    let artists: [JooxCatalogArtist]
+
+    func validate() throws {
+        guard errorCode == nil || errorCode == 0 else {
+            let message = error?.trimmingCharacters(in: .whitespacesAndNewlines)
+            throw MusicServiceError.requestFailed(
+                message.flatMap { $0.isEmpty ? nil : $0 }
+                    ?? "JOOX 艺人搜索失败（代码 \(errorCode ?? -1)）"
+            )
+        }
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case error
+        case errorCode = "error_code"
+        case hasMore = "has_more"
+        case artists
     }
 }
 
