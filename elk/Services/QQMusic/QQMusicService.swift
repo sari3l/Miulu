@@ -6,7 +6,7 @@ import Foundation
 /// QR-login cookies are kept only for the duration of the authorization
 /// exchange. The source-specific Keychain item contains only the final QQ
 /// Music credential returned by QQ Music's QQ/WeChat login exchange.
-actor QQMusicService: MusicSourceService {
+actor QQMusicService: MusicSourceService, MusicCategorizedSearchSourceService {
     static let shared = QQMusicService()
 
     nonisolated let source: CatalogSource = .qq
@@ -394,6 +394,94 @@ actor QQMusicService: MusicSourceService {
         }
     }
 
+    func categorizedSearch(
+        _ query: String,
+        page: Int,
+        limit: Int
+    ) async throws -> MusicCategorizedSearchResults {
+        try Task.checkCancellation()
+        let keyword = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !keyword.isEmpty else {
+            return MusicCategorizedSearchResults(
+                tracks: [],
+                artists: [],
+                albums: [],
+                trackHasMore: false,
+                artistHasMore: false,
+                albumHasMore: false
+            )
+        }
+        let requestedPage = max(page, 1)
+        let snapshot = try await optionalCredentialSnapshot()
+
+        do {
+            return try await categorizedSearch(
+                keyword,
+                page: requestedPage,
+                limit: limit,
+                snapshot: snapshot
+            )
+        } catch MusicServiceError.loginExpired where snapshot.credential != nil {
+            return try await categorizedSearch(
+                keyword,
+                page: requestedPage,
+                limit: limit,
+                snapshot: credentialSnapshot(credential: nil)
+            )
+        } catch is CancellationError where !Task.isCancelled
+            && snapshot.credential != nil
+            && credentialRevision != snapshot.revision {
+            // A concurrently running category request may invalidate the
+            // shared credential while another request is still in flight.
+            // Treat that internal stale-revision cancellation the same as
+            // `search` treats an explicit login-expired response.
+            return try await categorizedSearch(
+                keyword,
+                page: requestedPage,
+                limit: limit,
+                snapshot: credentialSnapshot(credential: nil)
+            )
+        }
+    }
+
+    private func categorizedSearch(
+        _ keyword: String,
+        page: Int,
+        limit: Int,
+        snapshot: QQCredentialSnapshot
+    ) async throws -> MusicCategorizedSearchResults {
+        let pageSize = min(max(limit, 1), 50)
+
+        async let tracks = search(
+            keyword,
+            page: page,
+            limit: pageSize,
+            snapshot: snapshot
+        )
+        async let artists = optionalSearchArtists(
+            keyword,
+            page: page,
+            limit: pageSize,
+            snapshot: snapshot
+        )
+        async let albums = optionalSearchAlbums(
+            keyword,
+            page: page,
+            limit: pageSize,
+            snapshot: snapshot
+        )
+
+        let results = try await (tracks, artists, albums)
+        return MusicCategorizedSearchResults(
+            tracks: results.0,
+            artists: results.1,
+            albums: results.2,
+            trackHasMore: results.0.count >= pageSize,
+            artistHasMore: results.1.map { $0.count >= pageSize },
+            albumHasMore: results.2.map { $0.count >= pageSize }
+        )
+    }
+
     private func search(
         _ keyword: String,
         page: Int,
@@ -509,6 +597,187 @@ actor QQMusicService: MusicSourceService {
                 albumSnapshot: albumSnapshot
             )
         }
+    }
+
+    private func optionalSearchArtists(
+        _ keyword: String,
+        page: Int,
+        limit: Int,
+        snapshot: QQCredentialSnapshot
+    ) async throws -> [MusicArtistSnapshot]? {
+        do {
+            let rawArtists = try await searchCategoryList(
+                keyword,
+                page: page,
+                limit: limit,
+                searchType: 1,
+                categoryKey: "singer",
+                fallbackKeys: ["item_singer"],
+                snapshot: snapshot
+            )
+            return rawArtists.compactMap(mapSearchArtist)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch MusicServiceError.loginExpired where snapshot.credential != nil {
+            throw MusicServiceError.loginExpired
+        } catch {
+            return nil
+        }
+    }
+
+    private func optionalSearchAlbums(
+        _ keyword: String,
+        page: Int,
+        limit: Int,
+        snapshot: QQCredentialSnapshot
+    ) async throws -> [MusicAlbumSnapshot]? {
+        do {
+            let rawAlbums = try await searchCategoryList(
+                keyword,
+                page: page,
+                limit: limit,
+                searchType: 2,
+                categoryKey: "album",
+                fallbackKeys: ["item_album"],
+                snapshot: snapshot
+            )
+            return rawAlbums.compactMap(mapSearchAlbum)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch MusicServiceError.loginExpired where snapshot.credential != nil {
+            throw MusicServiceError.loginExpired
+        } catch {
+            return nil
+        }
+    }
+
+    private func searchCategoryList(
+        _ keyword: String,
+        page: Int,
+        limit: Int,
+        searchType: Int,
+        categoryKey: String,
+        fallbackKeys: [String],
+        snapshot: QQCredentialSnapshot
+    ) async throws -> [Any] {
+        let envelope = try await postMusicU(
+            requestKey: "music.search.SearchCgiService",
+            module: "music.search.SearchCgiService",
+            method: "DoSearchForQQMusicDesktop",
+            parameter: [
+                "search_type": searchType,
+                "query": keyword,
+                "page_num": page,
+                "num_per_page": min(max(limit, 1), 50),
+            ],
+            credential: snapshot.credential,
+            common: nil,
+            credentialRevision: snapshot.authenticatedRevision
+        )
+
+        guard let data = dictionary(envelope["data"]),
+              let body = dictionary(data["body"]) else {
+            throw MusicServiceError.invalidResponse
+        }
+        if let container = dictionary(body[categoryKey]),
+           let list = array(container["list"]) {
+            return list
+        }
+        for key in fallbackKeys {
+            if let list = array(body[key]) { return list }
+        }
+        throw MusicServiceError.invalidResponse
+    }
+
+    private func mapSearchArtist(_ value: Any) -> MusicArtistSnapshot? {
+        guard let container = dictionary(value) else { return nil }
+        let artist = dictionary(container["singerInfo"])
+            ?? dictionary(container["singer"])
+            ?? container
+        let name = cleanText(
+            string(artist["singerName"])
+                ?? string(artist["name"])
+                ?? string(artist["title"])
+                ?? ""
+        )
+        let singerMID = firstNonEmptyString(
+            artist["singerMID"],
+            artist["singerMid"],
+            artist["mid"],
+            artist["singer_mid"],
+            artist["singermid"]
+        )
+        let numericID = firstNonEmptyString(
+            artist["singerID"],
+            artist["singerId"],
+            artist["id"],
+            artist["singer_id"]
+        ).flatMap { $0 == "0" ? nil : $0 }
+        guard !name.isEmpty,
+              let providerID = singerMID.flatMap({ $0 == "0" ? nil : $0 }) ?? numericID else {
+            return nil
+        }
+        let artwork = secureURLString(firstNonEmptyString(
+            artist["singerPic"],
+            artist["pic"],
+            artist["picUrl"],
+            artist["avatar"]
+        )) ?? qqArtistArtworkURL(for: singerMID)
+        return MusicArtistSnapshot(
+            source: .qq,
+            providerID: providerID,
+            name: name,
+            artworkURL: artwork
+        )
+    }
+
+    private func mapSearchAlbum(_ value: Any) -> MusicAlbumSnapshot? {
+        guard let container = dictionary(value) else { return nil }
+        let album = dictionary(container["albumInfo"])
+            ?? dictionary(container["album"])
+            ?? container
+        let title = cleanText(
+            string(album["albumName"])
+                ?? string(album["name"])
+                ?? string(album["title"])
+                ?? ""
+        )
+        let albumMID = firstNonEmptyString(
+            album["albumMID"],
+            album["albumMid"],
+            album["mid"]
+        )
+        let numericID = firstNonEmptyString(
+            album["albumID"],
+            album["albumId"],
+            album["id"]
+        ).flatMap { $0 == "0" ? nil : $0 }
+        guard !title.isEmpty,
+              let providerID = albumMID.flatMap({ $0 == "0" ? nil : $0 }) ?? numericID else {
+            return nil
+        }
+
+        let rawArtists = array(album["singer_list"])
+            ?? array(album["singerList"])
+            ?? array(album["singers"])
+        var artists = rawArtists?.compactMap(mapSearchArtist) ?? []
+        if artists.isEmpty, let artist = mapSearchArtist(album) {
+            artists = [artist]
+        }
+        let artwork = secureURLString(firstNonEmptyString(
+            album["albumPic"],
+            album["pic"],
+            album["picUrl"]
+        )) ?? albumMID.map {
+            "https://y.gtimg.cn/music/photo_new/T002R300x300M000\($0).jpg?max_age=2592000"
+        }
+        return MusicAlbumSnapshot(
+            source: .qq,
+            providerID: providerID,
+            title: title,
+            artists: artists,
+            artworkURL: artwork
+        )
     }
 
     // MARK: - Catalog details
@@ -1282,14 +1551,10 @@ actor QQMusicService: MusicSourceService {
         }
 
         let cdns = allCDNs(in: data, defaultCDN: defaultCDN)
+        var responseCodes: [Int] = []
         for item in matchingEntries {
             if let result = int(item["result"]), result != 0 {
-                switch result {
-                case 104003, 104004, 104013:
-                    throw playbackError(code: result)
-                default:
-                    continue
-                }
+                responseCodes.append(result)
             }
 
             guard let rawPath = string(item["purl"])?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -1304,6 +1569,13 @@ actor QQMusicService: MusicSourceService {
                       let result = validatedHTTPURL(url.absoluteString) else { continue }
                 return result
             }
+        }
+
+        // A response can contain more than one entry for the same song MID.
+        // Prefer any valid official URL before classifying an earlier entry's
+        // denial code, otherwise a rejected quality can hide a playable one.
+        if !responseCodes.isEmpty {
+            throw QQPlaybackFallbackPolicy.errorForUnavailableResponseCodes(responseCodes)
         }
         throw MusicServiceError.streamUnavailable
     }
@@ -1951,6 +2223,11 @@ actor QQMusicService: MusicSourceService {
         hadCredential: Bool,
         expectedRevision: UInt64?
     ) async throws -> Never {
+        try QQPlaybackFallbackPolicy.validateCredentialRevision(
+            hadCredential: hadCredential,
+            expectedRevision: expectedRevision,
+            currentRevision: credentialRevision
+        )
         let detail = message(in: payload)
         switch code {
         case 1000, 104400, 104401:
@@ -1972,7 +2249,7 @@ actor QQMusicService: MusicSourceService {
         case 104604:
             throw MusicServiceError.requestFailed("QQ 音乐操作过于频繁，请稍后重试")
         case 104003, 104004, 104013:
-            throw playbackError(code: code)
+            throw QQPlaybackFallbackPolicy.error(forResponseCode: code)
         default:
             throw MusicServiceError.requestFailed(
                 detail?.isEmpty == false ? detail! : "QQ 音乐接口返回错误（\(code)）"
@@ -2736,18 +3013,6 @@ actor QQMusicService: MusicSourceService {
         value.hasSuffix("/") ? value : value + "/"
     }
 
-    private func playbackError(code: Int) -> MusicServiceError {
-        switch code {
-        case 104003:
-            .requestFailed("当前 QQ 音乐账号没有这首歌的播放权限")
-        case 104004:
-            .requestFailed("QQ 音乐未能获取这首歌的播放凭据，请稍后重试")
-        case 104013:
-            .requestFailed("QQ 音乐限制了当前设备播放这首歌")
-        default:
-            .streamUnavailable
-        }
-    }
 }
 
 extension QQMusicService: MusicCatalogDetailService, MusicHomeRecommendationService {}

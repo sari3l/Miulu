@@ -38,7 +38,7 @@ struct SessionPlaybackHistoryEvent: Identifiable {
 
 /// Internal provenance of the active stream. Unlock is a fallback pipeline,
 /// never a user-selectable catalog or playback source.
-enum PlaybackRoute: Equatable, Sendable {
+nonisolated enum PlaybackRoute: Equatable, Sendable {
     case official
     case unlock
 
@@ -639,7 +639,8 @@ final class PlayerController {
         case .lyricsUnavailable, .sourceUnavailable:
             return .unavailable
         case .invalidResponse, .loginRequired, .loginExpired,
-             .streamUnavailable, .transientNetwork, .requestFailed:
+             .streamUnavailable, .playbackPermissionDenied,
+             .transientNetwork, .requestFailed:
             return .error(serviceError.localizedDescription)
         }
     }
@@ -672,7 +673,7 @@ final class PlayerController {
         case .netease:
             [.official, .unlock]
         case .qq:
-            [.official]
+            QQPlaybackFallbackPolicy.routes
         case .joox:
             [.unlock]
         case .mock, .spotify:
@@ -682,9 +683,9 @@ final class PlayerController {
 
     private func officialFallbackRoutes(for source: CatalogSource) -> [PlaybackRoute] {
         switch source {
-        case .netease, .qq:
+        case .netease:
             [.official]
-        case .mock, .joox, .spotify:
+        case .mock, .qq, .joox, .spotify:
             []
         }
     }
@@ -715,18 +716,29 @@ final class PlayerController {
                 activePlaybackRoute = candidate.route
                 actualBitrate = candidate.actualBitrate
                 activeStreamSize = candidate.streamSize
+                let remainingRoutes = Array(routes.dropFirst(index + 1))
+                let runtimeFallbackRoutes = QQPlaybackFallbackPolicy.runtimeFallbackRoutes(
+                    source: request.source,
+                    resolvedRoute: candidate.route,
+                    remainingRoutes: remainingRoutes
+                )
+                let attachedTerminalError = QQPlaybackFallbackPolicy.attachedTerminalError(
+                    source: request.source,
+                    resolvedRoute: candidate.route,
+                    resolutionError: resolutionError
+                )
                 let itemToken = attach(
                     AVPlayerItem(url: candidate.url),
                     request: request,
                     fallbackQuery: fallbackQuery,
                     cachedURL: cachedURL,
-                    remainingRoutes: Array(routes.dropFirst(index + 1)),
+                    remainingRoutes: runtimeFallbackRoutes,
                     provenance: candidate.provenance,
                     route: candidate.route,
                     actualBitrate: candidate.actualBitrate,
                     streamSize: candidate.streamSize,
                     fallbackResumeTime: resumeTime,
-                    terminalError: resolutionError,
+                    terminalError: attachedTerminalError,
                     generation: generation
                 )
                 resumeAttachedItem(
@@ -736,9 +748,26 @@ final class PlayerController {
                 )
                 return
             } catch is CancellationError {
-                return
+                guard !Task.isCancelled else { return }
+                resolutionError = request.source == .qq
+                    ? "QQ 音乐登录状态已更新，请重试播放"
+                    : "播放请求状态已更新，请重试"
+                break
             } catch {
-                resolutionError = resolutionError ?? error.localizedDescription
+                resolutionError = QQPlaybackFallbackPolicy.resolutionError(
+                    source: request.source,
+                    failedRoute: route,
+                    previousError: resolutionError,
+                    currentError: error.localizedDescription
+                )
+                if request.source == .qq,
+                   !QQPlaybackFallbackPolicy.shouldAdvanceToUnlock(
+                       source: request.source,
+                       failedRoute: route,
+                       error: error
+                   ) {
+                    break
+                }
             }
         }
 

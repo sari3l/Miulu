@@ -33,6 +33,8 @@ artists_view=elk/Features/Library/Views/ArtistsView.swift
 artist_detail_view=elk/Features/Details/Views/ArtistDetailView.swift
 pyncmd_client=elk/Services/Unlock/PyncmdClient.swift
 unlock_service=elk/Playback/UnblockService.swift
+player_controller=elk/Playback/PlayerController.swift
+qq_fallback_policy=elk/Playback/QQPlaybackFallbackPolicy.swift
 
 require_pattern 'let catalogSources: \[CatalogSource\] = \[\.netease, \.qq, \.joox\]' \
     "$source_contract" \
@@ -287,6 +289,57 @@ require_pattern 'case pyncmd' \
 require_pattern 'PyncmdClient\.shared\.stream' \
     "$unlock_service" \
     'unlock playback must route through the pyncmd client'
+require_pattern 'case playbackPermissionDenied' \
+    "$source_contract" \
+    'QQ entitlement denial must remain a typed service error'
+require_pattern 'case 104003:' \
+    "$qq_fallback_policy" \
+    'QQ playback code 104003 must remain explicitly classified'
+require_pattern '\.playbackPermissionDenied' \
+    "$qq_fallback_policy" \
+    'QQ playback code 104003 must map to the typed entitlement error'
+require_pattern 'let title: String' \
+    "$unlock_service" \
+    'QQ unlock queries must carry display metadata instead of provider credentials'
+require_pattern 'let artists: \[String\]' \
+    "$unlock_service" \
+    'QQ unlock queries must carry artists for strict recording matching'
+require_pattern 'let album: String' \
+    "$unlock_service" \
+    'QQ unlock queries must carry album evidence for recording matching'
+require_pattern 'let duration: TimeInterval' \
+    "$unlock_service" \
+    'QQ unlock queries must carry duration evidence for recording matching'
+require_pattern 'guard query\.source == \.qq else \{ return nil \}' \
+    "$unlock_service" \
+    'metadata fallback must be scoped to QQ Music'
+require_pattern 'source: \.joox' \
+    "$unlock_service" \
+    'QQ entitlement fallback must search a supported unlock catalog'
+require_pattern 'normalizedMatchText' \
+    "$unlock_service" \
+    'QQ entitlement fallback must normalize metadata before matching'
+require_pattern 'case \.qq:[[:space:]]*$' \
+    "$player_controller" \
+    'the playback router must keep an explicit QQ policy'
+require_pattern 'static let routes: \[PlaybackRoute\] = \[\.official, \.unlock\]' \
+    "$qq_fallback_policy" \
+    'QQ playback must make UnlockService available after the official request'
+require_pattern 'QQPlaybackFallbackPolicy\.shouldAdvanceToUnlock' \
+    "$player_controller" \
+    'QQ playback fallback must inspect the official failure before advancing'
+require_pattern 'if case \.playbackPermissionDenied = serviceError' \
+    "$qq_fallback_policy" \
+    'only the typed QQ entitlement denial may advance to UnlockService'
+require_pattern 'QQPlaybackFallbackPolicy\.validateCredentialRevision' \
+    "$qq_service" \
+    'stale authenticated QQ responses must be cancelled before error classification'
+require_pattern 'QQPlaybackFallbackPolicy\.runtimeFallbackRoutes' \
+    "$player_controller" \
+    'a successful QQ official URL must not retain a runtime unlock fallback'
+require_pattern 'let requestedLimit = min\(limit, 99\)' \
+    "$pyncmd_client" \
+    'pyncmd search requests must respect the current maximum result count'
 
 require_pattern 'ModelConfiguration\(' \
     elk/App/ElkApp.swift \
@@ -298,4 +351,6 @@ require_pattern '\.environment\(library\)' \
     elk/App/ElkApp.swift \
     'the shared library store must be injected into the SwiftUI environment'
 
-echo 'Music source contract verified: QQ playback is official-only and pyncmd maps only netease/joox'
+"$project_root/script/check_qq_unlock_fallback.sh"
+
+echo 'Music source contract verified: QQ 104003 uses metadata-matched unlock and pyncmd maps only netease/joox'

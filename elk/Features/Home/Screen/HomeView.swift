@@ -309,6 +309,7 @@ struct HomeView: View {
                 source: snapshot.source,
                 providerID: snapshot.catalogID,
                 playbackID: playbackID,
+                providerType: snapshot.providerType,
                 name: snapshot.title,
                 artistNames: snapshot.artists,
                 albumID: snapshot.albumSnapshot?.providerID,

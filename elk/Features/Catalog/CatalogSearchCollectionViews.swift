@@ -330,7 +330,7 @@ struct CatalogAlbumResultsView: View {
         errorMessage = nil
         albums = merging(albums, with: result.albums)
         nextPage = requestedPage + 1
-        hasMore = result.hasMore
+        hasMore = result.albumHasMore
     }
 }
 
