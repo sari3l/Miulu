@@ -185,3 +185,26 @@ struct ResponsiveMediaGrid<Item: Identifiable, Content: View>: View {
         return min(max(1, maximumColumns), max(1, fittingColumns))
     }
 }
+
+struct CenteredContentState<Content: View>: View {
+    var topInset: CGFloat = 0
+    private let content: Content
+
+    init(
+        topInset: CGFloat = 0,
+        @ViewBuilder content: () -> Content
+    ) {
+        self.topInset = max(0, topInset)
+        self.content = content()
+    }
+
+    var body: some View {
+        content
+            .frame(
+                maxWidth: .infinity,
+                maxHeight: .infinity,
+                alignment: .center
+            )
+            .padding(.top, topInset)
+    }
+}

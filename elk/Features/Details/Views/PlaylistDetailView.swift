@@ -56,6 +56,7 @@ struct PlaylistDetailView: View {
     @State private var alertTitle = "操作失败"
     @State private var errorMessage = ""
     @State private var isShowingError = false
+    @State private var detailHeaderHeight: CGFloat = 0
 
     init(
         localID: UUID,
@@ -81,6 +82,12 @@ struct PlaylistDetailView: View {
                     play: { play(visibleTracks, from: playlist) },
                     shuffle: { play(visibleTracks.shuffled(), from: playlist) }
                 )
+                    .onGeometryChange(for: CGFloat.self) { proxy in
+                        proxy.size.height
+                    } action: { newHeight in
+                        guard abs(newHeight - detailHeaderHeight) >= 1 else { return }
+                        detailHeaderHeight = newHeight
+                    }
                     .listRowInsets(EdgeInsets())
                     .listRowSeparator(.hidden)
                     .listRowBackground(Color.clear)
@@ -115,31 +122,11 @@ struct PlaylistDetailView: View {
                     }
                 }
 
-                if tracks.isEmpty {
-                    if isRefreshing {
-                        PlaylistTrackListSkeleton(layout: layout)
-                            .listRowInsets(EdgeInsets())
-                            .listRowBackground(Color.clear)
-                            .listRowSeparator(.hidden)
-                    } else {
-                        ContentUnavailableView {
-                            Label("播放列表为空", systemImage: "music.note.list")
-                        } description: {
-                            if playlist.ownership == .account {
-                                Text("刷新以载入这个账号播放列表的歌曲。")
-                            }
-                        }
+                if tracks.isEmpty, isRefreshing {
+                    PlaylistTrackListSkeleton(layout: layout)
+                        .listRowInsets(EdgeInsets())
                         .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
-                    }
-                } else if visibleTracks.isEmpty {
-                    ContentUnavailableView {
-                        Label("没有找到歌曲", systemImage: "magnifyingglass")
-                    } description: {
-                        Text("当前播放列表中没有与“\(playlistSearchText)”匹配的歌曲。")
-                    }
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
                 }
 
                 if !tracks.isEmpty {
@@ -163,6 +150,29 @@ struct PlaylistDetailView: View {
             }
             .listStyle(.plain)
             .contentMargins(.horizontal, 0, for: .scrollContent)
+            .overlay {
+                if tracks.isEmpty, !isRefreshing {
+                    CenteredContentState(topInset: detailHeaderHeight) {
+                        ContentUnavailableView {
+                            Label("播放列表为空", systemImage: "music.note.list")
+                        } description: {
+                            if playlist.ownership == .account {
+                                Text("刷新以载入这个账号播放列表的歌曲。")
+                            }
+                        }
+                    }
+                    .allowsHitTesting(false)
+                } else if !tracks.isEmpty, visibleTracks.isEmpty {
+                    CenteredContentState(topInset: detailHeaderHeight) {
+                        ContentUnavailableView {
+                            Label("没有找到歌曲", systemImage: "magnifyingglass")
+                        } description: {
+                            Text("当前播放列表中没有与“\(playlistSearchText)”匹配的歌曲。")
+                        }
+                    }
+                    .allowsHitTesting(false)
+                }
+            }
             .navigationTitle(playlist.name)
             .toolbar {
 #if os(macOS)

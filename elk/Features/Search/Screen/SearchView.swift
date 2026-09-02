@@ -6,18 +6,28 @@ struct SearchView: View {
     var body: some View {
         @Bindable var search = search
 
-        ScrollView {
+        Group {
             if let source = search.activeSource {
                 if query.isEmpty {
-                    SourceSearchPrompt(
-                        source: source
-                    )
+                    CenteredContentState {
+                        SourceSearchPrompt(source: source)
+                    }
                 } else {
-                    SearchResultsContent(
-                        query: query,
-                        source: source,
-                        remoteResults: search.remoteResults,
-                        isLoading: search.isLoading
+                    ScrollView {
+                        SearchResultsContent(
+                            query: query,
+                            source: source,
+                            remoteResults: search.remoteResults,
+                            isLoading: search.isLoading
+                        )
+                    }
+                }
+            } else {
+                CenteredContentState {
+                    ContentUnavailableView(
+                        "没有可用的音乐服务",
+                        systemImage: "music.note.list",
+                        description: Text("请先连接音乐服务，再开始搜索。")
                     )
                 }
             }
@@ -76,6 +86,5 @@ private struct SourceSearchPrompt: View {
             systemImage: source.systemImage,
             description: Text("在搜索框中输入歌曲、艺人或歌词关键词")
         )
-        .frame(maxWidth: .infinity, minHeight: 360)
     }
 }

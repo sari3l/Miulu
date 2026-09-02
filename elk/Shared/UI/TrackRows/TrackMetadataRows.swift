@@ -62,6 +62,7 @@ struct TrackMetadataRow: View {
     let isHovering: Bool
     var index: Int? = nil
     var sourceName: String? = nil
+    var showsFavoriteControl = true
     var showsActionsSlot = false
     let accessibilitySourceName: String
     let play: () -> Void
@@ -121,18 +122,20 @@ struct TrackMetadataRow: View {
             .accessibilityLabel(accessibilityLabel)
             .accessibilityHint("从头播放歌曲")
 
-            HoverRevealFavoriteButton(
-                isFavorite: isFavorite,
-                isHoveringInExpandedRegion: isHovering,
-                accessibilityLabel: isFavorite ? "取消喜欢" : "喜欢",
-                accessibilityValue: name,
-                action: toggleFavorite
-            ) {
-                Image(systemName: isFavorite ? "heart.fill" : "heart")
-                    .font(.subheadline)
-                    .foregroundStyle(isFavorite ? appTheme.accentForeground : .secondary)
-                    .frame(width: 28, height: 28)
-                    .contentShape(Rectangle())
+            if showsFavoriteControl {
+                HoverRevealFavoriteButton(
+                    isFavorite: isFavorite,
+                    isHoveringInExpandedRegion: isHovering,
+                    accessibilityLabel: isFavorite ? "取消喜欢" : "喜欢",
+                    accessibilityValue: name,
+                    action: toggleFavorite
+                ) {
+                    Image(systemName: isFavorite ? "heart.fill" : "heart")
+                        .font(.subheadline)
+                        .foregroundStyle(isFavorite ? appTheme.accentForeground : .secondary)
+                        .frame(width: 28, height: 28)
+                        .contentShape(Rectangle())
+                }
             }
 
             Button(action: play) {

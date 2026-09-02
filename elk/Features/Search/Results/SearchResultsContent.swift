@@ -16,6 +16,40 @@ struct SearchResultsContent: View {
     @Query(sort: \Playlist.name) private var playlists: [Playlist]
 
     var body: some View {
+        Group {
+            if let errorMessage = fullPageErrorMessage {
+                fullPageState {
+                    ContentUnavailableView(
+                        "搜索失败",
+                        systemImage: "exclamationmark.triangle",
+                        description: Text(errorMessage)
+                    )
+                }
+            } else if showsEmptyState {
+                fullPageState {
+                    ContentUnavailableView.search(text: query)
+                }
+            } else {
+                resultSections
+            }
+        }
+        .task(id: artworkPrefetchID) {
+            if !artworkPrefetchRequests.isEmpty {
+                await PyncmdArtworkCache.shared.prefetch(
+                    artworkPrefetchRequests,
+                    maxConcurrent: 3
+                )
+            }
+            if !remoteArtworkPrefetchURLs.isEmpty {
+                await RemoteArtworkCache.shared.prefetch(
+                    remoteArtworkPrefetchURLs,
+                    maxConcurrent: 3
+                )
+            }
+        }
+    }
+
+    private var resultSections: some View {
         LazyVStack(alignment: .leading, spacing: 32) {
             if isLoading, result == nil {
                 SearchLoadingSkeleton()
@@ -35,7 +69,9 @@ struct SearchResultsContent: View {
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .padding(.vertical, 12)
-                } else if hasRemoteContent {
+                }
+
+                if hasRemoteContent {
                     if !bestResults.isEmpty { bestResultsSection }
                     if !artists.isEmpty { artistsSection }
                     if !albums.isEmpty { albumsSection }
@@ -47,32 +83,33 @@ struct SearchResultsContent: View {
                 relatedPlaylistsSection
             }
 
-            if showsEmptyState {
-                ContentUnavailableView.search(text: query)
-                    .frame(maxWidth: .infinity, minHeight: 280)
-            }
-
-            Text("搜索与播放由当前所选音乐服务提供")
-                .font(.caption)
-                .foregroundStyle(.tertiary)
-                .frame(maxWidth: .infinity, alignment: .center)
+            sourceAttribution
                 .padding(.top, 8)
         }
         .padding(24)
-        .task(id: artworkPrefetchID) {
-            if !artworkPrefetchRequests.isEmpty {
-                await PyncmdArtworkCache.shared.prefetch(
-                    artworkPrefetchRequests,
-                    maxConcurrent: 3
-                )
+    }
+
+    private func fullPageState<Content: View>(
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        ZStack(alignment: .bottom) {
+            CenteredContentState {
+                content()
+                    .padding(.horizontal, 24)
             }
-            if !remoteArtworkPrefetchURLs.isEmpty {
-                await RemoteArtworkCache.shared.prefetch(
-                    remoteArtworkPrefetchURLs,
-                    maxConcurrent: 3
-                )
-            }
+
+            sourceAttribution
+                .padding(24)
         }
+        .frame(maxWidth: .infinity)
+        .containerRelativeFrame(.vertical)
+    }
+
+    private var sourceAttribution: some View {
+        Text("搜索与播放由当前所选音乐服务提供")
+            .font(.caption)
+            .foregroundStyle(.tertiary)
+            .frame(maxWidth: .infinity, alignment: .center)
     }
 
     private var result: SourceSearchResult? {
@@ -87,6 +124,14 @@ struct SearchResultsContent: View {
     private var showsEmptyState: Bool {
         guard !isLoading else { return false }
         return !hasRemoteContent && matchingPlaylists.isEmpty && result?.errorMessage == nil
+    }
+
+    private var fullPageErrorMessage: String? {
+        guard !isLoading,
+              !hasRemoteContent,
+              matchingPlaylists.isEmpty
+        else { return nil }
+        return result?.errorMessage
     }
 
     private var artists: [MusicArtistSnapshot] {
