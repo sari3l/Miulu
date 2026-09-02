@@ -1,0 +1,221 @@
+import SwiftUI
+
+private enum MediaCardMetrics {
+    static let spacing: CGFloat = 8
+    static let artworkCornerRadius: CGFloat = 8
+    static let metadataHeight: CGFloat = 42
+}
+
+struct CategoryCard: View {
+    let genre: Genre
+
+    var body: some View {
+        ArtworkView(seed: genre.artworkSeed, hexColors: genre.colors, cornerRadius: 14, showsNote: false)
+            .aspectRatio(1.7, contentMode: .fit)
+            .overlay(alignment: .bottomLeading) {
+                Text(genre.name)
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .shadow(color: .black.opacity(0.35), radius: 6, y: 1)
+                    .padding(14)
+            }
+    }
+}
+
+struct MediaCard: View {
+    let title: String
+    let subtitle: String
+    let seed: String
+    var url: String? = nil
+    var artworkTargetSize: CGFloat = 512
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: MediaCardMetrics.spacing) {
+            ArtworkView(
+                seed: seed,
+                url: url,
+                cornerRadius: MediaCardMetrics.artworkCornerRadius,
+                targetSize: artworkTargetSize
+            )
+            .aspectRatio(1, contentMode: .fit)
+            .frame(maxWidth: .infinity)
+            .shadow(color: .black.opacity(0.18), radius: 10, y: 6)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+
+                Text(subtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            .frame(height: MediaCardMetrics.metadataHeight, alignment: .topLeading)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+enum MediaCardPlaybackState: Equatable {
+    case idle
+    case loading
+    case playing
+    case paused
+
+    var isLoading: Bool { self == .loading }
+    var isPlaying: Bool { self == .playing }
+}
+
+struct PlayableMediaCard<NavigationValue: Hashable>: View {
+    let title: String
+    let subtitle: String
+    let seed: String
+    var url: String? = nil
+    var artworkTargetSize: CGFloat = 512
+    let navigationValue: NavigationValue?
+    let playbackState: MediaCardPlaybackState
+    let playbackAction: () -> Void
+    var navigationAccessibilityLabel: String? = nil
+
+    @State private var isHovering = false
+    @FocusState private var isPlaybackFocused: Bool
+
+    var body: some View {
+        ZStack(alignment: .bottomTrailing) {
+            primaryControl
+
+            playbackButton
+                .padding(.trailing, 10)
+                .padding(.bottom, 60)
+        }
+        .onHover { isHovering = $0 }
+    }
+
+    @ViewBuilder
+    private var primaryControl: some View {
+        if let navigationValue {
+            NavigationLink(value: navigationValue) {
+                card
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(navigationAccessibilityLabel ?? "查看\(title)")
+            .accessibilityHint("打开详情")
+        } else {
+            Button(action: playbackAction) {
+                card
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(playbackAccessibilityLabel)
+            .accessibilityValue(playbackAccessibilityValue)
+            .accessibilityHint(playbackAccessibilityHint)
+            .disabled(playbackState.isLoading)
+        }
+    }
+
+    private var card: some View {
+        MediaCard(
+            title: title,
+            subtitle: subtitle,
+            seed: seed,
+            url: url,
+            artworkTargetSize: artworkTargetSize
+        )
+    }
+
+    private var playbackButton: some View {
+        Button(action: playbackAction) {
+            Group {
+                if playbackState.isLoading {
+                    ProgressView()
+                        .controlSize(.small)
+                        .tint(.white)
+                } else {
+                    Image(
+                        systemName: playbackState.isPlaying
+                            ? "pause.fill"
+                            : "play.fill"
+                    )
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .offset(x: playbackState.isPlaying ? 0 : 0.5)
+                }
+            }
+            .frame(width: 32, height: 32)
+            .background(.black.opacity(0.58), in: Circle())
+            .shadow(color: .black.opacity(0.22), radius: 5, y: 2)
+            .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .focused($isPlaybackFocused)
+        .opacity(showsPlaybackControl ? 1 : 0)
+        .scaleEffect(showsPlaybackControl ? 1 : 0.86)
+        .allowsHitTesting(showsPlaybackControl)
+        .disabled(playbackState.isLoading)
+        .animation(.easeInOut(duration: 0.18), value: showsPlaybackControl)
+        .accessibilityLabel(playbackAccessibilityLabel)
+        .accessibilityValue(playbackAccessibilityValue)
+        .accessibilityHint(playbackAccessibilityHint)
+        .help(playbackAccessibilityLabel)
+    }
+
+    private var showsPlaybackControl: Bool {
+#if os(macOS)
+        isHovering || isPlaybackFocused
+#else
+        true
+#endif
+    }
+
+    private var playbackAccessibilityLabel: String {
+        switch playbackState {
+        case .idle, .paused:
+            "播放\(title)"
+        case .loading:
+            "正在加载\(title)"
+        case .playing:
+            "暂停\(title)"
+        }
+    }
+
+    private var playbackAccessibilityValue: String {
+        switch playbackState {
+        case .idle:
+            "未播放"
+        case .loading:
+            "正在加载"
+        case .playing:
+            "正在播放"
+        case .paused:
+            "已暂停"
+        }
+    }
+
+    private var playbackAccessibilityHint: String {
+        playbackState.isPlaying ? "暂停播放" : "开始播放"
+    }
+}
+
+struct MediaCardSkeleton: View {
+    var cornerRadius: CGFloat = MediaCardMetrics.artworkCornerRadius
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: MediaCardMetrics.spacing) {
+            SkeletonBlock(cornerRadius: cornerRadius)
+                .aspectRatio(1, contentMode: .fit)
+                .frame(maxWidth: .infinity)
+
+            VStack(alignment: .leading, spacing: 7) {
+                SkeletonBlock(cornerRadius: 4, isAnimated: false)
+                    .frame(maxWidth: 132, minHeight: 13, maxHeight: 13)
+                SkeletonBlock(cornerRadius: 3, isAnimated: false)
+                    .frame(maxWidth: 88, minHeight: 10, maxHeight: 10)
+            }
+            .frame(height: MediaCardMetrics.metadataHeight, alignment: .topLeading)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityHidden(true)
+    }
+}

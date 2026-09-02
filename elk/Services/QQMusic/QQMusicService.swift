@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// Direct, source-isolated QQ Music Web API client.
@@ -12,6 +13,15 @@ actor QQMusicService: MusicSourceService {
     nonisolated let supportedLoginMethods: [MusicLoginMethod] = [.wechat, .qq]
 
     private static let musicUURL = URL(string: "https://u.y.qq.com/cgi-bin/musicu.fcg")!
+    private static let musicSURL = URL(string: "https://u.y.qq.com/cgi-bin/musics.fcg")!
+    private static let musicSAESKeyHex = "bd305f10d0ff74b6ef54dab835b5e1cf"
+    private static let musicSResponseXORKeyHex =
+        "7a3f8c1d5e9b2f0a6c4d7e8b1f3a5c9d0e2b6f4a81"
+    private static let loginExchangeURLs = [
+        "https://u.y.qq.com/cgi-bin/musicu.fcg",
+        "https://szu.y.qq.com/cgi-bin/musicu.fcg",
+        "https://shu.y.qq.com/cgi-bin/musicu.fcg",
+    ].compactMap { URL(string: $0) }
     private static let webOrigin = "https://y.qq.com"
     private static let userAgent =
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) " +
@@ -24,6 +34,9 @@ actor QQMusicService: MusicSourceService {
     private var credentialRevision: UInt64 = 0
     private var authorizationGeneration = 0
     private var activeLoginToken: String?
+    private var activeQQLoginCookies: [QQLoginCookie] = []
+    private var activeQQLoginJSVersion = "20102616"
+    private var activeQQLoginReferer = "https://xui.ptlogin2.qq.com/"
 
     init(session: URLSession? = nil) {
         let configuration = session?.configuration ?? URLSessionConfiguration.ephemeral
@@ -57,6 +70,9 @@ actor QQMusicService: MusicSourceService {
         authorizationGeneration &+= 1
         let generation = authorizationGeneration
         activeLoginToken = nil
+        activeQQLoginCookies = []
+        activeQQLoginJSVersion = "20102616"
+        activeQQLoginReferer = "https://xui.ptlogin2.qq.com/"
 
         switch method {
         case .qq:
@@ -69,9 +85,43 @@ actor QQMusicService: MusicSourceService {
     }
 
     private func beginQQQRCodeLogin(generation: Int) async throws -> MusicLoginTicket {
+        let loginJumpURL = "https://graph.qq.com/oauth2.0/login_jump"
+        let xloginURL = try makeURL(
+            "https://xui.ptlogin2.qq.com/cgi-bin/xlogin",
+            query: [
+                "appid": "716027609",
+                "daid": "383",
+                "style": "33",
+                "login_text": "登录",
+                "hide_title_bar": "1",
+                "hide_border": "1",
+                "target": "self",
+                "s_url": loginJumpURL,
+                "pt_3rd_aid": "100497308",
+                "theme": "2",
+            ]
+        )
+        activeQQLoginReferer = xloginURL.absoluteString
+        var xloginRequest = URLRequest(url: xloginURL)
+        xloginRequest.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
+        xloginRequest.setValue("https://graph.qq.com/", forHTTPHeaderField: "Referer")
+
+        let (xloginData, xloginResponse) = try await perform(xloginRequest)
+        try ensureActiveGeneration(generation)
+        guard (200..<300).contains(xloginResponse.statusCode),
+              let xloginPage = String(data: xloginData, encoding: .utf8) else {
+            throw MusicServiceError.requestFailed(
+                "QQ 登录会话初始化失败（HTTP \(xloginResponse.statusCode)）"
+            )
+        }
+        mergeActiveQQLoginCookies(responseCookieObjects(xloginResponse, for: xloginURL))
+        activeQQLoginJSVersion = firstRegexCapture(
+            in: xloginPage,
+            pattern: #"ptui_version:encodeURIComponent\(\"(\d+)\"\)"#
+        ) ?? activeQQLoginJSVersion
 
         let url = try makeURL(
-            "https://ssl.ptlogin2.qq.com/ptqrshow",
+            "https://xui.ptlogin2.qq.com/ssl/ptqrshow",
             query: [
                 "appid": "716027609",
                 "e": "2",
@@ -82,19 +132,21 @@ actor QQMusicService: MusicSourceService {
                 "t": String(Double.random(in: 0..<1)),
                 "daid": "383",
                 "pt_3rd_aid": "100497308",
+                "u1": loginJumpURL,
             ]
         )
         var request = URLRequest(url: url)
         request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
-        request.setValue("https://xui.ptlogin2.qq.com/", forHTTPHeaderField: "Referer")
+        request.setValue(xloginURL.absoluteString, forHTTPHeaderField: "Referer")
+        setActiveQQLoginCookies(on: &request)
 
         let (data, response) = try await perform(request)
-        guard generation == authorizationGeneration else { throw CancellationError() }
+        try ensureActiveGeneration(generation)
         guard (200..<300).contains(response.statusCode), !data.isEmpty else {
             throw MusicServiceError.requestFailed("QQ 音乐登录二维码加载失败（HTTP \(response.statusCode)）")
         }
-        let cookies = responseCookies(response, for: url)
-        guard let qrsig = cookies["qrsig"], !qrsig.isEmpty else {
+        mergeActiveQQLoginCookies(responseCookieObjects(response, for: url))
+        guard let qrsig = activeQQLoginCookieValue(named: "qrsig"), !qrsig.isEmpty else {
             throw MusicServiceError.requestFailed("QQ 音乐未返回二维码登录标识，请重试")
         }
         try ensureActiveGeneration(generation)
@@ -103,6 +155,8 @@ actor QQMusicService: MusicSourceService {
     }
 
     private func beginWeChatQRCodeLogin(generation: Int) async throws -> MusicLoginTicket {
+        activeQQLoginCookies = []
+        let oauthState = UUID().uuidString.lowercased()
         let connectURL = try makeURL(
             "https://open.weixin.qq.com/connect/qrconnect",
             query: [
@@ -110,7 +164,7 @@ actor QQMusicService: MusicSourceService {
                 "redirect_uri": "https://y.qq.com/portal/wx_redirect.html?login_type=2&surl=https://y.qq.com/",
                 "response_type": "code",
                 "scope": "snsapi_login",
-                "state": "STATE",
+                "state": oauthState,
                 "href": "https://y.qq.com/mediastyle/music_v17/src/css/popup_wechat.css#wechat_redirect",
             ]
         )
@@ -169,36 +223,39 @@ actor QQMusicService: MusicSourceService {
         generation: Int
     ) async throws -> MusicLoginState {
 
+        var pollQuery = [
+            "u1": "https://graph.qq.com/oauth2.0/login_jump",
+            "ptqrtoken": String(hash33(ticket.token, seed: 0) & 0x7fff_ffff),
+            "ptredirect": "0",
+            "h": "1",
+            "t": "1",
+            "g": "1",
+            "from_ui": "1",
+            "ptlang": "2052",
+            "action": "0-0-\(Int64(Date().timeIntervalSince1970 * 1_000))",
+            "js_ver": activeQQLoginJSVersion,
+            "js_type": "1",
+            "pt_uistyle": "40",
+            "aid": "716027609",
+            "daid": "383",
+            "pt_3rd_aid": "100497308",
+            "has_onekey": "1",
+        ]
+        if let loginSignature = activeQQLoginCookieValue(named: "pt_login_sig") {
+            pollQuery["login_sig"] = loginSignature
+        }
         let url = try makeURL(
-            "https://ssl.ptlogin2.qq.com/ptqrlogin",
-            query: [
-                "u1": "https://graph.qq.com/oauth2.0/login_jump",
-                "ptqrtoken": String(hash33(ticket.token, seed: 0) & 0x7fff_ffff),
-                "ptredirect": "0",
-                "h": "1",
-                "t": "1",
-                "g": "1",
-                "from_ui": "1",
-                "ptlang": "2052",
-                "action": "0-0-\(Int64(Date().timeIntervalSince1970 * 1_000))",
-                "js_ver": "20102616",
-                "js_type": "1",
-                "pt_uistyle": "40",
-                "aid": "716027609",
-                "daid": "383",
-                "pt_3rd_aid": "100497308",
-                "has_onekey": "1",
-            ]
+            "https://xui.ptlogin2.qq.com/ssl/ptqrlogin",
+            query: pollQuery
         )
         var request = URLRequest(url: url)
         request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
-        request.setValue("https://xui.ptlogin2.qq.com/", forHTTPHeaderField: "Referer")
-        request.setValue(cookieHeader(["qrsig": ticket.token]), forHTTPHeaderField: "Cookie")
+        request.setValue(activeQQLoginReferer, forHTTPHeaderField: "Referer")
+        setActiveQQLoginCookies(on: &request)
 
         let (data, response) = try await perform(request)
-        guard generation == authorizationGeneration, activeLoginToken == ticket.token else {
-            throw CancellationError()
-        }
+        try ensureActiveLogin(token: ticket.token, generation: generation)
+        mergeActiveQQLoginCookies(responseCookieObjects(response, for: url))
         guard (200..<300).contains(response.statusCode),
               let text = String(data: data, encoding: .utf8),
               let arguments = parsePTUICallback(text),
@@ -212,12 +269,18 @@ actor QQMusicService: MusicSourceService {
             return .scanned(nickname: nil)
         case 65:
             activeLoginToken = nil
+            activeQQLoginCookies = []
             return .expired
         case 68:
+            activeLoginToken = nil
+            activeQQLoginCookies = []
             throw MusicServiceError.requestFailed("已拒绝 QQ 音乐登录，请重新扫码")
         case 0:
             guard arguments.count >= 3, let callbackURL = URL(string: arguments[2]) else {
                 throw MusicServiceError.requestFailed("QQ 扫码成功，但没有返回授权地址")
+            }
+            guard isValidQQCheckSignatureURL(callbackURL) else {
+                throw MusicServiceError.requestFailed("QQ 扫码成功，但授权地址不受信任")
             }
             let callbackParameters = queryItems(callbackURL)
             guard let uin = callbackParameters["uin"], !uin.isEmpty,
@@ -226,8 +289,7 @@ actor QQMusicService: MusicSourceService {
             }
 
             return try await finishQQAuthorization(
-                uin: uin,
-                sigx: sigx,
+                callbackURL: callbackURL,
                 loginToken: ticket.token,
                 generation: generation
             )
@@ -292,11 +354,16 @@ actor QQMusicService: MusicSourceService {
     func logout() async {
         authorizationGeneration &+= 1
         activeLoginToken = nil
+        activeQQLoginCookies = []
         credential = nil
         credentialRevision &+= 1
+        let logoutRevision = credentialRevision
         didLoadStoredCredential = true
         credentialLoadTask = nil
-        try? await KeychainSessionStore.shared.delete(for: .qq)
+        _ = try? await KeychainSessionStore.shared.delete(
+            for: .qq,
+            mutationRevision: logoutRevision
+        )
     }
 
     func search(
@@ -356,72 +423,18 @@ actor QQMusicService: MusicSourceService {
             ?? array(body["item_song"])
             ?? []
         let results = mapSearchTracks(rawSongs)
-        if !results.isEmpty {
-            CatalogResponseDiagnostics.mappedSearch(source: .qq, page: page, tracks: results)
-            return results
-        }
-        let legacyResults = try await legacyWebSearch(
-            keyword,
-            page: page,
-            limit: limit,
-            snapshot: snapshot
-        )
         CatalogResponseDiagnostics.mappedSearch(
             source: .qq,
             page: page,
-            tracks: legacyResults
+            tracks: results
         )
-        return legacyResults
-    }
-
-    private func legacyWebSearch(
-        _ keyword: String,
-        page: Int,
-        limit: Int,
-        snapshot: QQCredentialSnapshot
-    ) async throws -> [MusicTrackSnapshot] {
-        let current = snapshot.credential
-        let url = try makeURL(
-            "https://c.y.qq.com/soso/fcgi-bin/client_search_cp",
-            query: [
-                "w": keyword,
-                "format": "json",
-                "p": String(page),
-                "n": String(min(max(limit, 1), 50)),
-                "cr": "1",
-            ]
-        )
-        var request = URLRequest(url: url)
-        request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
-        request.setValue(Self.webOrigin + "/", forHTTPHeaderField: "Referer")
-        if let current {
-            request.setValue(credentialCookieHeader(current), forHTTPHeaderField: "Cookie")
-        }
-
-        let (data, response) = try await perform(request)
-        guard (200..<300).contains(response.statusCode),
-              let object = try? JSONSerialization.jsonObject(with: data),
-              let root = dictionary(object) else {
-            throw MusicServiceError.invalidResponse
-        }
-        let code = int(root["code"]) ?? 0
-        if Self.credentialExpiredCodes.contains(code), current != nil {
-            _ = try? await invalidateCredential(ifRevision: snapshot.authenticatedRevision)
-            throw MusicServiceError.loginExpired
-        }
-        guard code == 0 else {
-            throw MusicServiceError.requestFailed(
-                message(in: root) ?? "QQ 音乐搜索失败（\(code)）"
-            )
-        }
-        let dataObject = dictionary(root["data"]) ?? [:]
-        let songObject = dictionary(dataObject["song"]) ?? [:]
-        return mapSearchTracks(array(songObject["list"]) ?? [])
+        return results
     }
 
     private func mapSearchTracks(_ rawSongs: [Any]) -> [MusicTrackSnapshot] {
         rawSongs.compactMap { value -> MusicTrackSnapshot? in
-            guard let song = dictionary(value) else { return nil }
+            guard let container = dictionary(value) else { return nil }
+            let song = dictionary(container["songInfo"]) ?? container
             let mid = firstNonEmptyString(song["mid"], song["songmid"], song["song_mid"])
             let title = cleanText(
                 string(song["title"])
@@ -435,10 +448,12 @@ actor QQMusicService: MusicSourceService {
                 guard let singer = dictionary(value) else { return nil }
                 let name = cleanText(string(singer["name"]) ?? string(singer["title"]) ?? "")
                 guard !name.isEmpty else { return nil }
-                let providerID = firstNonEmptyString(
+                let singerMID = firstNonEmptyString(
                     singer["mid"],
                     singer["singer_mid"],
-                    singer["singermid"],
+                    singer["singermid"]
+                )
+                let providerID = singerMID ?? firstNonEmptyString(
                     singer["id"],
                     singer["singer_id"]
                 )
@@ -446,7 +461,8 @@ actor QQMusicService: MusicSourceService {
                 return MusicArtistSnapshot(
                     source: .qq,
                     providerID: providerID,
-                    name: name
+                    name: name,
+                    artworkURL: qqArtistArtworkURL(for: singerMID)
                 )
             }
             let album = dictionary(song["album"]) ?? [:]
@@ -482,6 +498,7 @@ actor QQMusicService: MusicSourceService {
                 source: .qq,
                 catalogID: catalogID,
                 playbackID: mid,
+                providerType: int(song["type"]) ?? int(song["songtype"]),
                 title: title,
                 artists: singerSnapshots.map(\.name),
                 album: albumName,
@@ -490,6 +507,341 @@ actor QQMusicService: MusicSourceService {
                 duration: duration,
                 artistSnapshots: singerSnapshots,
                 albumSnapshot: albumSnapshot
+            )
+        }
+    }
+
+    // MARK: - Catalog details
+
+    func albumTracks(
+        id: String,
+        page: Int,
+        limit: Int
+    ) async throws -> MusicCatalogPage<MusicTrackSnapshot> {
+        try Task.checkCancellation()
+        let albumID = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !albumID.isEmpty else { throw MusicServiceError.sourceUnavailable }
+        let requestedPage = max(page, 1)
+        let pageSize = min(max(limit, 1), 50)
+        let snapshot = try await optionalCredentialSnapshot()
+
+        do {
+            return try await albumTracks(
+                id: albumID,
+                page: requestedPage,
+                pageSize: pageSize,
+                snapshot: snapshot
+            )
+        } catch MusicServiceError.loginExpired where snapshot.credential != nil {
+            return try await albumTracks(
+                id: albumID,
+                page: requestedPage,
+                pageSize: pageSize,
+                snapshot: credentialSnapshot(credential: nil)
+            )
+        }
+    }
+
+    private func albumTracks(
+        id albumID: String,
+        page: Int,
+        pageSize: Int,
+        snapshot: QQCredentialSnapshot
+    ) async throws -> MusicCatalogPage<MusicTrackSnapshot> {
+        let current = snapshot.credential
+        let begin = try pageOffset(page: page, pageSize: pageSize)
+        let numericAlbumID = Int(albumID)
+        let envelope = try await postMusicU(
+            requestKey: "req_0",
+            module: "music.musichallAlbum.AlbumSongList",
+            method: "GetAlbumSongList",
+            parameter: [
+                "albumMid": numericAlbumID == nil ? albumID : "",
+                "albumID": numericAlbumID ?? 0,
+                "begin": begin,
+                "num": pageSize,
+                "order": 2,
+            ],
+            credential: current,
+            common: webCommon(credential: current),
+            credentialRevision: snapshot.authenticatedRevision
+        )
+        let payload = dictionary(envelope["data"]) ?? envelope
+        guard let rawSongs = array(payload["songList"]) else {
+            throw MusicServiceError.invalidResponse
+        }
+        let tracks = mapSearchTracks(rawSongs)
+        let totalCount = int(payload["totalNum"])
+        let hasMore = catalogHasMore(
+            begin: begin,
+            returnedCount: rawSongs.count,
+            totalCount: totalCount,
+            pageSize: pageSize
+        )
+        return MusicCatalogPage(
+            items: tracks,
+            page: page,
+            pageSize: pageSize,
+            totalCount: totalCount,
+            hasMore: hasMore
+        )
+    }
+
+    func artistContent(
+        id: String,
+        page: Int,
+        limit: Int
+    ) async throws -> MusicArtistContent {
+        try Task.checkCancellation()
+        let artistID = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !artistID.isEmpty else { throw MusicServiceError.sourceUnavailable }
+        let requestedPage = max(page, 1)
+        let pageSize = min(max(limit, 1), 50)
+        let snapshot = try await optionalCredentialSnapshot()
+
+        do {
+            return try await artistContent(
+                id: artistID,
+                page: requestedPage,
+                pageSize: pageSize,
+                snapshot: snapshot
+            )
+        } catch MusicServiceError.loginExpired where snapshot.credential != nil {
+            return try await artistContent(
+                id: artistID,
+                page: requestedPage,
+                pageSize: pageSize,
+                snapshot: credentialSnapshot(credential: nil)
+            )
+        }
+    }
+
+    private func artistContent(
+        id artistID: String,
+        page: Int,
+        pageSize: Int,
+        snapshot: QQCredentialSnapshot
+    ) async throws -> MusicArtistContent {
+        let current = snapshot.credential
+        let begin = try pageOffset(page: page, pageSize: pageSize)
+        let tracksEnvelope = try await postMusicU(
+            requestKey: "songs",
+            module: "musichall.song_list_server",
+            method: "GetSingerSongList",
+            parameter: [
+                "singerMid": artistID,
+                "order": 1,
+                "begin": begin,
+                "num": pageSize,
+            ],
+            credential: current,
+            common: webCommon(credential: current),
+            credentialRevision: snapshot.authenticatedRevision
+        )
+        try Task.checkCancellation()
+        let albumsEnvelope = try await postMusicU(
+            requestKey: "albums",
+            module: "music.musichallAlbum.AlbumListServer",
+            method: "GetAlbumList",
+            parameter: [
+                "singerMid": artistID,
+                "order": 0,
+                "begin": begin,
+                "num": pageSize,
+                "songNumTag": 0,
+                "singerID": 0,
+            ],
+            credential: current,
+            common: webCommon(credential: current),
+            credentialRevision: snapshot.authenticatedRevision
+        )
+
+        let trackPayload = dictionary(tracksEnvelope["data"]) ?? tracksEnvelope
+        let albumPayload = dictionary(albumsEnvelope["data"]) ?? albumsEnvelope
+        guard let rawTracks = array(trackPayload["songList"]),
+              let rawAlbums = array(albumPayload["albumList"]) else {
+            throw MusicServiceError.invalidResponse
+        }
+
+        let tracks = mapSearchTracks(rawTracks)
+        let albums = mapArtistAlbums(rawAlbums, artistID: artistID)
+        let trackTotal = int(trackPayload["totalNum"])
+        let albumTotal = int(albumPayload["total"])
+        return MusicArtistContent(
+            tracks: MusicCatalogPage(
+                items: tracks,
+                page: page,
+                pageSize: pageSize,
+                totalCount: trackTotal,
+                hasMore: catalogHasMore(
+                    begin: begin,
+                    returnedCount: rawTracks.count,
+                    totalCount: trackTotal,
+                    pageSize: pageSize
+                )
+            ),
+            albums: MusicCatalogPage(
+                items: albums,
+                page: page,
+                pageSize: pageSize,
+                totalCount: albumTotal,
+                hasMore: catalogHasMore(
+                    begin: begin,
+                    returnedCount: rawAlbums.count,
+                    totalCount: albumTotal,
+                    pageSize: pageSize
+                )
+            )
+        )
+    }
+
+    private func pageOffset(page: Int, pageSize: Int) throws -> Int {
+        let (offset, overflow) = (page - 1).multipliedReportingOverflow(by: pageSize)
+        guard !overflow else {
+            throw MusicServiceError.requestFailed("分页参数过大")
+        }
+        return offset
+    }
+
+    private func catalogHasMore(
+        begin: Int,
+        returnedCount: Int,
+        totalCount: Int?,
+        pageSize: Int
+    ) -> Bool {
+        guard let totalCount else { return returnedCount == pageSize }
+        guard begin < totalCount else { return false }
+        return returnedCount < totalCount - begin
+    }
+
+    private func mapArtistAlbums(
+        _ rawAlbums: [Any],
+        artistID: String
+    ) -> [MusicAlbumSnapshot] {
+        rawAlbums.compactMap { value in
+            guard let album = dictionary(value) else { return nil }
+            let albumMID = firstNonEmptyString(album["albumMid"], album["mid"], album["pmid"])
+            let providerID = albumMID
+                ?? firstNonEmptyString(album["albumID"], album["id"])
+            let title = cleanText(
+                string(album["albumName"])
+                    ?? string(album["name"])
+                    ?? string(album["title"])
+                    ?? ""
+            )
+            guard let providerID, !providerID.isEmpty, !title.isEmpty else { return nil }
+            let artistName = cleanText(
+                string(album["singerName"])
+                    ?? string(album["singer"])
+                    ?? ""
+            )
+            let artists = artistName.isEmpty ? [] : [
+                MusicArtistSnapshot(
+                    source: .qq,
+                    providerID: artistID,
+                    name: artistName,
+                    artworkURL: qqArtistArtworkURL(for: artistID)
+                ),
+            ]
+            let artworkMID = albumMID?.split(separator: "_").first.map(String.init)
+            let artwork = artworkMID.map {
+                "https://y.gtimg.cn/music/photo_new/T002R300x300M000\($0).jpg?max_age=2592000"
+            }
+            return MusicAlbumSnapshot(
+                source: .qq,
+                providerID: providerID,
+                title: title,
+                artists: artists,
+                artworkURL: artwork
+            )
+        }
+    }
+
+    // MARK: - Home recommendations
+
+    func homeRecommendations(
+        for account: MusicSourceAccount
+    ) async throws -> MusicHomeRecommendations {
+        try Task.checkCancellation()
+        guard account.source == .qq else { throw MusicServiceError.sourceUnavailable }
+        let snapshot = try await authenticatedCredentialSnapshot()
+        guard let current = snapshot.credential,
+              normalizedMusicID(current.musicID) == normalizedMusicID(account.userID) else {
+            throw MusicServiceError.loginRequired
+        }
+
+        let playlistEnvelope = try await postMusicU(
+            requestKey: "playlists",
+            module: "music.playlist.PlaylistSquare",
+            method: "GetRecommendFeed",
+            parameter: ["From": 0, "Size": 25],
+            credential: current,
+            common: webCommon(credential: current),
+            credentialRevision: snapshot.authenticatedRevision
+        )
+        try Task.checkCancellation()
+        let trackEnvelope = try await postMusicU(
+            requestKey: "tracks",
+            module: "newsong.NewSongServer",
+            method: "get_new_song_info",
+            parameter: ["type": 5],
+            credential: current,
+            common: webCommon(credential: current),
+            credentialRevision: snapshot.authenticatedRevision
+        )
+
+        let playlistPayload = dictionary(playlistEnvelope["data"]) ?? playlistEnvelope
+        let trackPayload = dictionary(trackEnvelope["data"]) ?? trackEnvelope
+        guard let rawPlaylists = array(playlistPayload["List"]),
+              let rawTracks = array(trackPayload["songlist"]) else {
+            throw MusicServiceError.invalidResponse
+        }
+        return MusicHomeRecommendations(
+            playlists: mapRecommendedPlaylists(rawPlaylists, account: account),
+            tracks: mapSearchTracks(rawTracks)
+        )
+    }
+
+    private func mapRecommendedPlaylists(
+        _ rawPlaylists: [Any],
+        account: MusicSourceAccount
+    ) -> [MusicPlaylistSnapshot] {
+        rawPlaylists.compactMap { value in
+            guard let entry = dictionary(value) else { return nil }
+            let playlist = dictionary(entry["Playlist"]) ?? entry
+            let basic = dictionary(playlist["basic"]) ?? playlist
+            guard let externalID = firstNonEmptyString(basic["tid"], basic["id"]),
+                  !externalID.isEmpty else { return nil }
+            let title = cleanText(
+                string(basic["title"])
+                    ?? string(basic["name"])
+                    ?? ""
+            )
+            guard !title.isEmpty else { return nil }
+            let creator = dictionary(basic["creator"]) ?? [:]
+            let cover = dictionary(basic["cover"]) ?? [:]
+            let artwork = secureURLString(
+                firstNonEmptyString(
+                    cover["small_url"],
+                    cover["default_url"],
+                    cover["medium_url"],
+                    basic["cover"]
+                )
+            )
+            return MusicPlaylistSnapshot(
+                source: .qq,
+                externalID: externalID,
+                title: title,
+                subtitle: cleanText(
+                    string(creator["nick"])
+                        ?? string(creator["name"])
+                        ?? "QQ 音乐推荐"
+                ),
+                artworkURL: artwork,
+                trackCount: max(0, int(basic["song_cnt"]) ?? int(basic["songNum"]) ?? 0),
+                ownerAccountID: account.userID,
+                kind: .playlist,
+                isEditable: false
             )
         }
     }
@@ -507,34 +859,25 @@ actor QQMusicService: MusicSourceService {
         guard !songMID.isEmpty else {
             throw MusicServiceError.sourceUnavailable
         }
-        let snapshot = try await optionalCredentialSnapshot()
-
-        do {
-            return try await officialLyrics(songMID: songMID, snapshot: snapshot)
-        } catch MusicServiceError.loginExpired where snapshot.credential != nil {
-            return try await officialLyrics(
-                songMID: songMID,
-                snapshot: credentialSnapshot(credential: nil)
-            )
-        }
+        return try await officialLyrics(songIdentifier: songMID)
     }
 
     private func officialLyrics(
-        songMID: String,
-        snapshot: QQCredentialSnapshot
+        songIdentifier: String
     ) async throws -> SourceLyrics {
-        let current = snapshot.credential
+        var parameter: [String: Any] = ["trans": 1]
+        if let numericID = Int64(songIdentifier), numericID > 0 {
+            parameter["songID"] = numericID
+        } else {
+            parameter["songMID"] = songIdentifier
+        }
         let envelope = try await postMusicU(
             requestKey: "req_0",
             module: "music.musichallSong.PlayLyricInfo",
             method: "GetPlayLyricInfo",
-            parameter: [
-                "songMid": songMID,
-                "trans": 1,
-            ],
-            credential: current,
-            common: appCommon(credential: current),
-            credentialRevision: snapshot.authenticatedRevision
+            parameter: parameter,
+            credential: nil,
+            common: nil
         )
         let payload = dictionary(envelope["data"]) ?? envelope
         guard let original = decodedLyricValue(
@@ -565,16 +908,19 @@ actor QQMusicService: MusicSourceService {
         guard let current = snapshot.credential else {
             throw MusicServiceError.loginRequired
         }
-        guard account.userID == current.musicID else {
+        guard normalizedMusicID(account.userID) == normalizedMusicID(current.musicID) else {
             throw MusicServiceError.loginRequired
         }
         let envelope = try await postMusicU(
             requestKey: "req_0",
             module: "music.musicasset.PlaylistBaseRead",
             method: "GetPlaylistByUin",
-            parameter: ["uin": current.musicID],
+            parameter: [
+                "uin": current.musicID,
+                "bWithoutStatus": false,
+            ],
             credential: current,
-            common: appCommon(credential: current),
+            common: webCommon(credential: current),
             credentialRevision: snapshot.authenticatedRevision
         )
         let payload = dictionary(envelope["data"]) ?? envelope
@@ -630,23 +976,23 @@ actor QQMusicService: MusicSourceService {
     func playlistTracks(id: String) async throws -> [MusicTrackSnapshot] {
         try Task.checkCancellation()
         let playlistID = id.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !playlistID.isEmpty else {
+        guard let numericPlaylistID = Int64(playlistID), numericPlaylistID > 0 else {
             throw MusicServiceError.requestFailed("QQ 音乐歌单标识无效")
         }
         let snapshot = try await optionalCredentialSnapshot()
 
         do {
-            return try await playlistTracks(id: playlistID, snapshot: snapshot)
+            return try await playlistTracks(id: numericPlaylistID, snapshot: snapshot)
         } catch MusicServiceError.loginExpired where snapshot.credential != nil {
             return try await playlistTracks(
-                id: playlistID,
+                id: numericPlaylistID,
                 snapshot: credentialSnapshot(credential: nil)
             )
         }
     }
 
     private func playlistTracks(
-        id playlistID: String,
+        id playlistID: Int64,
         snapshot: QQCredentialSnapshot
     ) async throws -> [MusicTrackSnapshot] {
         let current = snapshot.credential
@@ -662,17 +1008,17 @@ actor QQMusicService: MusicSourceService {
         for _ in 0..<maximumPageCount {
             let envelope = try await postMusicU(
                 requestKey: "req_0",
-                module: "music.srfDissInfo.DissInfo",
-                method: "CgiGetDiss",
+                module: "music.srfDissInfo.aiDissInfo",
+                method: "uniform_get_Dissinfo",
                 parameter: [
                     "disstid": playlistID,
-                    "dirid": 0,
-                    "tag": true,
+                    "userinfo": 1,
+                    "tag": 1,
+                    "orderlist": 1,
                     "song_begin": songBegin,
                     "song_num": pageSize,
-                    "userinfo": true,
-                    "orderlist": true,
-                    "onlysonglist": false,
+                    "onlysonglist": 0,
+                    "enc_host_uin": "",
                 ],
                 credential: current,
                 common: webCommon(credential: current),
@@ -725,8 +1071,13 @@ actor QQMusicService: MusicSourceService {
     }
 
     func addTrack(id: String, to playlistID: String) async throws {
+        try await addTrack(id: id, providerType: nil, to: playlistID)
+    }
+
+    func addTrack(id: String, providerType: Int?, to playlistID: String) async throws {
         try await mutateTrack(
             id: id,
+            providerType: providerType,
             playlistID: playlistID,
             method: "AddSonglist",
             actionDescription: "添加到"
@@ -734,8 +1085,13 @@ actor QQMusicService: MusicSourceService {
     }
 
     func removeTrack(id: String, from playlistID: String) async throws {
+        try await removeTrack(id: id, providerType: nil, from: playlistID)
+    }
+
+    func removeTrack(id: String, providerType: Int?, from playlistID: String) async throws {
         try await mutateTrack(
             id: id,
+            providerType: providerType,
             playlistID: playlistID,
             method: "DelSonglist",
             actionDescription: "移出"
@@ -744,6 +1100,7 @@ actor QQMusicService: MusicSourceService {
 
     private func mutateTrack(
         id: String,
+        providerType: Int?,
         playlistID: String,
         method: String,
         actionDescription: String
@@ -753,6 +1110,10 @@ actor QQMusicService: MusicSourceService {
         let rawDirectoryID = playlistID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let songID = Int(rawSongID), songID > 0 else {
             throw MusicServiceError.requestFailed("QQ 音乐只接受数字歌曲标识进行歌单操作")
+        }
+        let songType = providerType ?? 0
+        guard songType >= 0 else {
+            throw MusicServiceError.requestFailed("QQ 音乐歌曲类型无效")
         }
         guard let directoryID = Int(rawDirectoryID), directoryID >= 0 else {
             throw MusicServiceError.requestFailed("QQ 音乐歌单写入标识无效")
@@ -767,15 +1128,13 @@ actor QQMusicService: MusicSourceService {
             method: method,
             parameter: [
                 "dirId": directoryID,
-                "tid": 0,
-                "bFmtUtf8": true,
                 "v_songInfo": [[
-                    "songType": 0,
+                    "songType": songType,
                     "songId": songID,
                 ]],
             ],
             credential: current,
-            common: appCommon(credential: current),
+            common: webCommon(credential: current),
             credentialRevision: snapshot.authenticatedRevision
         )
         try await validatePlaylistMutation(
@@ -801,10 +1160,12 @@ actor QQMusicService: MusicSourceService {
                     guard let singer = dictionary(value) else { return nil }
                     let name = cleanText(string(singer["name"]) ?? string(singer["title"]) ?? "")
                     guard !name.isEmpty else { return nil }
-                    let providerID = firstNonEmptyString(
+                    let singerMID = firstNonEmptyString(
                         singer["mid"],
                         singer["singer_mid"],
-                        singer["singermid"],
+                        singer["singermid"]
+                    )
+                    let providerID = singerMID ?? firstNonEmptyString(
                         singer["id"],
                         singer["singer_id"]
                     )
@@ -812,7 +1173,8 @@ actor QQMusicService: MusicSourceService {
                     return MusicArtistSnapshot(
                         source: .qq,
                         providerID: providerID,
-                        name: name
+                        name: name,
+                        artworkURL: qqArtistArtworkURL(for: singerMID)
                     )
                 }
             let album = dictionary(song["album"]) ?? [:]
@@ -844,6 +1206,7 @@ actor QQMusicService: MusicSourceService {
                 source: .qq,
                 catalogID: String(numericID),
                 playbackID: playbackID,
+                providerType: int(song["type"]) ?? int(song["songtype"]),
                 title: title,
                 artists: singerSnapshots.map(\.name),
                 album: albumName,
@@ -861,151 +1224,43 @@ actor QQMusicService: MusicSourceService {
         guard request.source == .qq, !request.playbackID.isEmpty else {
             throw MusicServiceError.streamUnavailable
         }
-        let snapshot = try await optionalCredentialSnapshot()
-
-        do {
-            return try await officialStreamURL(
-                playbackID: request.playbackID,
-                snapshot: snapshot
-            )
-        } catch MusicServiceError.loginExpired where snapshot.credential != nil {
-            return try await officialStreamURL(
-                playbackID: request.playbackID,
-                snapshot: credentialSnapshot(credential: nil)
-            )
-        }
-    }
-
-    private func officialStreamURL(
-        playbackID: String,
-        snapshot: QQCredentialSnapshot
-    ) async throws -> URL {
-        let current = snapshot.credential
-        let guid = randomGUID()
-        let fileNames = playbackFileNames(for: playbackID)
-        let songMIDs = Array(repeating: playbackID, count: fileNames.count)
-        let songTypes = Array(repeating: 0, count: fileNames.count)
-
-        do {
-            let envelope = try await postMusicU(
-                requestKey: "vkey.GetVkeyServer.CgiGetVkey",
-                module: "vkey.GetVkeyServer",
-                method: "CgiGetVkey",
-                parameter: [
-                    "guid": guid,
-                    "filename": fileNames,
-                    "songmid": songMIDs,
-                    "songtype": songTypes,
-                    "uin": current?.musicID ?? "0",
-                    "loginflag": current == nil ? 0 : 1,
-                    "platform": "20",
-                ],
-                credential: current,
-                common: playbackCommon(credential: current),
-                compatibilityFallbackCodes: [1000],
-                credentialRevision: snapshot.authenticatedRevision
-            )
-            return try resolveStreamURL(
-                envelope: envelope,
-                playbackID: playbackID,
-                defaultCDN: "https://ws6.stream.qqmusic.qq.com/"
-            )
-        } catch is QQMusicCompatibilityError {
-            return try await compatibleStreamURL(
-                playbackID: playbackID,
-                guid: guid,
-                snapshot: snapshot
-            )
-        } catch MusicServiceError.streamUnavailable {
-            return try await compatibleStreamURL(
-                playbackID: playbackID,
-                guid: guid,
-                snapshot: snapshot
-            )
-        }
-    }
-
-    /// Compatibility path used by current QQ desktop/Web responses. This is a
-    /// second QQ Music endpoint, never a cross-source playback fallback.
-    private func compatibleStreamURL(
-        playbackID: String,
-        guid: String,
-        snapshot: QQCredentialSnapshot
-    ) async throws -> URL {
-        let current = snapshot.credential
-        let fileNames = playbackFileNames(for: playbackID)
-        let songMIDs = Array(repeating: playbackID, count: fileNames.count)
-        let songTypes = Array(repeating: 0, count: fileNames.count)
-
-        do {
-            let envelope = try await postMusicU(
-                requestKey: "music.vkey.GetEVkey.CgiGetEVkey",
-                module: "music.vkey.GetEVkey",
-                method: "CgiGetEVkey",
-                parameter: [
-                    "guid": guid,
-                    "filename": fileNames,
-                    "songmid": songMIDs,
-                    "songtype": songTypes,
-                    "uin": current?.musicID ?? "0",
-                    "loginflag": current == nil ? 0 : 1,
-                    "platform": "20",
-                ],
-                credential: current,
-                common: playbackCommon(credential: current),
-                compatibilityFallbackCodes: [1000],
-                credentialRevision: snapshot.authenticatedRevision
-            )
-            return try resolveStreamURL(
-                envelope: envelope,
-                playbackID: playbackID,
-                defaultCDN: "https://isure.stream.qqmusic.qq.com/"
-            )
-        } catch is QQMusicCompatibilityError {
-            // Older deployments may expose only UrlGetVkey.
-        } catch MusicServiceError.streamUnavailable {
-            // Try the legacy endpoint without hiding account/permission errors.
-        }
-
-        return try await legacyStreamURL(
-            playbackID: playbackID,
-            guid: guid,
-            fileNames: fileNames,
-            songMIDs: songMIDs,
-            songTypes: songTypes,
+        let snapshot = try await authenticatedCredentialSnapshot()
+        return try await officialStreamURL(
+            playbackID: request.playbackID,
+            providerType: request.providerType ?? 0,
             snapshot: snapshot
         )
     }
 
-    private func legacyStreamURL(
+    private func officialStreamURL(
         playbackID: String,
-        guid: String,
-        fileNames: [String],
-        songMIDs: [String],
-        songTypes: [Int],
+        providerType: Int,
         snapshot: QQCredentialSnapshot
     ) async throws -> URL {
-        let current = snapshot.credential
+        guard providerType >= 0, let current = snapshot.credential else {
+            throw MusicServiceError.loginRequired
+        }
         let envelope = try await postMusicU(
-            requestKey: "music.vkey.GetVkey.UrlGetVkey",
-            module: "music.vkey.GetVkey",
-            method: "UrlGetVkey",
+            requestKey: "music.vkey.GetEVkey.GetUrl",
+            module: "music.vkey.GetEVkey",
+            method: "GetUrl",
             parameter: [
-                "uin": current?.musicID ?? "0",
-                "filename": fileNames,
-                "guid": guid,
-                "songmid": songMIDs,
-                "songtype": songTypes,
-                "ctx": 0,
+                "guid": randomGUID(),
+                "songmid": [playbackID],
+                "songtype": [providerType],
+                "uin": current.musicID,
+                "loginflag": 1,
+                "platform": "20",
+                "xcdn": 1,
             ],
             credential: current,
-            common: playbackCommon(credential: current),
+            common: webCommon(credential: current),
             credentialRevision: snapshot.authenticatedRevision
         )
         return try resolveStreamURL(
             envelope: envelope,
             playbackID: playbackID,
-            defaultCDN: "https://isure.stream.qqmusic.qq.com/"
+            defaultCDN: "https://ws6.stream.qqmusic.qq.com/"
         )
     }
 
@@ -1015,10 +1270,7 @@ actor QQMusicService: MusicSourceService {
         defaultCDN: String
     ) throws -> URL {
         let data = dictionary(envelope["data"]) ?? [:]
-        let rawEntries = array(data["midurlinfo"])
-            ?? array(data["urlinfo"])
-            ?? array(data["data"])
-            ?? []
+        let rawEntries = array(data["midurlinfo"]) ?? []
         let entries = rawEntries.compactMap(dictionary)
         let matchingEntries = entries.filter {
             guard let songMID = string($0["songmid"]) ?? string($0["mid"]),
@@ -1030,40 +1282,28 @@ actor QQMusicService: MusicSourceService {
         }
 
         let cdns = allCDNs(in: data, defaultCDN: defaultCDN)
-        var deferredPlaybackError: MusicServiceError?
         for item in matchingEntries {
             if let result = int(item["result"]), result != 0 {
                 switch result {
-                case 1000:
-                    throw QQMusicCompatibilityError.unsupported(code: result)
                 case 104003, 104004, 104013:
-                    if deferredPlaybackError == nil {
-                        deferredPlaybackError = playbackError(code: result)
-                    }
-                    continue
+                    throw playbackError(code: result)
                 default:
                     continue
                 }
             }
 
-            for key in ["purl", "wifiurl", "flowurl"] {
-                guard let rawPath = string(item[key])?.trimmingCharacters(in: .whitespacesAndNewlines),
-                      !rawPath.isEmpty else { continue }
-                if let absoluteValue = secureURLString(rawPath),
-                   let absolute = validatedHTTPURL(absoluteValue) {
-                    return absolute
-                }
-
-                for cdn in cdns {
-                    guard let base = URL(string: ensureTrailingSlash(cdn)),
-                          let url = URL(string: rawPath, relativeTo: base)?.absoluteURL,
-                          let result = validatedHTTPURL(url.absoluteString) else { continue }
-                    return result
-                }
+            guard let rawPath = string(item["purl"])?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !rawPath.isEmpty else { continue }
+            if let absoluteValue = secureURLString(rawPath),
+               let absolute = validatedHTTPURL(absoluteValue) {
+                return absolute
             }
-        }
-        if let deferredPlaybackError {
-            throw deferredPlaybackError
+            for cdn in cdns {
+                guard let base = URL(string: ensureTrailingSlash(cdn)),
+                      let url = URL(string: rawPath, relativeTo: base)?.absoluteURL,
+                      let result = validatedHTTPURL(url.absoluteString) else { continue }
+                return result
+            }
         }
         throw MusicServiceError.streamUnavailable
     }
@@ -1071,102 +1311,104 @@ actor QQMusicService: MusicSourceService {
     // MARK: - Login authorization
 
     private func finishQQAuthorization(
-        uin: String,
-        sigx: String,
+        callbackURL: URL,
         loginToken: String,
         generation: Int
     ) async throws -> MusicLoginState {
         try Task.checkCancellation()
         try ensureActiveLogin(token: loginToken, generation: generation)
-        let checkURL = try makeURL(
-            "https://ssl.ptlogin2.graph.qq.com/check_sig",
-            query: [
-                "uin": uin,
-                "pttype": "1",
-                "service": "ptqrlogin",
-                "nodirect": "0",
-                "ptsigx": sigx,
-                "s_url": "https://graph.qq.com/oauth2.0/login_jump",
-                "ptlang": "2052",
-                "ptredirect": "100",
-                "aid": "716027609",
-                "daid": "383",
-                "j_later": "0",
-                "low_login_hour": "0",
-                "regmaster": "0",
-                "pt_login_type": "3",
-                "pt_aid": "0",
-                "pt_aaid": "16",
-                "pt_light": "0",
-                "pt_3rd_aid": "100497308",
-            ]
-        )
-        var checkRequest = URLRequest(url: checkURL)
+        guard isValidQQCheckSignatureURL(callbackURL) else {
+            throw MusicServiceError.requestFailed("QQ 登录授权地址不受信任")
+        }
+        var checkRequest = URLRequest(url: callbackURL)
         checkRequest.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
-        checkRequest.setValue("https://xui.ptlogin2.qq.com/", forHTTPHeaderField: "Referer")
+        checkRequest.setValue(activeQQLoginReferer, forHTTPHeaderField: "Referer")
+        setActiveQQLoginCookies(on: &checkRequest)
 
         let (_, checkResponse) = try await perform(checkRequest, followRedirects: false)
         try ensureActiveLogin(token: loginToken, generation: generation)
         guard (300..<400).contains(checkResponse.statusCode) || (200..<300).contains(checkResponse.statusCode) else {
             throw MusicServiceError.requestFailed("QQ 登录授权校验失败（HTTP \(checkResponse.statusCode)）")
         }
-        let authorizationCookies = responseCookies(checkResponse, for: checkURL)
-        guard let pSKey = authorizationCookies["p_skey"], !pSKey.isEmpty else {
-            throw MusicServiceError.requestFailed("QQ 登录授权未返回 p_skey，请重新扫码")
-        }
+        mergeActiveQQLoginCookies(responseCookieObjects(checkResponse, for: callbackURL))
 
         let authorizeURL = URL(string: "https://graph.qq.com/oauth2.0/authorize")!
+        let authorizationCookies = activeQQLoginCookieValues(for: authorizeURL)
+        guard let authorizationKey = firstNonEmptyString(
+            authorizationCookies["p_skey"],
+            authorizationCookies["p_lskey"],
+            authorizationCookies["skey"],
+            authorizationCookies["lskey"]
+        ) else {
+            let cookieNames = authorizationCookies.keys.sorted().joined(separator: ", ")
+            let received = cookieNames.isEmpty ? "无" : cookieNames
+            throw MusicServiceError.requestFailed(
+                "QQ 登录授权会话不完整（收到 Cookie：\(received)），请刷新二维码重试"
+            )
+        }
         var authorizeRequest = URLRequest(url: authorizeURL)
         authorizeRequest.httpMethod = "POST"
         authorizeRequest.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
         authorizeRequest.setValue("https://graph.qq.com/", forHTTPHeaderField: "Referer")
+        authorizeRequest.setValue("https://graph.qq.com", forHTTPHeaderField: "Origin")
         authorizeRequest.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
         authorizeRequest.setValue(cookieHeader(authorizationCookies), forHTTPHeaderField: "Cookie")
+        let oauthState = UUID().uuidString.lowercased()
         authorizeRequest.httpBody = encodeForm([
             "response_type": "code",
             "client_id": "100497308",
             "redirect_uri": "https://y.qq.com/portal/wx_redirect.html?login_type=1&surl=https://y.qq.com/",
             "scope": "get_user_info,get_app_friends",
-            "state": "state",
+            "state": oauthState,
             "switch": "",
             "from_ptlogin": "1",
             "src": "1",
             "update_auth": "1",
             "openapi": "1010_1030",
-            "g_tk": String(hash33(pSKey, seed: 5381)),
+            "g_tk": String(hash33(authorizationKey, seed: 5381)),
             "auth_time": String(Int64(Date().timeIntervalSince1970 * 1_000)),
             "ui": UUID().uuidString.lowercased(),
         ])
 
         let (_, authorizeResponse) = try await perform(authorizeRequest, followRedirects: false)
         try ensureActiveLogin(token: loginToken, generation: generation)
+        mergeActiveQQLoginCookies(responseCookieObjects(authorizeResponse, for: authorizeURL))
         guard (300..<400).contains(authorizeResponse.statusCode),
               let location = authorizeResponse.value(forHTTPHeaderField: "Location"),
               let redirectURL = URL(string: location),
-              let code = queryItems(redirectURL)["code"],
+              redirectURL.scheme?.lowercased() == "https",
+              redirectURL.host?.lowercased() == "y.qq.com",
+              redirectURL.path == "/portal/wx_redirect.html"
+        else {
+            throw MusicServiceError.requestFailed("QQ 登录授权返回了无效的回调地址")
+        }
+        let redirectParameters = queryItems(redirectURL)
+        guard redirectParameters["state"] == oauthState,
+              let code = redirectParameters["code"],
               !code.isEmpty else {
             throw MusicServiceError.requestFailed("QQ 登录授权未返回可用的 code")
         }
 
-        let envelope = try await postMusicU(
+        let newCredential = try await exchangeLoginCredential(
             requestKey: "req",
             module: "QQConnectLogin.LoginServer",
             method: "QQLogin",
             parameter: ["code": code],
-            credential: nil,
-            common: webLoginCommon(loginType: 2)
+            loginType: 2,
+            common: qqLoginExchangeCommon(),
+            referer: redirectURL.absoluteString,
+            includeActiveLoginCookies: true,
+            missingCredentialMessage: "QQ 扫码成功，但 QQ 音乐未返回登录凭据"
         )
-        let credentialData = dictionary(envelope["data"]) ?? [:]
         try ensureActiveLogin(token: loginToken, generation: generation)
-        guard let newCredential = QQMusicCredential(response: credentialData) else {
-            throw MusicServiceError.requestFailed("QQ 扫码成功，但 QQ 音乐未返回登录凭据")
-        }
 
-        return try await completeAuthorization(
+        let result = try await completeAuthorization(
             newCredential,
             loginToken: loginToken,
             generation: generation
         )
+        activeQQLoginCookies = []
+        return result
     }
 
     private func finishWeChatAuthorization(
@@ -1176,7 +1418,7 @@ actor QQMusicService: MusicSourceService {
     ) async throws -> MusicLoginState {
         try Task.checkCancellation()
         try ensureActiveLogin(token: loginToken, generation: generation)
-        let envelope = try await postMusicU(
+        let newCredential = try await exchangeLoginCredential(
             requestKey: "req",
             module: "music.login.LoginServer",
             method: "Login",
@@ -1184,14 +1426,13 @@ actor QQMusicService: MusicSourceService {
                 "code": code,
                 "strAppid": "wx48db31d50e334801",
             ],
-            credential: nil,
-            common: webLoginCommon(loginType: 1)
+            loginType: 1,
+            common: weChatLoginExchangeCommon(),
+            referer: "https://y.qq.com/portal/wx_redirect.html?login_type=2&surl=https://y.qq.com/",
+            includeActiveLoginCookies: false,
+            missingCredentialMessage: "微信扫码成功，但 QQ 音乐未返回登录凭据"
         )
         try ensureActiveLogin(token: loginToken, generation: generation)
-        let credentialData = dictionary(envelope["data"]) ?? [:]
-        guard let newCredential = QQMusicCredential(response: credentialData) else {
-            throw MusicServiceError.requestFailed("微信扫码成功，但 QQ 音乐未返回登录凭据")
-        }
 
         return try await completeAuthorization(
             newCredential,
@@ -1227,7 +1468,10 @@ actor QQMusicService: MusicSourceService {
         credentialLoadTask = nil
 
         do {
-            try await persistCredential(newCredential)
+            try await persistCredential(
+                newCredential,
+                mutationRevision: publishedRevision
+            )
         } catch {
             if let rollbackRevision = rollbackPublishedCredential(
                 newCredential,
@@ -1266,10 +1510,12 @@ actor QQMusicService: MusicSourceService {
     }
 
     private func ensureActiveGeneration(_ generation: Int) throws {
+        try Task.checkCancellation()
         guard generation == authorizationGeneration else { throw CancellationError() }
     }
 
     private func ensureActiveLogin(token: String, generation: Int) throws {
+        try Task.checkCancellation()
         guard generation == authorizationGeneration, activeLoginToken == token else {
             throw CancellationError()
         }
@@ -1325,22 +1571,30 @@ actor QQMusicService: MusicSourceService {
         let code = int(root["code"]) ?? 0
         if Self.credentialExpiredCodes.contains(code) {
             if invalidateOnExpired, let expectedRevision {
-                try await invalidateCredential(ifRevision: expectedRevision)
+                guard try await invalidateCredential(ifRevision: expectedRevision) else {
+                    throw CancellationError()
+                }
             }
             throw MusicServiceError.loginExpired
         }
         if let expectedRevision, expectedRevision != credentialRevision {
             throw CancellationError()
         }
-        guard code == 0 else {
-            throw MusicServiceError.requestFailed(message(in: root) ?? "QQ 音乐账号信息读取失败（\(code)）")
+        if code != 0 {
+            try await throwBusinessError(
+                code: code,
+                payload: root,
+                hadCredential: true,
+                expectedRevision: expectedRevision
+            )
         }
         guard let data = dictionary(root["data"]),
               let creator = dictionary(data["creator"]) else { return nil }
 
-        let userID = string(creator["musicid"])
-            ?? string(creator["uin"])
-            ?? current.musicID
+        // The profile response can expose a QQ UIN (or another public-facing
+        // identifier). Keep the account identity aligned with the musicid in
+        // the authenticated credential, which is what musicu APIs authorize.
+        let userID = current.musicID
         let nickname = string(creator["nick"])
             ?? string(creator["nickname"])
             ?? "QQ 音乐用户"
@@ -1352,7 +1606,92 @@ actor QQMusicService: MusicSourceService {
         return MusicSourceAccount(source: .qq, userID: userID, nickname: nickname, avatarURL: avatar)
     }
 
-    // MARK: - musicu transport
+    // MARK: - QQ Music transport
+
+    private func exchangeLoginCredential(
+        requestKey: String,
+        module: String,
+        method: String,
+        parameter: [String: Any],
+        loginType: Int,
+        common: [String: Any],
+        referer: String,
+        includeActiveLoginCookies: Bool,
+        missingCredentialMessage: String
+    ) async throws -> QQMusicCredential {
+        let result = try await postMusicUResponse(
+            requestKey: requestKey,
+            module: module,
+            method: method,
+            parameter: parameter,
+            credential: nil,
+            common: common,
+            contentType: "application/x-www-form-urlencoded",
+            endpoints: Self.loginExchangeURLs,
+            referer: referer,
+            accept: "*/*",
+            includeActiveLoginCookies: includeActiveLoginCookies
+        )
+        var jsonCredentialData = dictionary(result.envelope["data"]) ?? [:]
+
+        // The browser callback relies on Set-Cookie, while some deployments
+        // also return the same fields in JSON. Accept either representation so
+        // a successful OAuth exchange is not rejected merely because the
+        // upstream selected the cookie response shape.
+        let cookieMusicID = firstNonEmptyString(
+            result.cookies["qqmusic_uin"],
+            result.cookies["wxuin"],
+            result.cookies["uin"]
+        ).map(normalizedMusicID)
+        let cookieMusicKey = firstNonEmptyString(
+            result.cookies["qm_keyst"],
+            result.cookies["qqmusic_key"]
+        )
+        if let jsonMusicID = firstNonEmptyString(
+            jsonCredentialData["musicid"],
+            jsonCredentialData["str_musicid"]
+        ) {
+            jsonCredentialData["musicid"] = normalizedMusicID(jsonMusicID)
+        }
+        if let returnedLoginType = int(jsonCredentialData["loginType"]),
+           returnedLoginType != loginType {
+            throw MusicServiceError.invalidResponse
+        }
+        if jsonCredentialData["loginType"] == nil {
+            jsonCredentialData["loginType"] = loginType
+        }
+
+        if let jsonMusicID = firstNonEmptyString(
+            jsonCredentialData["musicid"],
+            jsonCredentialData["str_musicid"]
+        ), let cookieMusicID, normalizedMusicID(jsonMusicID) != cookieMusicID {
+            throw MusicServiceError.invalidResponse
+        }
+        if let jsonMusicKey = firstNonEmptyString(jsonCredentialData["musickey"]),
+           let cookieMusicKey, jsonMusicKey != cookieMusicKey {
+            throw MusicServiceError.invalidResponse
+        }
+        if firstNonEmptyString(
+            jsonCredentialData["musicid"],
+            jsonCredentialData["str_musicid"]
+        ) == nil, let cookieMusicID {
+            jsonCredentialData["musicid"] = cookieMusicID
+        }
+        if firstNonEmptyString(jsonCredentialData["musickey"]) == nil,
+           let cookieMusicKey {
+            jsonCredentialData["musickey"] = cookieMusicKey
+        }
+
+        for key in QQMusicCredential.providerCookieKeys {
+            if let value = result.cookies[key], !value.isEmpty {
+                jsonCredentialData[key] = value
+            }
+        }
+        guard let credential = QQMusicCredential(response: jsonCredentialData) else {
+            throw MusicServiceError.requestFailed(missingCredentialMessage)
+        }
+        return credential
+    }
 
     private func postMusicU(
         requestKey: String,
@@ -1361,9 +1700,35 @@ actor QQMusicService: MusicSourceService {
         parameter: [String: Any],
         credential current: QQMusicCredential?,
         common: [String: Any]? = nil,
-        compatibilityFallbackCodes: Set<Int> = [],
-        credentialRevision expectedRevision: UInt64? = nil
+        credentialRevision expectedRevision: UInt64? = nil,
+        contentType: String = "application/json"
     ) async throws -> [String: Any] {
+        try await postMusicUResponse(
+            requestKey: requestKey,
+            module: module,
+            method: method,
+            parameter: parameter,
+            credential: current,
+            common: common,
+            credentialRevision: expectedRevision,
+            contentType: contentType
+        ).envelope
+    }
+
+    private func postMusicUResponse(
+        requestKey: String,
+        module: String,
+        method: String,
+        parameter: [String: Any],
+        credential current: QQMusicCredential?,
+        common: [String: Any]? = nil,
+        credentialRevision expectedRevision: UInt64? = nil,
+        contentType: String = "application/json",
+        endpoints: [URL]? = nil,
+        referer: String? = nil,
+        accept: String? = nil,
+        includeActiveLoginCookies: Bool = false
+    ) async throws -> (envelope: [String: Any], cookies: [String: String]) {
         try Task.checkCancellation()
         guard current == nil || expectedRevision != nil else {
             throw MusicServiceError.invalidResponse
@@ -1385,29 +1750,71 @@ actor QQMusicService: MusicSourceService {
             throw MusicServiceError.requestFailed("无法生成 QQ 音乐请求数据")
         }
 
-        var request = URLRequest(url: Self.musicUURL)
-        request.httpMethod = "POST"
-        request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
-        request.setValue(Self.webOrigin + "/", forHTTPHeaderField: "Referer")
-        request.setValue(Self.webOrigin, forHTTPHeaderField: "Origin")
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        if let current {
-            request.setValue(credentialCookieHeader(current), forHTTPHeaderField: "Cookie")
+        // Resource APIs use the website's current signed/encrypted transport.
+        // Login exchange explicitly supplies the plaintext musicu endpoints
+        // because those OAuth callback services still use that contract.
+        let usesOfficialEncryptedTransport = endpoints == nil
+        let requestEndpoints: [URL]
+        let requestBody: Data
+        let requestContentType: String
+        if usesOfficialEncryptedTransport {
+            requestEndpoints = [try musicSRequestURL(payload: payload)]
+            requestBody = try encryptMusicSPayload(payload)
+            requestContentType = "text/plain"
+        } else {
+            requestEndpoints = endpoints?.isEmpty == false ? endpoints! : [Self.musicUURL]
+            requestBody = payload
+            requestContentType = contentType
         }
-        request.httpBody = payload
+        var transportResult: (data: Data, response: HTTPURLResponse, endpoint: URL)?
+        for (index, endpoint) in requestEndpoints.enumerated() {
+            var request = URLRequest(url: endpoint)
+            request.httpMethod = "POST"
+            request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
+            request.setValue(referer ?? Self.webOrigin + "/", forHTTPHeaderField: "Referer")
+            request.setValue(Self.webOrigin, forHTTPHeaderField: "Origin")
+            request.setValue(requestContentType, forHTTPHeaderField: "Content-Type")
+            if let accept {
+                request.setValue(accept, forHTTPHeaderField: "Accept")
+            }
+            if let current {
+                request.setValue(credentialCookieHeader(current), forHTTPHeaderField: "Cookie")
+            } else if includeActiveLoginCookies {
+                setActiveQQLoginCookies(on: &request)
+            }
+            request.httpBody = requestBody
 
-        let (data, response) = try await perform(request)
-        guard (200..<300).contains(response.statusCode) else {
-            throw MusicServiceError.requestFailed("QQ 音乐请求失败（HTTP \(response.statusCode)）")
+            do {
+                let (data, response) = try await perform(request)
+                if (200..<300).contains(response.statusCode) {
+                    transportResult = (data, response, endpoint)
+                    break
+                }
+                guard index < requestEndpoints.count - 1 else {
+                    throw MusicServiceError.requestFailed(
+                        "QQ 音乐请求失败（HTTP \(response.statusCode)）"
+                    )
+                }
+            } catch let error as MusicServiceError {
+                if case .transientNetwork = error,
+                   index < requestEndpoints.count - 1 {
+                    continue
+                }
+                throw error
+            }
         }
+        guard let transportResult else {
+            throw MusicServiceError.transientNetwork("QQ 音乐请求失败，请稍后重试")
+        }
+        let data = usesOfficialEncryptedTransport
+            ? try decryptMusicSResponse(transportResult.data)
+            : transportResult.data
+        let response = transportResult.response
         guard let object = try? JSONSerialization.jsonObject(with: data),
               let root = dictionary(object) else {
             throw MusicServiceError.invalidResponse
         }
         if let topCode = int(root["code"]), topCode != 0 {
-            if current == nil, compatibilityFallbackCodes.contains(topCode) {
-                throw QQMusicCompatibilityError.unsupported(code: topCode)
-            }
             try await throwBusinessError(
                 code: topCode,
                 payload: root,
@@ -1425,9 +1832,6 @@ actor QQMusicService: MusicSourceService {
 
         let code = int(envelope["code"]) ?? 0
         if code != 0 {
-            if current == nil, compatibilityFallbackCodes.contains(code) {
-                throw QQMusicCompatibilityError.unsupported(code: code)
-            }
             try await throwBusinessError(
                 code: code,
                 payload: envelope,
@@ -1440,7 +1844,105 @@ actor QQMusicService: MusicSourceService {
            expectedRevision != credentialRevision {
             throw CancellationError()
         }
-        return envelope
+        return (envelope, responseCookies(response, for: transportResult.endpoint))
+    }
+
+    private func musicSRequestURL(payload: Data) throws -> URL {
+        guard var components = URLComponents(
+            url: Self.musicSURL,
+            resolvingAgainstBaseURL: false
+        ) else {
+            throw MusicServiceError.invalidResponse
+        }
+        components.queryItems = [
+            URLQueryItem(
+                name: "_",
+                value: String(Int64(Date().timeIntervalSince1970 * 1_000))
+            ),
+            URLQueryItem(name: "encoding", value: "ag-1"),
+            URLQueryItem(name: "sign", value: musicSSign(payload)),
+        ]
+        guard let url = components.url else {
+            throw MusicServiceError.invalidResponse
+        }
+        return url
+    }
+
+    /// Generates the website `zzc` signature from the exact bytes that are
+    /// subsequently encrypted and posted. Do not re-serialize the JSON after
+    /// this point: even equivalent JSON with a different key order will fail.
+    private func musicSSign(_ payload: Data) -> String {
+        let digest = Array(Insecure.SHA1.hash(data: payload))
+        let uppercaseHex = digest.map { String(format: "%02X", $0) }.joined()
+        let hexCharacters = Array(uppercaseHex)
+        let prefixIndexes = [23, 14, 6, 36, 16, 40, 7, 19]
+        let suffixIndexes = [16, 1, 32, 12, 19, 27, 8, 5]
+        let scramble: [UInt8] = [
+            89, 39, 179, 150, 218, 82, 58, 252, 177, 52,
+            186, 123, 120, 64, 242, 133, 143, 161, 121, 179,
+        ]
+        let prefix = prefixIndexes.compactMap { index in
+            hexCharacters.indices.contains(index) ? hexCharacters[index] : nil
+        }
+        let mixedDigest = Data(zip(scramble, digest).map { pair in
+            pair.0 ^ pair.1
+        })
+            .base64EncodedString()
+            .filter { $0 != "/" && $0 != "+" && $0 != "=" }
+        let suffix = suffixIndexes.compactMap { index in
+            hexCharacters.indices.contains(index) ? hexCharacters[index] : nil
+        }
+        return ("zzc" + String(prefix) + mixedDigest + String(suffix)).lowercased()
+    }
+
+    private func encryptMusicSPayload(_ payload: Data) throws -> Data {
+        guard let keyData = data(fromHex: Self.musicSAESKeyHex) else {
+            throw MusicServiceError.invalidResponse
+        }
+        do {
+            let nonce = AES.GCM.Nonce()
+            let sealedBox = try AES.GCM.seal(
+                payload,
+                using: SymmetricKey(data: keyData),
+                nonce: nonce
+            )
+            guard let combined = sealedBox.combined else {
+                throw MusicServiceError.invalidResponse
+            }
+            // musics.fcg expects standard Base64 text, not URL-safe Base64.
+            return Data(combined.base64EncodedString().utf8)
+        } catch let error as MusicServiceError {
+            throw error
+        } catch {
+            throw MusicServiceError.requestFailed("无法加密 QQ 音乐请求数据")
+        }
+    }
+
+    private func decryptMusicSResponse(_ encrypted: Data) throws -> Data {
+        guard let keyData = data(fromHex: Self.musicSResponseXORKeyHex),
+              !keyData.isEmpty else {
+            throw MusicServiceError.invalidResponse
+        }
+        let key = Array(keyData)
+        return Data(encrypted.enumerated().map { index, byte in
+            byte ^ key[index % key.count]
+        })
+    }
+
+    private func data(fromHex value: String) -> Data? {
+        guard value.count.isMultiple(of: 2) else { return nil }
+        var bytes: [UInt8] = []
+        bytes.reserveCapacity(value.count / 2)
+        var index = value.startIndex
+        while index < value.endIndex {
+            let nextIndex = value.index(index, offsetBy: 2)
+            guard let byte = UInt8(value[index..<nextIndex], radix: 16) else {
+                return nil
+            }
+            bytes.append(byte)
+            index = nextIndex
+        }
+        return Data(bytes)
     }
 
     private func throwBusinessError(
@@ -1453,7 +1955,11 @@ actor QQMusicService: MusicSourceService {
         switch code {
         case 1000, 104400, 104401:
             if hadCredential {
-                _ = try? await invalidateCredential(ifRevision: expectedRevision)
+                guard try await invalidateCredential(
+                    ifRevision: expectedRevision
+                ) else {
+                    throw CancellationError()
+                }
                 throw MusicServiceError.loginExpired
             }
             throw MusicServiceError.requestFailed(
@@ -1474,27 +1980,6 @@ actor QQMusicService: MusicSourceService {
         }
     }
 
-    private func appCommon(credential current: QQMusicCredential?) -> [String: Any] {
-        var value: [String: Any] = [
-            "cv": 14_030_008,
-            "v": 14_030_008,
-            "ct": 11,
-            "tmeAppID": "qqmusic",
-            "format": "json",
-            "inCharset": "utf-8",
-            "outCharset": "utf-8",
-            "uid": "0",
-        ]
-        if let current {
-            value["uid"] = current.musicID
-            value["qq"] = current.musicID
-            value["authst"] = current.musicKey
-            value["tmeLoginType"] = current.loginType
-            value["loginUin"] = current.musicID
-        }
-        return value
-    }
-
     private func webCommon(credential current: QQMusicCredential?) -> [String: Any] {
         let token = current.map { hash33($0.musicKey, seed: 5381) } ?? 5381
         return [
@@ -1512,32 +1997,31 @@ actor QQMusicService: MusicSourceService {
         ]
     }
 
-    private func playbackCommon(credential current: QQMusicCredential?) -> [String: Any] {
-        var value: [String: Any] = [
-            "uin": current?.musicID ?? "0",
-            "format": "json",
-            "ct": current == nil ? 24 : 19,
-            "cv": 0,
-        ]
-        if let current {
-            value["authst"] = current.musicKey
-        }
-        return value
+    private func qqLoginExchangeCommon() -> [String: Any] {
+        let cookies = activeQQLoginCookieValues(for: Self.musicUURL)
+        let key = firstNonEmptyString(
+            cookies["qqmusic_key"],
+            cookies["p_skey"],
+            cookies["skey"],
+            cookies["p_lskey"],
+            cookies["lskey"]
+        )
+        return baseLoginExchangeCommon(gTK: key.map { hash33($0, seed: 5381) } ?? 5381)
     }
 
-    private func webLoginCommon(loginType: Int) -> [String: Any] {
+    private func weChatLoginExchangeCommon() -> [String: Any] {
+        var common = baseLoginExchangeCommon(gTK: 5381)
+        common["tmeAppID"] = "qqmusic"
+        common["tmeLoginType"] = "1"
+        return common
+    }
+
+    private func baseLoginExchangeCommon(gTK: Int) -> [String: Any] {
         [
-            "g_tk": 5381,
+            "g_tk": gTK,
             "platform": "yqq",
             "ct": 24,
             "cv": 0,
-            "format": "json",
-            "inCharset": "utf-8",
-            "outCharset": "utf-8",
-            "notice": 0,
-            "needNewCode": 1,
-            "tmeAppID": "qqmusic",
-            "tmeLoginType": String(loginType),
         ]
     }
 
@@ -1606,10 +2090,20 @@ actor QQMusicService: MusicSourceService {
         }
     }
 
-    private func persistCredential(_ value: QQMusicCredential) async throws {
+    private func persistCredential(
+        _ value: QQMusicCredential,
+        mutationRevision: UInt64
+    ) async throws {
         do {
-            try await KeychainSessionStore.shared.save(value.storedValues, for: .qq)
+            guard try await KeychainSessionStore.shared.save(
+                value.storedValues,
+                for: .qq,
+                mutationRevision: mutationRevision
+            ) else {
+                throw CancellationError()
+            }
         } catch {
+            if error is CancellationError { throw CancellationError() }
             throw MusicServiceError.requestFailed("无法安全保存 QQ 音乐登录信息：\(error.localizedDescription)")
         }
     }
@@ -1624,9 +2118,16 @@ actor QQMusicService: MusicSourceService {
               stored == stale.storedValues,
               credentialRevision == expectedRevision else { return }
         if let previous {
-            try? await KeychainSessionStore.shared.save(previous.storedValues, for: .qq)
+            _ = try? await KeychainSessionStore.shared.save(
+                previous.storedValues,
+                for: .qq,
+                mutationRevision: expectedRevision
+            )
         } else {
-            try? await KeychainSessionStore.shared.delete(for: .qq)
+            _ = try? await KeychainSessionStore.shared.delete(
+                for: .qq,
+                mutationRevision: expectedRevision
+            )
         }
     }
 
@@ -1653,16 +2154,19 @@ actor QQMusicService: MusicSourceService {
         didLoadStoredCredential = true
         credentialLoadTask = nil
         do {
-            try await KeychainSessionStore.shared.delete(for: .qq)
-        } catch {
-            if credentialRevision == invalidatedRevision {
-                await MusicSessionEventBus.shared.sessionExpired(for: .qq)
+            guard try await KeychainSessionStore.shared.delete(
+                for: .qq,
+                mutationRevision: invalidatedRevision
+            ) else {
+                return false
             }
+        } catch {
+            guard credentialRevision == invalidatedRevision else { return false }
+            await MusicSessionEventBus.shared.sessionExpired(for: .qq)
             throw MusicServiceError.requestFailed("无法清除已失效的 QQ 音乐登录信息：\(error.localizedDescription)")
         }
-        if credentialRevision == invalidatedRevision {
-            await MusicSessionEventBus.shared.sessionExpired(for: .qq)
-        }
+        guard credentialRevision == invalidatedRevision else { return false }
+        await MusicSessionEventBus.shared.sessionExpired(for: .qq)
         return true
     }
 
@@ -1705,12 +2209,66 @@ actor QQMusicService: MusicSourceService {
     }
 
     private func responseCookies(_ response: HTTPURLResponse, for url: URL) -> [String: String] {
-        let fields = response.allHeaderFields.reduce(into: [String: String]()) { result, item in
-            guard let key = item.key as? String else { return }
-            result[key] = String(describing: item.value)
-        }
-        return HTTPCookie.cookies(withResponseHeaderFields: fields, for: url).reduce(into: [:]) {
+        responseCookieObjects(response, for: url).reduce(into: [:]) {
             $0[$1.name] = $1.value
+        }
+    }
+
+    private func responseCookieObjects(
+        _ response: HTTPURLResponse,
+        for url: URL
+    ) -> [QQLoginCookie] {
+        response.allHeaderFields.flatMap { item -> [QQLoginCookie] in
+            guard String(describing: item.key).caseInsensitiveCompare("Set-Cookie") == .orderedSame
+            else { return [] }
+
+            let headerValues: [String]
+            if let value = item.value as? String {
+                headerValues = [value]
+            } else if let values = item.value as? [String] {
+                headerValues = values
+            } else if let values = item.value as? NSArray {
+                headerValues = values.compactMap { $0 as? String }
+            } else {
+                headerValues = [String(describing: item.value)]
+            }
+
+            return headerValues.flatMap { value in
+                HTTPCookie.cookies(
+                    withResponseHeaderFields: ["Set-Cookie": value],
+                    for: url
+                ).map(QQLoginCookie.init)
+            }
+        }
+    }
+
+    private func mergeActiveQQLoginCookies(_ cookies: [QQLoginCookie]) {
+        for cookie in cookies {
+            activeQQLoginCookies.removeAll { $0.storageKey == cookie.storageKey }
+            if !cookie.isExpired, !cookie.value.isEmpty {
+                activeQQLoginCookies.append(cookie)
+            }
+        }
+        activeQQLoginCookies.removeAll { $0.isExpired }
+    }
+
+    private func activeQQLoginCookieValue(named name: String) -> String? {
+        activeQQLoginCookies.last { $0.name == name && !$0.isExpired }?.value
+    }
+
+    private func activeQQLoginCookieValues(for url: URL) -> [String: String] {
+        activeQQLoginCookies
+            .filter { $0.matches(url) }
+            .reduce(into: [:]) { result, cookie in
+                result[cookie.name] = cookie.value
+            }
+    }
+
+    private func setActiveQQLoginCookies(on request: inout URLRequest) {
+        guard let url = request.url else { return }
+        let cookies = activeQQLoginCookieValues(for: url)
+        if !cookies.isEmpty {
+            request.setValue(cookieHeader(cookies), forHTTPHeaderField: "Cookie")
         }
     }
 
@@ -1720,9 +2278,32 @@ actor QQMusicService: MusicSourceService {
             "qqmusic_uin": value.musicID,
             "qqmusic_key": value.musicKey,
             "qm_keyst": value.musicKey,
-            "tmeLoginType": String(value.loginType),
+            // Website login_type is QQ=1 / WeChat=2. It is intentionally the
+            // inverse of the TME API loginType enum stored in the credential.
+            "login_type": value.loginType == 1 ? "2" : "1",
         ]
-        if value.loginType == 1 { cookies["wxuin"] = value.musicID }
+        for key in QQMusicCredential.providerCookieKeys {
+            if let stored = value.values[key], !stored.isEmpty {
+                cookies[key] = stored
+            }
+        }
+        if value.loginType == 1 {
+            cookies["wxuin"] = value.values["wxuin"] ?? value.musicID
+            cookies["wxopenid"] = value.values["wxopenid"] ?? value.values["openid"]
+            cookies["wxrefresh_token"] = value.values["wxrefresh_token"]
+                ?? value.values["refresh_token"]
+            cookies["wxunionid"] = value.values["wxunionid"] ?? value.values["unionid"]
+        } else {
+            cookies["psrf_qqopenid"] = value.values["psrf_qqopenid"]
+                ?? value.values["openid"]
+            cookies["psrf_qqaccess_token"] = value.values["psrf_qqaccess_token"]
+                ?? value.values["access_token"]
+            cookies["psrf_qqrefresh_token"] = value.values["psrf_qqrefresh_token"]
+                ?? value.values["refresh_token"]
+            cookies["psrf_qqunionid"] = value.values["psrf_qqunionid"]
+                ?? value.values["unionid"]
+        }
+        cookies = cookies.filter { !$0.value.isEmpty }
         return cookieHeader(cookies)
     }
 
@@ -1737,6 +2318,21 @@ actor QQMusicService: MusicSourceService {
         components.queryItems = query.keys.sorted().map { URLQueryItem(name: $0, value: query[$0]) }
         guard let url = components.url else { throw MusicServiceError.invalidResponse }
         return url
+    }
+
+    private func isValidQQCheckSignatureURL(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == "https",
+              url.host?.lowercased() == "ssl.ptlogin2.graph.qq.com",
+              url.path == "/check_sig",
+              url.user == nil,
+              url.password == nil,
+              url.port == nil || url.port == 443 else {
+            return false
+        }
+        let parameters = queryItems(url)
+        return parameters["uin"]?.isEmpty == false
+            && parameters["ptsigx"]?.isEmpty == false
+            && parameters["s_url"] == "https://graph.qq.com/oauth2.0/login_jump"
     }
 
     private func encodeForm(_ fields: [String: String]) -> Data {
@@ -1918,7 +2514,9 @@ actor QQMusicService: MusicSourceService {
         guard !trimmed.isEmpty else { return nil }
         if let data = Data(base64Encoded: trimmed),
            let decoded = String(data: data, encoding: .utf8) {
-            let decodedTrimmed = decoded.trimmingCharacters(in: .whitespacesAndNewlines)
+            let decodedTrimmed = decoded
+                .replacingOccurrences(of: "&#10;", with: "\n")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
             if !decodedTrimmed.isEmpty { return decodedTrimmed }
         }
         return trimmed
@@ -2055,15 +2653,7 @@ actor QQMusicService: MusicSourceService {
     }
 
     private func randomGUID() -> String {
-        String(Int.random(in: 10_000_000...99_999_999))
-    }
-
-    private func playbackFileNames(for playbackID: String) -> [String] {
-        [
-            "M800\(playbackID)\(playbackID).mp3",
-            "M500\(playbackID)\(playbackID).mp3",
-            "C400\(playbackID)\(playbackID).m4a",
-        ]
+        String(UInt64.random(in: 0..<10_000_000_000))
     }
 
     private func cleanText(_ value: String) -> String {
@@ -2074,6 +2664,23 @@ actor QQMusicService: MusicSourceService {
             .replacingOccurrences(of: "&lt;", with: "<")
             .replacingOccurrences(of: "&gt;", with: ">")
             .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func normalizedMusicID(_ value: String) -> String {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("o"), trimmed.dropFirst().allSatisfy(\.isNumber) else {
+            return trimmed
+        }
+        return String(trimmed.dropFirst())
+    }
+
+    private func qqArtistArtworkURL(for singerMID: String?) -> String? {
+        guard let singerMID,
+              singerMID.range(
+                of: #"^[A-Za-z0-9]{14}$"#,
+                options: .regularExpression
+              ) != nil else { return nil }
+        return "https://y.gtimg.cn/music/photo_new/T001R300x300M000\(singerMID).jpg?max_age=2592000"
     }
 
     private func displayFallbackProviderID(_ value: String) -> String {
@@ -2108,7 +2715,7 @@ actor QQMusicService: MusicSourceService {
 
     private func allCDNs(in data: [String: Any], defaultCDN: String) -> [String] {
         var candidates: [String] = []
-        for key in ["sip", "thirdip"] {
+        for key in ["thirdip", "sip"] {
             if let value = string(data[key]), !value.isEmpty {
                 candidates.append(value)
             }
@@ -2143,6 +2750,51 @@ actor QQMusicService: MusicSourceService {
     }
 }
 
+extension QQMusicService: MusicCatalogDetailService, MusicHomeRecommendationService {}
+
+nonisolated private struct QQLoginCookie: Sendable {
+    let name: String
+    let value: String
+    let domain: String
+    let path: String
+    let isSecure: Bool
+    let expiresDate: Date?
+
+    init(_ cookie: HTTPCookie) {
+        name = cookie.name
+        value = cookie.value
+        domain = cookie.domain.lowercased()
+        path = cookie.path.isEmpty ? "/" : cookie.path
+        isSecure = cookie.isSecure
+        expiresDate = cookie.expiresDate
+    }
+
+    var storageKey: String {
+        "\(name.lowercased())|\(domain)|\(path)"
+    }
+
+    var isExpired: Bool {
+        expiresDate.map { $0 <= .now } ?? false
+    }
+
+    func matches(_ url: URL) -> Bool {
+        guard !isExpired,
+              let host = url.host?.lowercased(),
+              !host.isEmpty else { return false }
+        if isSecure, url.scheme?.lowercased() != "https" { return false }
+
+        let cookieDomain = domain.trimmingCharacters(
+            in: CharacterSet(charactersIn: ".")
+        )
+        guard host == cookieDomain || host.hasSuffix(".\(cookieDomain)") else {
+            return false
+        }
+
+        let requestPath = url.path.isEmpty ? "/" : url.path
+        return requestPath.hasPrefix(path)
+    }
+}
+
 nonisolated private struct QQCredentialSnapshot: Sendable {
     let credential: QQMusicCredential?
     let revision: UInt64
@@ -2153,17 +2805,24 @@ nonisolated private struct QQCredentialSnapshot: Sendable {
 }
 
 nonisolated private struct QQMusicCredential: Sendable {
+    static let providerCookieKeys: Set<String> = [
+        "qm_keyst", "wxopenid", "wxrefresh_token", "wxunionid", "login_type", "wxuin",
+        "lqm_keyst", "lwxuin", "psrf_qqaccess_token", "psrf_qqopenid",
+        "psrf_qqrefresh_token", "psrf_qqunionid",
+    ]
+
     let musicID: String
     let musicKey: String
     let loginType: Int
     let values: [String: String]
 
     init?(response: [String: Any]) {
-        let allowedKeys: Set<String> = [
+        let responseKeys: Set<String> = [
             "openid", "refresh_token", "access_token", "expired_at", "musicid", "musickey",
             "unionid", "str_musicid", "refresh_key", "musickeyCreateTime", "keyExpiresIn",
             "first_login", "bindAccountType", "needRefreshKeyIn", "encryptUin", "loginType",
         ]
+        let allowedKeys = responseKeys.union(Self.providerCookieKeys)
         let normalized = response.reduce(into: [String: String]()) { result, item in
             guard allowedKeys.contains(item.key) else { return }
             if let value = item.value as? String {
@@ -2188,15 +2847,18 @@ nonisolated private struct QQMusicCredential: Sendable {
     var storedValues: [String: String] { values }
 
     var isExpired: Bool {
+        if let explicitExpiry = Int64(values["expired_at"] ?? ""),
+           explicitExpiry > 1_000_000_000 {
+            let expirySeconds = explicitExpiry > 10_000_000_000
+                ? explicitExpiry / 1_000
+                : explicitExpiry
+            return Int64(Date().timeIntervalSince1970) >= expirySeconds
+        }
         guard let created = Int64(values["musickeyCreateTime"] ?? ""),
               let lifetime = Int64(values["keyExpiresIn"] ?? ""),
               created > 0, lifetime > 0 else { return false }
         return Int64(Date().timeIntervalSince1970) >= created + lifetime
     }
-}
-
-nonisolated private enum QQMusicCompatibilityError: Error, Sendable {
-    case unsupported(code: Int)
 }
 
 nonisolated private final class QQNoRedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {

@@ -79,6 +79,29 @@ final class Artist {
         set { sourceRaw = newValue.rawValue }
     }
 
+    /// Resolves artwork for older QQ Music artists that were persisted before
+    /// singer artwork URLs were included in catalog snapshots.
+    var artworkURL: String? {
+        if let pictureID = pictureID?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !pictureID.isEmpty {
+            return pictureID
+        }
+
+        let singerMID = providerID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard source == .qq,
+              singerMID.unicodeScalars.count == 14,
+              singerMID.unicodeScalars.allSatisfy({ scalar in
+                  (65...90).contains(scalar.value)
+                      || (97...122).contains(scalar.value)
+                      || (48...57).contains(scalar.value)
+              })
+        else {
+            return nil
+        }
+
+        return "https://y.gtimg.cn/music/photo_new/T001R300x300M000\(singerMID).jpg?max_age=2592000"
+    }
+
     init(
         localID: UUID = UUID(),
         source: CatalogSource,
@@ -166,6 +189,7 @@ final class Track {
     var sourceRaw: String
     var providerID: String
     var playbackID: String
+    var providerType: Int?
     var name: String
     var artistNames: [String]
     var albumID: String?
@@ -217,6 +241,7 @@ final class Track {
         source: CatalogSource,
         providerID: String,
         playbackID: String,
+        providerType: Int? = nil,
         name: String,
         artistNames: [String] = [],
         albumID: String? = nil,
@@ -241,6 +266,7 @@ final class Track {
         self.sourceRaw = source.rawValue
         self.providerID = providerID
         self.playbackID = playbackID
+        self.providerType = providerType
         self.name = name
         self.artistNames = artistNames
         self.albumID = albumID

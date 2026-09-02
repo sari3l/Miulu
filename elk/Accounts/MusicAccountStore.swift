@@ -5,13 +5,24 @@ import Observation
 @MainActor
 final class MusicAccountStore {
     private enum HomeRecommendationCacheEntry {
-        case loaded(accountID: String, recommendations: MusicHomeRecommendations)
-        case failed(accountID: String, message: String)
+        case loaded(
+            accountID: String,
+            sessionVersion: UInt64,
+            recommendations: MusicHomeRecommendations
+        )
+        case failed(accountID: String, sessionVersion: UInt64, message: String)
 
         var accountID: String {
             switch self {
-            case .loaded(let accountID, _), .failed(let accountID, _):
+            case .loaded(let accountID, _, _), .failed(let accountID, _, _):
                 accountID
+            }
+        }
+
+        var sessionVersion: UInt64 {
+            switch self {
+            case .loaded(_, let sessionVersion, _), .failed(_, let sessionVersion, _):
+                sessionVersion
             }
         }
     }
@@ -19,10 +30,12 @@ final class MusicAccountStore {
     private struct HomeRecommendationLoad {
         let id: UUID
         let accountID: String
+        let sessionVersion: UInt64
         let task: Task<MusicHomeRecommendations, Error>
     }
 
     private(set) var accounts: [CatalogSource: MusicSourceAccount] = [:]
+    private(set) var accountSessionVersions: [CatalogSource: UInt64] = [:]
     private(set) var isBootstrapping = false
     private(set) var hasBootstrapped = false
     var pendingLoginSource: CatalogSource?
@@ -44,6 +57,7 @@ final class MusicAccountStore {
                 guard !Task.isCancelled else { return }
                 self?.invalidateHomeRecommendations(for: source)
                 self?.accounts[source] = nil
+                self?.advanceAccountSession(for: source)
             }
         }
     }
@@ -66,6 +80,10 @@ final class MusicAccountStore {
         accounts[source]
     }
 
+    func sessionVersion(for source: CatalogSource) -> UInt64 {
+        accountSessionVersions[source, default: 0]
+    }
+
     func requestLogin(for source: CatalogSource) {
         guard registry.accountService(for: source) != nil else { return }
         pendingLoginSource = source
@@ -83,6 +101,7 @@ final class MusicAccountStore {
             guard let service = registry.accountService(for: source) else { continue }
             if let account = await service.restoreAccount() {
                 accounts[source] = account
+                advanceAccountSession(for: source)
             }
         }
     }
@@ -106,12 +125,33 @@ final class MusicAccountStore {
         }
         let state = try await service.pollQRCodeLogin(ticket)
         if case .authenticated(let account) = state {
-            if homeRecommendationCache[account.source]?.accountID != account.id {
-                invalidateHomeRecommendations(for: account.source)
-            }
+            invalidateHomeRecommendations(for: account.source)
             accounts[account.source] = account
+            advanceAccountSession(for: account.source)
         }
         return state
+    }
+
+    func refreshAccount(for source: CatalogSource) async throws {
+        let current = try currentAccount(for: source)
+        guard let service = registry.accountService(for: source) else {
+            throw MusicServiceError.sourceUnavailable
+        }
+        guard let refreshed = await service.restoreAccount() else {
+            throw MusicServiceError.requestFailed("未能更新\(source.displayName)账号资料")
+        }
+        guard accounts[source] == current else {
+            throw CancellationError()
+        }
+        guard refreshed.source == source else {
+            throw MusicServiceError.invalidResponse
+        }
+
+        if refreshed.id != current.id {
+            invalidateHomeRecommendations(for: source)
+            advanceAccountSession(for: source)
+        }
+        accounts[source] = refreshed
     }
 
     func homeRecommendations(
@@ -119,6 +159,7 @@ final class MusicAccountStore {
         forceRefresh: Bool = false
     ) async throws -> MusicHomeRecommendations {
         let account = try currentAccount(for: source)
+        let sessionVersion = sessionVersion(for: source)
         guard let service = registry.homeRecommendationService(for: source),
               service.source == source else {
             throw MusicServiceError.sourceUnavailable
@@ -127,20 +168,23 @@ final class MusicAccountStore {
         if forceRefresh {
             invalidateHomeRecommendations(for: source)
         } else if let cached = homeRecommendationCache[source],
-                  cached.accountID == account.id {
+                  cached.accountID == account.id,
+                  cached.sessionVersion == sessionVersion {
             switch cached {
-            case .loaded(_, let recommendations):
+            case .loaded(_, _, let recommendations):
                 return recommendations
-            case .failed(_, let message):
+            case .failed(_, _, let message):
                 throw MusicServiceError.requestFailed(message)
             }
         } else if let load = homeRecommendationLoads[source],
-                  load.accountID == account.id {
+                  load.accountID == account.id,
+                  load.sessionVersion == sessionVersion {
             let recommendations = try await load.task.value
             try validateHomeRecommendations(
                 recommendations,
                 source: source,
-                account: account
+                account: account,
+                sessionVersion: sessionVersion
             )
             return recommendations
         }
@@ -152,6 +196,7 @@ final class MusicAccountStore {
         homeRecommendationLoads[source] = HomeRecommendationLoad(
             id: loadID,
             accountID: account.id,
+            sessionVersion: sessionVersion,
             task: task
         )
 
@@ -160,21 +205,32 @@ final class MusicAccountStore {
             try validateHomeRecommendations(
                 recommendations,
                 source: source,
-                account: account
+                account: account,
+                sessionVersion: sessionVersion
             )
+            guard homeRecommendationLoads[source]?.id == loadID else {
+                throw CancellationError()
+            }
             homeRecommendationCache[source] = .loaded(
                 accountID: account.id,
+                sessionVersion: sessionVersion,
                 recommendations: recommendations
             )
             finishHomeRecommendationLoad(source: source, id: loadID)
             return recommendations
         } catch {
+            guard homeRecommendationLoads[source]?.id == loadID else {
+                throw CancellationError()
+            }
             finishHomeRecommendationLoad(source: source, id: loadID)
-            guard !(error is CancellationError), accounts[source] == account else {
+            guard !(error is CancellationError),
+                  accounts[source] == account,
+                  self.sessionVersion(for: source) == sessionVersion else {
                 throw CancellationError()
             }
             homeRecommendationCache[source] = .failed(
                 accountID: account.id,
+                sessionVersion: sessionVersion,
                 message: error.localizedDescription
             )
             throw error
@@ -185,6 +241,7 @@ final class MusicAccountStore {
         for playlist: MusicPlaylistSnapshot
     ) async throws -> [MusicTrackSnapshot] {
         let account = try currentAccount(for: playlist.source)
+        let sessionVersion = sessionVersion(for: playlist.source)
         guard playlist.ownerAccountID == account.userID else {
             throw MusicServiceError.requestFailed("该推荐歌单不属于当前登录账号")
         }
@@ -194,7 +251,10 @@ final class MusicAccountStore {
         }
 
         let tracks = try await service.playlistTracks(id: playlist.externalID)
-        guard accounts[playlist.source] == account else { throw CancellationError() }
+        guard accounts[playlist.source] == account,
+              self.sessionVersion(for: playlist.source) == sessionVersion else {
+            throw CancellationError()
+        }
         guard tracks.allSatisfy({ $0.source == playlist.source }) else {
             throw MusicServiceError.invalidResponse
         }
@@ -206,6 +266,7 @@ final class MusicAccountStore {
         await service.logout()
         invalidateHomeRecommendations(for: source)
         accounts[source] = nil
+        advanceAccountSession(for: source)
         if pendingLoginSource == source {
             pendingLoginSource = nil
         }
@@ -226,9 +287,13 @@ final class MusicAccountStore {
     private func validateHomeRecommendations(
         _ recommendations: MusicHomeRecommendations,
         source: CatalogSource,
-        account: MusicSourceAccount
+        account: MusicSourceAccount,
+        sessionVersion: UInt64
     ) throws {
-        guard accounts[source] == account else { throw CancellationError() }
+        guard accounts[source] == account,
+              self.sessionVersion(for: source) == sessionVersion else {
+            throw CancellationError()
+        }
         guard recommendations.playlists.allSatisfy({ playlist in
             playlist.source == source && playlist.ownerAccountID == account.userID
         }), recommendations.tracks.allSatisfy({ $0.source == source }) else {
@@ -240,5 +305,9 @@ final class MusicAccountStore {
         homeRecommendationLoads[source]?.task.cancel()
         homeRecommendationLoads[source] = nil
         homeRecommendationCache[source] = nil
+    }
+
+    private func advanceAccountSession(for source: CatalogSource) {
+        accountSessionVersions[source, default: 0] &+= 1
     }
 }

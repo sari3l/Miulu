@@ -1,0 +1,102 @@
+import Foundation
+import SwiftUI
+
+enum SidebarItem: Hashable, Identifiable {
+    case search
+    case home
+    case radio
+    case recentlyAdded
+    case artists
+    case albums
+    case songs
+    case playlists
+    case playlist(UUID)
+
+    var id: String {
+        switch self {
+        case .search: "search"
+        case .home: "home"
+        case .radio: "radio"
+        case .recentlyAdded: "recentlyAdded"
+        case .artists: "artists"
+        case .albums: "albums"
+        case .songs: "songs"
+        case .playlists: "playlists"
+        case .playlist(let localID): "playlist-\(localID.uuidString)"
+        }
+    }
+}
+
+enum AppTab: Hashable {
+    case home
+    case browse
+    case radio
+    case library
+    case search
+}
+
+enum Route: Hashable {
+    case album(UUID)
+    case playlist(UUID)
+    case artist(UUID)
+    case genre(UUID)
+    case libraryPlaylists
+    case libraryArtists
+    case libraryAlbums
+    case librarySongs
+    case recentlyAdded
+    case catalogArtist(MusicArtistSnapshot)
+    case catalogAlbum(MusicAlbumSnapshot)
+    case catalogSongs(CatalogQueryRoute)
+    case catalogAlbums(CatalogQueryRoute)
+}
+
+nonisolated struct CatalogQueryRoute: Hashable, Sendable {
+    let query: String
+    let source: CatalogSource
+}
+
+struct SearchRequest: Hashable, Sendable {
+    let query: String
+    let source: CatalogSource?
+}
+
+struct SearchLoadRequest: Hashable, Sendable {
+    let request: SearchRequest
+    let revision: Int
+}
+
+extension View {
+    func withMusicDestinations() -> some View {
+        navigationDestination(for: Route.self) { route in
+            switch route {
+            case .album(let localID):
+                AlbumDetailView(localID: localID)
+            case .playlist(let localID):
+                PlaylistDetailView(localID: localID)
+            case .artist(let localID):
+                ArtistDetailView(localID: localID)
+            case .genre(let localID):
+                GenreDetailView(localID: localID)
+            case .libraryPlaylists:
+                PlaylistsView()
+            case .libraryArtists:
+                ArtistsView()
+            case .libraryAlbums:
+                AlbumsView()
+            case .librarySongs:
+                SongsView()
+            case .recentlyAdded:
+                RecentlyAddedView()
+            case .catalogArtist(let artist):
+                CatalogArtistDetailView(artist: artist)
+            case .catalogAlbum(let album):
+                CatalogAlbumDetailView(album: album)
+            case .catalogSongs(let route):
+                CatalogSongResultsView(route: route)
+            case .catalogAlbums(let route):
+                CatalogAlbumResultsView(route: route)
+            }
+        }
+    }
+}

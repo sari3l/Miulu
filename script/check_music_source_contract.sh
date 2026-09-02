@@ -28,6 +28,9 @@ source_contract=elk/Services/MusicSourceService.swift
 joox_service=elk/Services/Joox/JooxMusicService.swift
 joox_catalog_client=elk/Services/Joox/JooxCatalogClient.swift
 qq_service=elk/Services/QQMusic/QQMusicService.swift
+music_models=elk/Models/MusicModels.swift
+artists_view=elk/Features/Library/Views/ArtistsView.swift
+artist_detail_view=elk/Features/Details/Views/ArtistDetailView.swift
 pyncmd_client=elk/Services/Unlock/PyncmdClient.swift
 unlock_service=elk/Playback/UnblockService.swift
 
@@ -137,6 +140,63 @@ done
 require_pattern 'actor QQMusicService: MusicSourceService' \
     "$qq_service" \
     'QQ Music must remain an official source service'
+require_pattern '^import CryptoKit$' \
+    "$qq_service" \
+    'QQ Music signed transport must use CryptoKit'
+require_pattern 'https://u\.y\.qq\.com/cgi-bin/musics\.fcg' \
+    "$qq_service" \
+    'QQ Music resources must use the current musics.fcg endpoint'
+require_pattern 'let usesOfficialEncryptedTransport = endpoints == nil' \
+    "$qq_service" \
+    'resource requests must default to the signed transport while explicit login endpoints remain plaintext'
+require_pattern 'endpoints: Self\.loginExchangeURLs' \
+    "$qq_service" \
+    'QQ Music login exchange must keep its explicit musicu endpoint fallback'
+require_pattern 'URLQueryItem\(name: "encoding", value: "ag-1"\)' \
+    "$qq_service" \
+    'QQ Music signed resources must request ag-1 response encoding'
+require_pattern 'URLQueryItem\(name: "sign", value: musicSSign\(payload\)\)' \
+    "$qq_service" \
+    'QQ Music signed resources must sign the exact serialized payload'
+require_pattern 'requestContentType = "text/plain"' \
+    "$qq_service" \
+    'QQ Music encrypted requests must use the website text/plain content type'
+require_pattern 'private static let musicSAESKeyHex = "bd305f10d0ff74b6ef54dab835b5e1cf"' \
+    "$qq_service" \
+    'QQ Music encrypted requests must use the current AES-128 key'
+require_pattern 'let nonce = AES\.GCM\.Nonce\(\)' \
+    "$qq_service" \
+    'QQ Music encrypted requests must generate a fresh secure 12-byte GCM nonce'
+require_pattern 'let sealedBox = try AES\.GCM\.seal' \
+    "$qq_service" \
+    'QQ Music requests must use AES-GCM authentication'
+require_pattern 'combined\.base64EncodedString\(\)' \
+    "$qq_service" \
+    'QQ Music must send nonce, ciphertext, and tag as standard Base64 text'
+require_pattern 'Array\(Insecure\.SHA1\.hash\(data: payload\)\)' \
+    "$qq_service" \
+    'QQ Music zzc signing must hash the posted JSON bytes with SHA-1'
+require_pattern 'let prefixIndexes = \[23, 14, 6, 36, 16, 40, 7, 19\]' \
+    "$qq_service" \
+    'QQ Music zzc signing must preserve the current prefix permutation'
+require_pattern '89, 39, 179, 150, 218, 82, 58, 252, 177, 52,' \
+    "$qq_service" \
+    'QQ Music zzc signing must preserve the first half of the current scramble bytes'
+require_pattern '186, 123, 120, 64, 242, 133, 143, 161, 121, 179,' \
+    "$qq_service" \
+    'QQ Music zzc signing must preserve the second half of the current scramble bytes'
+require_pattern 'let suffixIndexes = \[16, 1, 32, 12, 19, 27, 8, 5\]' \
+    "$qq_service" \
+    'QQ Music zzc signing must preserve the current suffix permutation'
+require_pattern '"7a3f8c1d5e9b2f0a6c4d7e8b1f3a5c9d0e2b6f4a81"' \
+    "$qq_service" \
+    'QQ Music ag-1 responses must use the current 21-byte XOR key'
+require_pattern 'byte \^ key\[index % key\.count\]' \
+    "$qq_service" \
+    'QQ Music ag-1 responses must use the full repeating XOR key'
+reject_pattern 'musicUPlaybackCommon|unsigned native|compatibility transport' \
+    "$qq_service" \
+    'QQ Music resources must not retain the obsolete unsigned compatibility transport'
 require_pattern 'requestKey: "music\.search\.SearchCgiService"' \
     "$qq_service" \
     'QQ Music search must use its module name as the musicu request key'
@@ -149,21 +209,74 @@ reject_pattern '"remoteplace"|"new_json"' \
 require_pattern 'common: \[String: Any\]\? = nil' \
     "$qq_service" \
     'QQ Music musicu transport must allow requests to omit comm'
-require_pattern 'method: "CgiGetVkey"' \
+require_pattern 'method: "GetUrl"' \
     "$qq_service" \
-    'QQ Music playback must use CgiGetVkey as its primary contract'
-require_pattern 'module: "vkey\.GetVkeyServer"' \
+    'QQ Music playback must use the current GetUrl contract'
+require_pattern 'module: "music\.vkey\.GetEVkey"' \
     "$qq_service" \
-    'QQ Music playback must target the current GetVkeyServer module'
-require_pattern '"filename":' \
+    'QQ Music playback must target the current GetEVkey module'
+reject_pattern '"filename":|CgiGetVkey|CgiGetEVkey|UrlGetVkey' \
     "$qq_service" \
-    'QQ Music playback must send the filename values expected by CgiGetVkey'
+    'QQ Music full playback must not retain legacy filename guesses or vkey methods'
 require_pattern '"songtype":' \
     "$qq_service" \
-    'QQ Music playback must send the songtype values expected by CgiGetVkey'
-reject_pattern 'method: "GetUrl"' \
+    'QQ Music playback must send the provider song type expected by GetUrl'
+require_pattern '"xcdn": 1' \
     "$qq_service" \
-    'QQ Music playback must not keep the obsolete GetEVkey/GetUrl contract'
+    'QQ Music playback must request the current CDN response shape'
+require_pattern 'let snapshot = try await authenticatedCredentialSnapshot\(\)' \
+    "$qq_service" \
+    'QQ Music playback must require the current website login boundary'
+require_pattern 'module: "music\.srfDissInfo\.aiDissInfo"' \
+    "$qq_service" \
+    'QQ Music playlist detail must use the current aiDissInfo module'
+require_pattern 'method: "uniform_get_Dissinfo"' \
+    "$qq_service" \
+    'QQ Music playlist detail must use the current uniform_get_Dissinfo method'
+reject_pattern 'music\.srfDissInfo\.DissInfo|method: "CgiGetDiss"' \
+    "$qq_service" \
+    'QQ Music playlist detail must not retain the legacy CgiGetDiss contract'
+require_pattern 'parameter\["songMID"\]' \
+    "$qq_service" \
+    'QQ Music lyrics must use the current songMID spelling'
+require_pattern 'parameter\["songID"\]' \
+    "$qq_service" \
+    'QQ Music lyrics must preserve numeric songID semantics'
+require_pattern 'var artworkURL: String\?' \
+    "$music_models" \
+    'persisted artists must expose a resolved artwork URL'
+require_pattern 'source == \.qq' \
+    "$music_models" \
+    'older QQ artist records must resolve artwork from their provider id'
+require_pattern 'T001R300x300M000' \
+    "$music_models" \
+    'older QQ artist records must use the current singer artwork template'
+require_pattern 'url: artist\.artworkURL' \
+    "$artists_view" \
+    'the artist library must render resolved provider artwork'
+require_pattern 'artworkURL: artist\.artworkURL' \
+    "$artist_detail_view" \
+    'artist detail must render resolved provider artwork'
+
+qq_sign_vector="$({
+    python3 - <<'PY'
+import base64
+import hashlib
+
+payload = b"abc"
+digest = hashlib.sha1(payload).digest()
+hex_digest = hashlib.sha1(payload).hexdigest().upper()
+prefix = "".join(hex_digest[index] for index in [23, 14, 6, 36, 16, 40, 7, 19] if index < len(hex_digest))
+scramble = [89, 39, 179, 150, 218, 82, 58, 252, 177, 52, 186, 123, 120, 64, 242, 133, 143, 161, 121, 179]
+middle = base64.b64encode(bytes(left ^ right for left, right in zip(scramble, digest))).decode().translate(str.maketrans("", "", "/+="))
+suffix = "".join(hex_digest[index] for index in [16, 1, 32, 12, 19, 27, 8, 5])
+print(("zzc" + prefix + middle + suffix).lower())
+PY
+} )"
+if [[ "$qq_sign_vector" != 'zzc163db6e8l6noj1uu5ylcp8kabaw6rnxos4b998e04e' ]]; then
+    echo 'contract failed: QQ Music zzc signing vector changed' >&2
+    exit 1
+fi
 
 require_pattern 'enum UnblockChannel' \
     "$unlock_service" \
@@ -176,13 +289,13 @@ require_pattern 'PyncmdClient\.shared\.stream' \
     'unlock playback must route through the pyncmd client'
 
 require_pattern 'ModelConfiguration\(' \
-    elk/elkApp.swift \
+    elk/App/ElkApp.swift \
     'the app must configure a persistent SwiftData store'
 require_pattern '"elk-v2"' \
-    elk/elkApp.swift \
+    elk/App/ElkApp.swift \
     'clean V2 data must use an independent store configuration'
 require_pattern '\.environment\(library\)' \
-    elk/elkApp.swift \
+    elk/App/ElkApp.swift \
     'the shared library store must be injected into the SwiftUI environment'
 
 echo 'Music source contract verified: QQ playback is official-only and pyncmd maps only netease/joox'

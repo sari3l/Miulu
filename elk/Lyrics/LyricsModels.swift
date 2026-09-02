@@ -87,9 +87,17 @@ nonisolated enum LRCParser {
             )
         }
 
-        let translations = Dictionary(
-            uniqueKeysWithValues: (translatedTrack?.entries ?? []).map {
-                (TimestampOccurrence(timestamp: $0.timestamp, occurrence: $0.occurrence), $0.text)
+        let translations: [TimestampOccurrence: String] = Dictionary(
+            uniqueKeysWithValues: (translatedTrack?.entries ?? []).compactMap {
+                entry -> (TimestampOccurrence, String)? in
+                guard entry.text != "//" else { return nil }
+                return (
+                    TimestampOccurrence(
+                        timestamp: entry.timestamp,
+                        occurrence: entry.occurrence
+                    ),
+                    entry.text
+                )
             }
         )
         let lines = originalTrack.entries.map { entry in

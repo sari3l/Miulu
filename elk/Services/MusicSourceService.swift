@@ -41,6 +41,7 @@ nonisolated enum MusicLoginState: Equatable, Sendable {
 nonisolated struct CatalogPlaybackRequest: Equatable, Sendable {
     let source: CatalogSource
     let playbackID: String
+    let providerType: Int?
     let title: String
     let artistName: String
     let duration: TimeInterval
@@ -48,6 +49,7 @@ nonisolated struct CatalogPlaybackRequest: Equatable, Sendable {
     init(_ track: Track) {
         source = track.source
         playbackID = track.playbackID
+        providerType = track.providerType
         title = track.name
         artistName = track.artistNames.isEmpty
             ? "未知艺人"
@@ -300,6 +302,18 @@ nonisolated protocol MusicAccountPlaylistService: Sendable {
     func playlistTracks(id: String) async throws -> [MusicTrackSnapshot]
     func addTrack(id: String, to playlistID: String) async throws
     func removeTrack(id: String, from playlistID: String) async throws
+    func addTrack(id: String, providerType: Int?, to playlistID: String) async throws
+    func removeTrack(id: String, providerType: Int?, from playlistID: String) async throws
+}
+
+nonisolated extension MusicAccountPlaylistService {
+    func addTrack(id: String, providerType: Int?, to playlistID: String) async throws {
+        try await addTrack(id: id, to: playlistID)
+    }
+
+    func removeTrack(id: String, providerType: Int?, from playlistID: String) async throws {
+        try await removeTrack(id: id, from: playlistID)
+    }
 }
 
 /// Optional account-scoped recommendations. This capability is intentionally

@@ -36,6 +36,9 @@ final class LibraryCollectionStore {
 
     @ObservationIgnored private let registry: MusicSourceRegistry
     @ObservationIgnored private var lastAutomaticAccountSyncFingerprint: Set<String>?
+    @ObservationIgnored private var accountSyncGeneration: UInt64 = 0
+    @ObservationIgnored private var automaticAccountSyncGeneration: UInt64?
+    @ObservationIgnored private var automaticAccountSyncFingerprint: Set<String>?
     @ObservationIgnored private var automaticallyAttemptedPlaylistIDs: Set<UUID> = []
     @ObservationIgnored private var refreshingPlaylistIDs: Set<UUID> = []
 
@@ -351,6 +354,7 @@ final class LibraryCollectionStore {
             if let destinationService, !destinationAlreadyContainsTrack {
                 try await destinationService.addTrack(
                     id: track.providerID,
+                    providerType: track.providerType,
                     to: mutationID(for: destination)
                 )
                 addedToRemoteDestination = true
@@ -358,6 +362,7 @@ final class LibraryCollectionStore {
             if let sourceService {
                 try await sourceService.removeTrack(
                     id: track.providerID,
+                    providerType: track.providerType,
                     from: mutationID(for: source)
                 )
                 removedFromRemoteSource = true
@@ -384,12 +389,14 @@ final class LibraryCollectionStore {
             if removedFromRemoteSource, let sourceService {
                 try? await sourceService.addTrack(
                     id: track.providerID,
+                    providerType: track.providerType,
                     to: mutationID(for: source)
                 )
             }
             if addedToRemoteDestination, let destinationService {
                 try? await destinationService.removeTrack(
                     id: track.providerID,
+                    providerType: track.providerType,
                     from: mutationID(for: destination)
                 )
             }
@@ -405,7 +412,20 @@ final class LibraryCollectionStore {
         let accountFingerprint = Set(accounts.map(\.id))
         if !forceRefresh {
             guard accountFingerprint != lastAutomaticAccountSyncFingerprint else { return }
-            lastAutomaticAccountSyncFingerprint = accountFingerprint
+            guard accountFingerprint != automaticAccountSyncFingerprint else { return }
+        }
+
+        accountSyncGeneration &+= 1
+        let syncGeneration = accountSyncGeneration
+        if !forceRefresh {
+            automaticAccountSyncGeneration = syncGeneration
+            automaticAccountSyncFingerprint = accountFingerprint
+        }
+        defer {
+            if automaticAccountSyncGeneration == syncGeneration {
+                automaticAccountSyncGeneration = nil
+                automaticAccountSyncFingerprint = nil
+            }
         }
 
         var fetched: [(MusicSourceAccount, [MusicPlaylistSnapshot])] = []
@@ -416,12 +436,14 @@ final class LibraryCollectionStore {
                 throw CollectionError.accountServiceUnavailable
             }
             let snapshots = try await service.playlists(for: account)
+            guard syncGeneration == accountSyncGeneration else { return }
             guard snapshots.allSatisfy({ $0.source == account.source }) else {
                 throw CollectionError.incompatibleSource
             }
             fetched.append((account, snapshots))
         }
 
+        guard syncGeneration == accountSyncGeneration else { return }
         let existing = try context.fetch(FetchDescriptor<Playlist>())
         let activeAccountIDs = Set(accounts.map(\.id))
         var remoteProviderIDsByAccount: [String: Set<String>] = [:]
@@ -491,6 +513,9 @@ final class LibraryCollectionStore {
             }
         }
         try context.save()
+        if !forceRefresh {
+            lastAutomaticAccountSyncFingerprint = accountFingerprint
+        }
     }
 
     func refreshAccountPlaylist(
