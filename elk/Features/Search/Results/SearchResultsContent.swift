@@ -7,6 +7,12 @@ private struct RankedBestSearchResult {
     let categoryPriority: Int
 }
 
+private enum BestSearchResultsLayout {
+    static let minimumCardWidth: CGFloat = 160
+    static let maximumColumns = 4
+    static let spacing: CGFloat = 12
+}
+
 struct SearchResultsContent: View {
     let query: String
     let source: CatalogSource
@@ -200,16 +206,17 @@ struct SearchResultsContent: View {
             Text("最佳结果")
                 .font(.title2.weight(.bold))
 
-            LazyVGrid(
-                columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 4),
-                spacing: 12
-            ) {
-                ForEach(bestResults) { item in
-                    BestSearchResultCard(
-                        item: item,
-                        sourceTracks: result?.tracks ?? []
-                    )
-                }
+            ResponsiveMediaGrid(
+                items: bestResults,
+                minimumCardWidth: BestSearchResultsLayout.minimumCardWidth,
+                maximumColumns: BestSearchResultsLayout.maximumColumns,
+                horizontalSpacing: BestSearchResultsLayout.spacing,
+                verticalSpacing: BestSearchResultsLayout.spacing
+            ) { item in
+                BestSearchResultCard(
+                    item: item,
+                    sourceTracks: result?.tracks ?? []
+                )
             }
         }
     }
@@ -281,7 +288,7 @@ struct SearchResultsContent: View {
                     spacing: 24
                 ) {
                     ForEach(tracks.prefix(15)) { track in
-                        RemoteTrackRow(result: track)
+                        RemoteTrackRow(result: track, playbackQueue: tracks)
                             .containerRelativeFrame(
                                 .horizontal,
                                 count: visibleSongColumnCount,
@@ -304,16 +311,13 @@ struct SearchResultsContent: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(alignment: .top, spacing: 16) {
                     ForEach(matchingPlaylists) { playlist in
-                        NavigationLink(value: Route.playlist(playlist.localID)) {
-                            SearchPlaylistCard(playlist: playlist)
-                                .containerRelativeFrame(
-                                    .horizontal,
-                                    count: visibleAlbumCount,
-                                    span: 1,
-                                    spacing: 16
-                                )
-                        }
-                        .buttonStyle(.plain)
+                        LibraryPlayablePlaylistCard(playlist: playlist)
+                            .containerRelativeFrame(
+                                .horizontal,
+                                count: visibleAlbumCount,
+                                span: 1,
+                                spacing: 16
+                            )
                     }
                 }
                 .scrollTargetLayout()
@@ -387,7 +391,13 @@ struct SearchResultsContent: View {
     }
 }
 
+private struct SearchLoadingPlaceholder: Identifiable {
+    let id: Int
+}
+
 private struct SearchLoadingSkeleton: View {
+    private let placeholders = (0..<8).map(SearchLoadingPlaceholder.init(id:))
+
     var body: some View {
         SkeletonLoadingGroup {
             VStack(alignment: .leading, spacing: 28) {
@@ -395,29 +405,27 @@ private struct SearchLoadingSkeleton: View {
                     SkeletonBlock(cornerRadius: 5, isAnimated: false)
                         .frame(width: 118, height: 24)
 
-                    LazyVGrid(
-                        columns: Array(
-                            repeating: GridItem(.flexible(), spacing: 12),
-                            count: 4
-                        ),
-                        spacing: 12
-                    ) {
-                        ForEach(0..<8, id: \.self) { _ in
-                            HStack(spacing: 12) {
-                                SkeletonBlock(cornerRadius: 6)
-                                    .frame(width: 52, height: 52)
-                                VStack(alignment: .leading, spacing: 7) {
-                                    SkeletonBlock(cornerRadius: 4, isAnimated: false)
-                                        .frame(maxWidth: 120, minHeight: 12, maxHeight: 12)
-                                    SkeletonBlock(cornerRadius: 3, isAnimated: false)
-                                        .frame(maxWidth: 80, minHeight: 9, maxHeight: 9)
-                                }
-                                Spacer(minLength: 0)
+                    ResponsiveMediaGrid(
+                        items: placeholders,
+                        minimumCardWidth: BestSearchResultsLayout.minimumCardWidth,
+                        maximumColumns: BestSearchResultsLayout.maximumColumns,
+                        horizontalSpacing: BestSearchResultsLayout.spacing,
+                        verticalSpacing: BestSearchResultsLayout.spacing
+                    ) { _ in
+                        HStack(spacing: 12) {
+                            SkeletonBlock(cornerRadius: 6)
+                                .frame(width: 52, height: 52)
+                            VStack(alignment: .leading, spacing: 7) {
+                                SkeletonBlock(cornerRadius: 4, isAnimated: false)
+                                    .frame(maxWidth: 120, minHeight: 12, maxHeight: 12)
+                                SkeletonBlock(cornerRadius: 3, isAnimated: false)
+                                    .frame(maxWidth: 80, minHeight: 9, maxHeight: 9)
                             }
-                            .padding(12)
-                            .frame(maxWidth: .infinity, minHeight: 78, maxHeight: 78)
-                            .background(.quaternary.opacity(0.45), in: .rect(cornerRadius: 10))
+                            Spacer(minLength: 0)
                         }
+                        .padding(12)
+                        .frame(maxWidth: .infinity, minHeight: 78, maxHeight: 78)
+                        .background(.quaternary.opacity(0.45), in: .rect(cornerRadius: 10))
                     }
                 }
 
@@ -471,44 +479,6 @@ private struct ArtistSearchCard: View {
                 .frame(height: 20, alignment: .top)
         }
         .frame(maxWidth: .infinity)
-    }
-}
-
-private struct SearchPlaylistCard: View {
-    let playlist: Playlist
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            ArtworkView(
-                seed: playlist.coverSeed,
-                url: playlist.pictureID,
-                cornerRadius: 8,
-                targetSize: 512
-            )
-            .aspectRatio(1, contentMode: .fit)
-            .frame(maxWidth: .infinity)
-
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text(playlist.name)
-                        .font(.subheadline.weight(.semibold))
-                        .lineLimit(1)
-                    SourceBadge(source: playlist.source)
-                }
-                Text(playlistSubtitle)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-            .frame(height: 42, alignment: .topLeading)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private var playlistSubtitle: String {
-        if !playlist.descriptionText.isEmpty { return playlist.descriptionText }
-        let count = max(playlist.remoteTrackCount, playlist.entries.count)
-        return "\(count) 首歌曲"
     }
 }
 

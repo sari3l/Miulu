@@ -1,6 +1,11 @@
 import SwiftUI
 import SwiftData
 
+enum TrackRowPresentation: Equatable {
+    case standard
+    case compact
+}
+
 struct TrackRow: View {
     let track: Track
     var index: Int? = nil
@@ -10,6 +15,8 @@ struct TrackRow: View {
     var showsSourceBadge = false
     var playsWithinCurrentQueue = false
     var playlistLayout: PlaylistTrackLayout? = nil
+    var presentation: TrackRowPresentation = .standard
+    var showsBottomSeparator = false
 
     @Environment(PlayerController.self) private var player
     @Environment(LibraryCollectionStore.self) private var library
@@ -18,6 +25,7 @@ struct TrackRow: View {
     @Query(sort: \Playlist.name) private var playlists: [Playlist]
     @State private var errorMessage = ""
     @State private var isShowingError = false
+    @FocusState private var isAddFocused: Bool
     @FocusState private var isActionsFocused: Bool
 
     var body: some View {
@@ -41,6 +49,25 @@ struct TrackRow: View {
                     restart: restart,
                     toggleFavorite: toggleFavorite
                 )
+            } else if presentation == .compact {
+                CompactPlayableTrackRow(
+                    artworkSeed: track.sourceIdentity,
+                    artworkURL: track.coverURL,
+                    name: track.name,
+                    subtitle: compactSubtitle,
+                    isCurrent: isCurrent,
+                    isPlaying: isCurrent && player.isPlaying,
+                    isHovering: isHovering,
+                    isInteractionFocused: isAddFocused || isActionsFocused,
+                    showsBottomSeparator: showsBottomSeparator,
+                    accessibilitySourceName: track.source.displayName,
+                    play: play,
+                    togglePlayback: togglePlayback
+                ) {
+                    addMenuButton
+                } actionsControl: {
+                    actionsMenuButton
+                }
             } else {
                 TrackMetadataRow(
                     artworkSeed: track.sourceIdentity,
@@ -64,8 +91,10 @@ struct TrackRow: View {
             }
         }
         .overlay(alignment: .trailing) {
-            actionsMenuButton
-                .padding(.trailing, actionsTrailingPadding)
+            if presentation == .standard || playlistLayout != nil {
+                actionsMenuButton
+                    .padding(.trailing, actionsTrailingPadding)
+            }
         }
         .contentShape(Rectangle())
         .onHover { hovering in
@@ -113,8 +142,42 @@ struct TrackRow: View {
         .accessibilityValue(track.name)
     }
 
+    private var addMenuButton: some View {
+        Menu {
+            addDestinationMenuContent
+        } label: {
+            Image(systemName: "plus")
+                .font(.body.weight(.medium))
+                .foregroundStyle(.primary)
+                .frame(width: 28, height: 28)
+                .contentShape(Rectangle())
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .focused($isAddFocused)
+        .opacity(showsCompactControls ? 1 : 0)
+        .allowsHitTesting(showsCompactControls)
+        .animation(.easeInOut(duration: 0.14), value: showsCompactControls)
+        .help("添加到歌单")
+        .accessibilityLabel("添加到歌单")
+        .accessibilityValue(track.name)
+    }
+
     private var showsActionsMenu: Bool {
+#if os(macOS)
         playlistLayout != nil || isHovering || isActionsFocused
+#else
+        true
+#endif
+    }
+
+    private var showsCompactControls: Bool {
+#if os(macOS)
+        isHovering || isAddFocused || isActionsFocused
+#else
+        true
+#endif
     }
 
     private var hoverID: TrackRowHoverID {
@@ -134,6 +197,10 @@ struct TrackRow: View {
                 + PlaylistTrackColumnMetrics.contentHorizontalPadding
         }
         return 8
+    }
+
+    private var compactSubtitle: String {
+        track.albumName.isEmpty ? track.artistName : track.albumName
     }
 
     @ViewBuilder
@@ -157,16 +224,7 @@ struct TrackRow: View {
         }
 
         Menu {
-            if addDestinations.isEmpty {
-                Text("没有可添加的歌单")
-                    .disabled(true)
-            } else {
-                ForEach(addDestinations) { playlist in
-                    Button(playlist.name) {
-                        add(to: playlist)
-                    }
-                }
-            }
+            addDestinationMenuContent
         } label: {
             Label("添加到", systemImage: "text.badge.plus")
         }
@@ -192,6 +250,20 @@ struct TrackRow: View {
             Divider()
             Button(role: .destructive, action: removeFromPlaylist) {
                 Label("从歌单中删除", systemImage: "trash")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var addDestinationMenuContent: some View {
+        if addDestinations.isEmpty {
+            Text("没有可添加的歌单")
+                .disabled(true)
+        } else {
+            ForEach(addDestinations) { playlist in
+                Button(playlist.name) {
+                    add(to: playlist)
+                }
             }
         }
     }

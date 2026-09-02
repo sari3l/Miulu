@@ -1,3 +1,4 @@
+import SwiftData
 import SwiftUI
 
 private enum MediaCardMetrics {
@@ -195,6 +196,104 @@ struct PlayableMediaCard<NavigationValue: Hashable>: View {
 
     private var playbackAccessibilityHint: String {
         playbackState.isPlaying ? "暂停播放" : "开始播放"
+    }
+}
+
+struct LibraryPlayableAlbumCard: View {
+    let album: Album
+    let subtitle: String
+
+    @Environment(PlayerController.self) private var player
+    @Environment(\.modelContext) private var modelContext
+
+    var body: some View {
+        PlayableMediaCard(
+            title: album.name,
+            subtitle: subtitle,
+            seed: albumArtworkSeed(album),
+            url: album.pictureID,
+            navigationValue: Route.album(album.localID),
+            playbackState: playbackState,
+            playbackAction: playbackAction,
+            navigationAccessibilityLabel: "查看专辑\(album.name)"
+        )
+    }
+
+    private var playbackState: MediaCardPlaybackState {
+        guard isCurrent else { return .idle }
+        if player.isResolving { return .loading }
+        return player.isPlaying ? .playing : .paused
+    }
+
+    private var isCurrent: Bool {
+        guard let currentTrack = player.currentTrack else { return false }
+        if currentTrack.album?.localID == album.localID { return true }
+
+        let providerID = album.providerID.trimmingCharacters(
+            in: .whitespacesAndNewlines
+        )
+        guard !providerID.isEmpty else { return false }
+        return currentTrack.source == album.source
+            && currentTrack.albumID == providerID
+    }
+
+    private func playbackAction() {
+        guard !isCurrent else {
+            if !player.isPlaying, player.progress >= 0.999 {
+                player.restartCurrentTrack()
+            } else {
+                player.toggle()
+            }
+            return
+        }
+
+        let queue = album.orderedTracks
+        guard let first = queue.first else { return }
+        player.play(first, in: queue, context: modelContext)
+    }
+}
+
+struct LibraryPlayableTrackCard: View {
+    let track: Track
+    let subtitle: String
+    let playbackQueue: [Track]
+
+    @Environment(PlayerController.self) private var player
+    @Environment(\.modelContext) private var modelContext
+
+    var body: some View {
+        PlayableMediaCard<Route>(
+            title: track.name,
+            subtitle: subtitle,
+            seed: track.sourceIdentity,
+            url: track.coverURL,
+            navigationValue: nil,
+            playbackState: playbackState,
+            playbackAction: playbackAction
+        )
+    }
+
+    private var playbackState: MediaCardPlaybackState {
+        guard isCurrent else { return .idle }
+        if player.isResolving { return .loading }
+        return player.isPlaying ? .playing : .paused
+    }
+
+    private var isCurrent: Bool {
+        player.currentTrack?.localID == track.localID
+    }
+
+    private func playbackAction() {
+        guard !isCurrent else {
+            if !player.isPlaying, player.progress >= 0.999 {
+                player.restartCurrentTrack()
+            } else {
+                player.toggle()
+            }
+            return
+        }
+
+        player.play(track, in: playbackQueue, context: modelContext)
     }
 }
 

@@ -16,6 +16,7 @@ struct HomeHeader: View {
 
 struct HomeFeaturedSection: View {
     let items: [HomeDiscoveryItem]
+    let playPlaylist: (Playlist) -> Void
     let playTrack: (Track) -> Void
     let playAlbum: (Album) -> Void
 
@@ -36,6 +37,7 @@ struct HomeFeaturedSection: View {
                         ForEach(items) { item in
                             HomeFeaturedItemLink(
                                 item: item,
+                                playPlaylist: playPlaylist,
                                 playTrack: playTrack,
                                 playAlbum: playAlbum
                             )
@@ -109,9 +111,7 @@ private struct HomeDiscoveryMediaLink: View {
         Group {
             switch item.content {
             case .playlist(let playlist):
-                NavigationLink(value: Route.playlist(playlist.localID)) {
-                    card
-                }
+                LibraryPlayablePlaylistCard(playlist: playlist)
             case .album(let album):
                 HomePlayableMediaCard(
                     item: item,
@@ -130,14 +130,6 @@ private struct HomeDiscoveryMediaLink: View {
         .accessibilityLabel(item.accessibilityLabel)
     }
 
-    private var card: some View {
-        MediaCard(
-            title: item.title,
-            subtitle: item.mediaSubtitle,
-            seed: item.artworkSeed,
-            url: item.artworkURL
-        )
-    }
 }
 
 struct HomeAlbumsSection: View {
@@ -177,7 +169,7 @@ struct HomeSourceRecommendationsSection: View {
 
                 if !state.playlists.isEmpty {
                     Shelf(title: playlistTitle, items: state.playlists) { item in
-                        HomeRemotePlaylistCard(
+                        RemotePlaylistPlayableCard(
                             playlist: item.snapshot,
                             playPlaylist: playPlaylist
                         )

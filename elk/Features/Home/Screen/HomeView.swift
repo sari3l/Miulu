@@ -3,6 +3,7 @@ import SwiftData
 
 struct HomeView: View {
     @Environment(PlayerController.self) private var player
+    @Environment(LibraryCollectionStore.self) private var library
     @Environment(MusicAccountStore.self) private var accounts
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \Playlist.name) private var playlists: [Playlist]
@@ -11,6 +12,8 @@ struct HomeView: View {
     @State private var recommendationStates: [
         CatalogSource: HomeSourceRecommendationState
     ] = [:]
+    @State private var playbackErrorMessage = ""
+    @State private var isShowingPlaybackError = false
 
     var body: some View {
         ScrollView {
@@ -26,6 +29,7 @@ struct HomeView: View {
 
                 HomeFeaturedSection(
                     items: featuredRecommendations,
+                    playPlaylist: play,
                     playTrack: play,
                     playAlbum: play
                 )
@@ -67,7 +71,7 @@ struct HomeView: View {
                     playAlbum: play
                 )
             }
-            .padding(.bottom, 110)
+            .padding(.bottom, 20)
         }
 #if DEBUG
         .task(id: diagnosticFingerprint) {
@@ -87,6 +91,11 @@ struct HomeView: View {
                 accountID: qqAccountID,
                 sessionVersion: accounts.sessionVersion(for: .qq)
             )
+        }
+        .alert("无法播放列表", isPresented: $isShowingPlaybackError) {
+            Button("好", role: .cancel) {}
+        } message: {
+            Text(playbackErrorMessage)
         }
 #if os(macOS)
         .navigationTitle("")
@@ -183,6 +192,46 @@ struct HomeView: View {
         player.play(first, in: queue, context: modelContext)
     }
 
+    private func play(_ playlist: Playlist) {
+        if player.queueOriginPlaylistID == playlist.localID {
+            if !player.isPlaying, player.progress >= 0.999 {
+                player.restartCurrentTrack()
+            } else {
+                player.toggle()
+            }
+            return
+        }
+
+        Task { @MainActor in
+            do {
+                if playlist.ownership == .account,
+                   playlist.orderedTracks.isEmpty || playlist.lastSyncedAt == nil {
+                    try await library.refreshAccountPlaylist(
+                        playlist,
+                        context: modelContext,
+                        forceRefresh: true
+                    )
+                }
+                let queue = playlist.orderedTracks
+                guard let first = queue.first else {
+                    throw MusicServiceError.streamUnavailable
+                }
+                player.play(
+                    first,
+                    in: queue,
+                    context: modelContext,
+                    originPlaylist: playlist
+                )
+            } catch is CancellationError {
+                return
+            } catch {
+                modelContext.rollback()
+                playbackErrorMessage = error.localizedDescription
+                isShowingPlaybackError = true
+            }
+        }
+    }
+
     private func playRecommendation(_ track: Track, source: CatalogSource) {
         player.play(
             track,
@@ -198,7 +247,12 @@ struct HomeView: View {
             throw MusicServiceError.streamUnavailable
         }
         try modelContext.save()
-        player.play(first, in: queue, context: modelContext)
+        player.play(
+            first,
+            in: queue,
+            context: modelContext,
+            originRemotePlaylistID: playlist.id
+        )
     }
 
     private func retryRecommendations(for source: CatalogSource) {

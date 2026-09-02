@@ -8,8 +8,6 @@ struct RecentlyAddedView: View {
         order: .reverse
     )
     private var tracks: [Track]
-    @Environment(PlayerController.self) private var player
-    @Environment(\.modelContext) private var modelContext
 
     var body: some View {
         ScrollView {
@@ -20,19 +18,11 @@ struct RecentlyAddedView: View {
                             .font(.title2.weight(.bold))
 
                         ResponsiveMediaGrid(items: group.tracks) { track in
-                            Button {
-                                player.play(track, in: sortedTracks, context: modelContext)
-                            } label: {
-                                MediaCard(
-                                    title: track.name,
-                                    subtitle: albumName(for: track),
-                                    seed: track.sourceIdentity,
-                                    url: track.coverURL
-                                )
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("\(track.name)，专辑\(albumName(for: track))")
-                            .accessibilityHint("播放歌曲")
+                            LibraryPlayableTrackCard(
+                                track: track,
+                                subtitle: albumName(for: track),
+                                playbackQueue: sortedTracks
+                            )
                         }
                     }
                 }

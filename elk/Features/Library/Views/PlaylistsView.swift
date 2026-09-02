@@ -16,6 +16,7 @@ private enum PlaylistsFilter: String, CaseIterable, Identifiable {
 }
 
 struct PlaylistsView: View {
+    @Environment(PlayerController.self) private var player
     @Environment(LibraryCollectionStore.self) private var library
     @Environment(MusicAccountStore.self) private var accounts
     @Environment(\.modelContext) private var modelContext
@@ -35,11 +36,25 @@ struct PlaylistsView: View {
         ScrollView {
             LazyVGrid(columns: columns, alignment: .leading, spacing: 24) {
                 ForEach(displayedPlaylists) { playlist in
-                    NavigationLink(value: Route.playlist(playlist.localID)) {
-                        PlaylistGridCard(playlist: playlist)
-                    }
-                    .buttonStyle(.plain)
+                    LibraryPlayablePlaylistCard(playlist: playlist)
                     .contextMenu {
+                        Button {
+                            playbackAction(for: playlist)
+                        } label: {
+                            Label(
+                                isCurrent(playlist) && player.isPlaying ? "暂停" : "播放",
+                                systemImage: isCurrent(playlist) && player.isPlaying
+                                    ? "pause.fill"
+                                    : "play.fill"
+                            )
+                        }
+
+                        Button {
+                            Task { await play(playlist, shuffled: true) }
+                        } label: {
+                            Label("随机播放", systemImage: "shuffle")
+                        }
+
                         Button(
                             playlist.isFavorite ? "取消喜爱" : "喜爱",
                             systemImage: playlist.isFavorite ? "star.slash" : "star"
@@ -181,6 +196,52 @@ struct PlaylistsView: View {
             && playlist.isEditable
     }
 
+    @MainActor
+    private func playbackAction(for playlist: Playlist) {
+        if isCurrent(playlist) {
+            if !player.isPlaying, player.progress >= 0.999 {
+                player.restartCurrentTrack()
+            } else {
+                player.toggle()
+            }
+        } else {
+            Task { await play(playlist) }
+        }
+    }
+
+    private func isCurrent(_ playlist: Playlist) -> Bool {
+        player.queueOriginPlaylistID == playlist.localID
+    }
+
+    @MainActor
+    private func play(_ playlist: Playlist, shuffled: Bool = false) async {
+        do {
+            if playlist.ownership == .account,
+               playlist.orderedTracks.isEmpty || playlist.lastSyncedAt == nil {
+                try await library.refreshAccountPlaylist(
+                    playlist,
+                    context: modelContext,
+                    forceRefresh: true
+                )
+            }
+            let tracks = shuffled
+                ? playlist.orderedTracks.shuffled()
+                : playlist.orderedTracks
+            guard let first = tracks.first else {
+                throw MusicServiceError.streamUnavailable
+            }
+            player.play(
+                first,
+                in: tracks,
+                context: modelContext,
+                originPlaylist: playlist
+            )
+        } catch {
+            modelContext.rollback()
+            present(error)
+        }
+    }
+
     private func toggleFavorite(_ playlist: Playlist) {
         do {
             try library.toggleFavorite(playlist, in: modelContext)
@@ -244,60 +305,5 @@ private struct PlaylistsFilterMenu: View {
         .help("筛选播放列表")
         .accessibilityLabel("筛选播放列表")
         .accessibilityValue(filter.title)
-    }
-}
-
-private struct PlaylistGridCard: View {
-    @Environment(\.appTheme) private var appTheme
-
-    let playlist: Playlist
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            artwork
-                .aspectRatio(1, contentMode: .fit)
-
-            Text(playlist.name)
-                .font(.subheadline.weight(.semibold))
-                .lineLimit(1)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(accessibilityLabel)
-        .accessibilityHint("打开播放列表")
-    }
-
-    @ViewBuilder
-    private var artwork: some View {
-        if playlist.isSystemCollection {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(.quaternary)
-                .overlay {
-                    Image(systemName: systemArtworkName)
-                        .font(.system(size: 52, weight: .semibold))
-                        .foregroundStyle(appTheme.accentForeground)
-                }
-        } else {
-            ArtworkView(
-                seed: playlist.coverSeed,
-                url: artworkURL,
-                cornerRadius: 10,
-                targetSize: 220
-            )
-        }
-    }
-
-    private var artworkURL: String? {
-        playlist.pictureID
-            ?? playlist.orderedTracks.lazy.compactMap(\.coverURL).first
-    }
-
-    private var systemArtworkName: String {
-        playlist.kind == .favorites ? "star.fill" : "clock.arrow.circlepath"
-    }
-
-    private var accessibilityLabel: String {
-        guard playlist.ownership == .account else { return playlist.name }
-        return "\(playlist.name)，来源\(playlist.source.displayName)"
     }
 }

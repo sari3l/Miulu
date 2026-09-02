@@ -8,15 +8,10 @@ struct AlbumsView: View {
     var body: some View {
         ScrollView {
             ResponsiveMediaGrid(items: albums) { album in
-                NavigationLink(value: Route.album(album.localID)) {
-                    MediaCard(
-                        title: album.name,
-                        subtitle: album.artistName,
-                        seed: albumArtworkSeed(album),
-                        url: album.pictureID
-                    )
-                }
-                .buttonStyle(.plain)
+                LibraryPlayableAlbumCard(
+                    album: album,
+                    subtitle: album.artistName
+                )
             }
             .padding(20)
         }

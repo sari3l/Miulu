@@ -1,5 +1,6 @@
 import SwiftData
 import SwiftUI
+
 struct LocalAlbumGridSection: View {
     let title: String
     let albums: [Album]
@@ -16,15 +17,10 @@ struct LocalAlbumGridSection: View {
                     minimumCardWidth: 190,
                     maximumColumns: 4
                 ) { album in
-                    NavigationLink(value: Route.album(album.localID)) {
-                        MediaCard(
-                            title: album.name,
-                            subtitle: album.yearText,
-                            seed: albumArtworkSeed(album),
-                            url: album.pictureID
-                        )
-                    }
-                    .buttonStyle(.plain)
+                    LibraryPlayableAlbumCard(
+                        album: album,
+                        subtitle: album.yearText
+                    )
                 }
                 .padding(.horizontal, 20)
             }
@@ -35,6 +31,7 @@ struct LocalAlbumGridSection: View {
 struct CatalogAlbumGridSection: View {
     let title: String
     let albums: [MusicAlbumSnapshot]
+    var sourceTracks: [MusicTrackSnapshot] = []
 
     var body: some View {
         if !albums.isEmpty {
@@ -48,15 +45,10 @@ struct CatalogAlbumGridSection: View {
                     minimumCardWidth: 190,
                     maximumColumns: 4
                 ) { album in
-                    NavigationLink(value: Route.catalogAlbum(album)) {
-                        MediaCard(
-                            title: album.title,
-                            subtitle: album.artistNames.joined(separator: " / "),
-                            seed: album.id.providerID,
-                            url: album.artworkURL
-                        )
-                    }
-                    .buttonStyle(.plain)
+                    CatalogPlayableAlbumCard(
+                        album: album,
+                        sourceTracks: sourceTracks
+                    )
                 }
                 .padding(.horizontal, 20)
             }

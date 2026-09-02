@@ -69,15 +69,10 @@ struct ArtistDetailView: View {
                         showsTitleChevron: true,
                         titleRoute: albumsDestination
                     ) { album in
-                        NavigationLink(value: Route.album(album.localID)) {
-                            MediaCard(
-                                title: album.name,
-                                subtitle: album.yearText,
-                                seed: albumArtworkSeed(album),
-                                url: album.pictureID
-                            )
-                        }
-                        .buttonStyle(.plain)
+                        LibraryPlayableAlbumCard(
+                            album: album,
+                            subtitle: album.yearText
+                        )
                     }
 
                     RelatedArtistsSection(
@@ -92,11 +87,6 @@ struct ArtistDetailView: View {
                     )
                     .background(RelatedArtistsSection.backgroundColor)
                 }
-#if os(macOS)
-                .padding(.bottom, 18)
-#else
-                .padding(.vertical, 18)
-#endif
             }
 #if os(macOS)
             .ignoresSafeArea(.container, edges: .top)
