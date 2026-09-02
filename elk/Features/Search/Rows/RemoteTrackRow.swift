@@ -3,6 +3,9 @@ import SwiftUI
 
 struct RemoteTrackRow: View {
     let result: MusicTrackSnapshot
+    let playbackQueue: [MusicTrackSnapshot]
+    let presentation: TrackRowPresentation
+    let showsBottomSeparator: Bool
 
     @Environment(PlayerController.self) private var player
     @Environment(LibraryCollectionStore.self) private var library
@@ -12,10 +15,19 @@ struct RemoteTrackRow: View {
     @Query(sort: \Playlist.name) private var playlists: [Playlist]
     @State private var isShowingError = false
     @State private var errorMessage = ""
+    @FocusState private var isAddFocused: Bool
     @FocusState private var isActionsFocused: Bool
 
-    init(result: MusicTrackSnapshot) {
+    init(
+        result: MusicTrackSnapshot,
+        playbackQueue: [MusicTrackSnapshot] = [],
+        presentation: TrackRowPresentation = .standard,
+        showsBottomSeparator: Bool = false
+    ) {
         self.result = result
+        self.playbackQueue = playbackQueue
+        self.presentation = presentation
+        self.showsBottomSeparator = showsBottomSeparator
         let sourceRaw = result.source.rawValue
         let playbackID = result.playbackID
         _importedTracks = Query(
@@ -26,27 +38,52 @@ struct RemoteTrackRow: View {
     }
 
     var body: some View {
-        TrackMetadataRow(
-            artworkSeed: result.id,
-            artworkURL: result.artworkReference,
-            name: result.title,
-            artistName: result.artistName,
-            albumName: result.album,
-            duration: result.duration,
-            isFavorite: importedTrack?.isFavorite == true,
-            isCurrent: isCurrent,
-            isPlaying: isCurrent && player.isPlaying,
-            isHovering: isHovering,
-            showsFavoriteControl: false,
-            showsActionsSlot: true,
-            accessibilitySourceName: result.source.displayName,
-            play: play,
-            togglePlayback: togglePlayback,
-            toggleFavorite: toggleFavorite
-        )
+        Group {
+            if presentation == .compact {
+                CompactPlayableTrackRow(
+                    artworkSeed: result.id,
+                    artworkURL: result.artworkReference,
+                    name: result.title,
+                    subtitle: compactSubtitle,
+                    isCurrent: isCurrent,
+                    isPlaying: isCurrent && player.isPlaying,
+                    isHovering: isHovering,
+                    isInteractionFocused: isAddFocused || isActionsFocused,
+                    showsBottomSeparator: showsBottomSeparator,
+                    accessibilitySourceName: result.source.displayName,
+                    play: play,
+                    togglePlayback: togglePlayback
+                ) {
+                    addMenuButton
+                } actionsControl: {
+                    actionsMenuButton
+                }
+            } else {
+                TrackMetadataRow(
+                    artworkSeed: result.id,
+                    artworkURL: result.artworkReference,
+                    name: result.title,
+                    artistName: result.artistName,
+                    albumName: result.album,
+                    duration: result.duration,
+                    isFavorite: importedTrack?.isFavorite == true,
+                    isCurrent: isCurrent,
+                    isPlaying: isCurrent && player.isPlaying,
+                    isHovering: isHovering,
+                    showsFavoriteControl: false,
+                    showsActionsSlot: true,
+                    accessibilitySourceName: result.source.displayName,
+                    play: play,
+                    togglePlayback: togglePlayback,
+                    toggleFavorite: toggleFavorite
+                )
+            }
+        }
         .overlay(alignment: .trailing) {
-            actionsMenuButton
-                .padding(.trailing, 8)
+            if presentation == .standard {
+                actionsMenuButton
+                    .padding(.trailing, 8)
+            }
         }
         .contentShape(Rectangle())
         .onHover { hovering in
@@ -89,9 +126,31 @@ struct RemoteTrackRow: View {
         .accessibilityValue(result.title)
     }
 
+    private var addMenuButton: some View {
+        Menu {
+            addDestinationMenuContent
+        } label: {
+            Image(systemName: "plus")
+                .font(.body.weight(.medium))
+                .foregroundStyle(.primary)
+                .frame(width: 28, height: 28)
+                .contentShape(Rectangle())
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .focused($isAddFocused)
+        .opacity(showsControls ? 1 : 0)
+        .allowsHitTesting(showsControls)
+        .animation(.easeInOut(duration: 0.14), value: showsControls)
+        .help("添加到歌单")
+        .accessibilityLabel("添加到歌单")
+        .accessibilityValue(result.title)
+    }
+
     private var showsControls: Bool {
 #if os(macOS)
-        isHovering || isActionsFocused
+        isHovering || isAddFocused || isActionsFocused
 #else
         true
 #endif
@@ -103,6 +162,10 @@ struct RemoteTrackRow: View {
 
     private var isHovering: Bool {
         hoverState.isHovered(hoverID)
+    }
+
+    private var compactSubtitle: String {
+        result.album.isEmpty ? result.artistName : result.album
     }
 
     @ViewBuilder
@@ -126,18 +189,23 @@ struct RemoteTrackRow: View {
         }
 
         Menu {
-            if addDestinations.isEmpty {
-                Text("没有可添加的歌单")
-                    .disabled(true)
-            } else {
-                ForEach(addDestinations) { playlist in
-                    Button(playlist.name) {
-                        add(to: playlist)
-                    }
-                }
-            }
+            addDestinationMenuContent
         } label: {
             Label("添加到", systemImage: "text.badge.plus")
+        }
+    }
+
+    @ViewBuilder
+    private var addDestinationMenuContent: some View {
+        if addDestinations.isEmpty {
+            Text("没有可添加的歌单")
+                .disabled(true)
+        } else {
+            ForEach(addDestinations) { playlist in
+                Button(playlist.name) {
+                    add(to: playlist)
+                }
+            }
         }
     }
 
@@ -167,9 +235,12 @@ struct RemoteTrackRow: View {
 
     private func play() {
         do {
-            let track = try resolvedTrack()
+            let queue = try resolvedQueue()
+            guard let track = queue.first(where: {
+                $0.source == result.source && $0.playbackID == result.playbackID
+            }) else { return }
             try modelContext.save()
-            player.play(track, context: modelContext)
+            player.play(track, in: queue, context: modelContext)
         } catch {
             modelContext.rollback()
             present(error)
@@ -224,6 +295,13 @@ struct RemoteTrackRow: View {
     private func resolvedTrack() throws -> Track {
         if let importedTrack { return importedTrack }
         return try CatalogSearchImporter.track(from: result, in: modelContext)
+    }
+
+    private func resolvedQueue() throws -> [Track] {
+        guard !playbackQueue.isEmpty else { return [try resolvedTrack()] }
+        return try playbackQueue.map {
+            try CatalogSearchImporter.track(from: $0, in: modelContext)
+        }
     }
 
     private func present(_ error: Error) {

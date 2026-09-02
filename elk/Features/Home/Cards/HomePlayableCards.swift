@@ -2,6 +2,7 @@ import SwiftUI
 
 struct HomeFeaturedItemLink: View {
     let item: HomeDiscoveryItem
+    let playPlaylist: (Playlist) -> Void
     let playTrack: (Track) -> Void
     let playAlbum: (Album) -> Void
 
@@ -9,9 +10,11 @@ struct HomeFeaturedItemLink: View {
         Group {
             switch item.content {
             case .playlist(let playlist):
-                NavigationLink(value: Route.playlist(playlist.localID)) {
-                    HomeFeaturedCard(item: item)
-                }
+                HomePlayableFeaturedCard(
+                    item: item,
+                    route: .playlist(playlist.localID),
+                    play: { playPlaylist(playlist) }
+                )
             case .album(let album):
                 HomePlayableFeaturedCard(
                     item: item,
@@ -35,6 +38,8 @@ private struct HomePlayableFeaturedCard: View {
     let item: HomeDiscoveryItem
     let route: Route?
     let play: () -> Void
+
+    @Environment(PlayerController.self) private var player
     @State private var isHovering = false
 
     var body: some View {
@@ -45,7 +50,7 @@ private struct HomePlayableFeaturedCard: View {
                         HomeFeaturedCard(item: item)
                     }
                 } else {
-                    Button(action: play) {
+                    Button(action: playbackAction) {
                         HomeFeaturedCard(item: item)
                     }
                 }
@@ -54,8 +59,9 @@ private struct HomePlayableFeaturedCard: View {
 
             HomeArtworkPlayButton(
                 title: item.title,
+                playbackState: playbackState,
                 isVisible: showsPlayButton,
-                action: play
+                action: playbackAction
             )
             .padding(16)
         }
@@ -68,6 +74,14 @@ private struct HomePlayableFeaturedCard: View {
 #else
         true
 #endif
+    }
+
+    private var playbackState: MediaCardPlaybackState {
+        homePlaybackState(for: item, player: player)
+    }
+
+    private func playbackAction() {
+        performHomePlayback(for: item, player: player, play: play)
     }
 }
 
@@ -112,85 +126,6 @@ private struct HomeFeaturedCard: View {
     }
 }
 
-private enum HomeRemotePlaylistPlaybackPhase: Equatable {
-    case idle
-    case loading
-    case failed(String)
-}
-
-struct HomeRemotePlaylistCard: View {
-    let playlist: MusicPlaylistSnapshot
-    let playPlaylist: (MusicPlaylistSnapshot) async throws -> Void
-    @State private var phase: HomeRemotePlaylistPlaybackPhase = .idle
-    @State private var isHovering = false
-
-    var body: some View {
-        ZStack(alignment: .bottomTrailing) {
-            Button(action: startPlayback) {
-                MediaCard(
-                    title: playlist.title,
-                    subtitle: subtitle,
-                    seed: playlist.id,
-                    url: playlist.artworkURL
-                )
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("播放歌单\(playlist.title)")
-
-            HomeArtworkPlayButton(
-                title: playlist.title,
-                isVisible: showsPlayButton,
-                action: startPlayback
-            )
-            .padding(.trailing, 10)
-            .padding(.bottom, 60)
-        }
-        .onHover { isHovering = $0 }
-        .help(helpText)
-    }
-
-    private var subtitle: String {
-        switch phase {
-        case .loading:
-            "正在加载歌曲…"
-        case .failed:
-            "播放失败，点击重试"
-        case .idle:
-            playlist.subtitle.isEmpty
-                ? "\(playlist.trackCount) 首 · 网易云音乐"
-                : playlist.subtitle
-        }
-    }
-
-    private var helpText: String {
-        if case .failed(let message) = phase { return message }
-        return "从头播放\(playlist.title)"
-    }
-
-    private var showsPlayButton: Bool {
-#if os(macOS)
-        isHovering
-#else
-        true
-#endif
-    }
-
-    private func startPlayback() {
-        guard phase != .loading else { return }
-        phase = .loading
-        Task {
-            do {
-                try await playPlaylist(playlist)
-                phase = .idle
-            } catch is CancellationError {
-                phase = .idle
-            } catch {
-                phase = .failed(error.localizedDescription)
-            }
-        }
-    }
-}
-
 struct HomePlayableMediaCard: View {
     let item: HomeDiscoveryItem
     let route: Route?
@@ -212,61 +147,119 @@ struct HomePlayableMediaCard: View {
     }
 
     private var playbackState: MediaCardPlaybackState {
-        guard isCurrent else { return .idle }
-        if player.isResolving { return .loading }
-        return player.isPlaying ? .playing : .paused
-    }
-
-    private var isCurrent: Bool {
-        guard let currentTrack = player.currentTrack else { return false }
-        switch item.content {
-        case .playlist:
-            return false
-        case .album(let album):
-            return currentTrack.album?.localID == album.localID
-                || (
-                    currentTrack.source == album.source
-                        && currentTrack.albumID == album.providerID
-                )
-        case .track(let track):
-            return currentTrack.source == track.source
-                && currentTrack.playbackID == track.playbackID
-        }
+        homePlaybackState(for: item, player: player)
     }
 
     private func playbackAction() {
-        guard isCurrent else {
-            play()
-            return
-        }
-        if !player.isPlaying, player.progress >= 0.999 {
-            player.restartCurrentTrack()
-        } else {
-            player.toggle()
-        }
+        performHomePlayback(for: item, player: player, play: play)
+    }
+}
+
+private func homePlaybackState(
+    for item: HomeDiscoveryItem,
+    player: PlayerController
+) -> MediaCardPlaybackState {
+    guard homeItemIsCurrent(item, player: player) else { return .idle }
+    if player.isResolving { return .loading }
+    return player.isPlaying ? .playing : .paused
+}
+
+private func homeItemIsCurrent(
+    _ item: HomeDiscoveryItem,
+    player: PlayerController
+) -> Bool {
+    guard let currentTrack = player.currentTrack else { return false }
+    switch item.content {
+    case .playlist(let playlist):
+        return player.queueOriginPlaylistID == playlist.localID
+    case .album(let album):
+        return currentTrack.album?.localID == album.localID
+            || (
+                currentTrack.source == album.source
+                    && currentTrack.albumID == album.providerID
+            )
+    case .track(let track):
+        return currentTrack.source == track.source
+            && currentTrack.playbackID == track.playbackID
+    }
+}
+
+private func performHomePlayback(
+    for item: HomeDiscoveryItem,
+    player: PlayerController,
+    play: () -> Void
+) {
+    guard homeItemIsCurrent(item, player: player) else {
+        play()
+        return
+    }
+    if !player.isPlaying, player.progress >= 0.999 {
+        player.restartCurrentTrack()
+    } else {
+        player.toggle()
     }
 }
 
 private struct HomeArtworkPlayButton: View {
     let title: String
+    let playbackState: MediaCardPlaybackState
     let isVisible: Bool
     let action: () -> Void
 
+    @FocusState private var isFocused: Bool
+
     var body: some View {
         Button(action: action) {
-            Image(systemName: "play.fill")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.white)
-                .offset(x: 0.5)
+            Group {
+                if playbackState.isLoading {
+                    ProgressView()
+                        .controlSize(.small)
+                        .tint(.white)
+                } else {
+                    Image(
+                        systemName: playbackState.isPlaying
+                            ? "pause.fill"
+                            : "play.fill"
+                    )
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .offset(x: playbackState.isPlaying ? 0 : 0.5)
+                }
+            }
                 .frame(width: 32, height: 32)
                 .background(.black.opacity(0.58), in: Circle())
                 .shadow(color: .black.opacity(0.22), radius: 5, y: 2)
         }
         .buttonStyle(.plain)
-        .opacity(isVisible ? 1 : 0)
-        .scaleEffect(isVisible ? 1 : 0.86)
-        .allowsHitTesting(isVisible)
-        .animation(.easeInOut(duration: 0.18), value: isVisible)
-        .accessibilityLabel("从头播放\(title)")
+        .focused($isFocused)
+        .opacity(showsControl ? 1 : 0)
+        .scaleEffect(showsControl ? 1 : 0.86)
+        .allowsHitTesting(showsControl)
+        .disabled(playbackState.isLoading)
+        .animation(.easeInOut(duration: 0.18), value: showsControl)
+        .accessibilityLabel(accessibilityLabel)
+        .accessibilityValue(accessibilityValue)
+        .help(accessibilityLabel)
+    }
+
+    private var showsControl: Bool {
+        isVisible || isFocused
+    }
+
+    private var accessibilityLabel: String {
+        switch playbackState {
+        case .idle, .paused: "播放\(title)"
+        case .loading: "正在加载\(title)"
+        case .playing: "暂停\(title)"
+        }
+    }
+
+    private var accessibilityValue: String {
+        switch playbackState {
+        case .idle: "未播放"
+        case .loading: "正在加载"
+        case .playing: "正在播放"
+        case .paused: "已暂停"
+        }
     }
 }

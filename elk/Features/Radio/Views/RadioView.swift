@@ -36,7 +36,7 @@ struct RadioView: View {
                     playPlaylist: play
                 )
             }
-            .padding(.bottom, 110)
+            .padding(.bottom, 20)
         }
         .task(id: recommendationTaskID(for: .netease)) {
             await loadRecommendations(
@@ -71,7 +71,12 @@ struct RadioView: View {
                 throw MusicServiceError.streamUnavailable
             }
             try modelContext.save()
-            player.play(first, in: queue, context: modelContext)
+            player.play(
+                first,
+                in: queue,
+                context: modelContext,
+                originRemotePlaylistID: playlist.id
+            )
         } catch {
             modelContext.rollback()
             throw error
@@ -276,7 +281,7 @@ private struct RadioAccountRecommendationSection: View {
                     RadioDailyMixCard(
                         source: source,
                         firstTrack: firstTrack,
-                        trackCount: state.tracks.count,
+                        tracks: state.tracks,
                         play: playDailyMix
                     )
                     .padding(.horizontal, 20)
@@ -284,7 +289,7 @@ private struct RadioAccountRecommendationSection: View {
 
                 if !state.playlists.isEmpty {
                     Shelf(title: "为你推荐的歌单", items: state.playlists) { playlist in
-                        RadioRemotePlaylistCard(
+                        RemotePlaylistPlayableCard(
                             playlist: playlist,
                             playPlaylist: playPlaylist
                         )
@@ -408,11 +413,13 @@ private struct RadioStatusCard: View {
 private struct RadioDailyMixCard: View {
     let source: CatalogSource
     let firstTrack: Track
-    let trackCount: Int
+    let tracks: [Track]
     let play: () -> Void
 
+    @Environment(PlayerController.self) private var player
+
     var body: some View {
-        Button(action: play) {
+        Button(action: playbackAction) {
             HStack(spacing: 14) {
                 ArtworkView(
                     seed: firstTrack.sourceIdentity,
@@ -425,7 +432,7 @@ private struct RadioDailyMixCard: View {
                 VStack(alignment: .leading, spacing: 5) {
                     Label(mixTitle, systemImage: "sparkles")
                         .font(.headline)
-                    Text("\(trackCount) 首个性化曲目 · \(source.displayName)")
+                    Text("\(tracks.count) 首个性化曲目 · \(source.displayName)")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Text("从 \(firstTrack.name) 开始播放")
@@ -436,91 +443,93 @@ private struct RadioDailyMixCard: View {
 
                 Spacer(minLength: 12)
 
-                Image(systemName: "play.fill")
-                    .font(.headline)
-                    .foregroundStyle(.white)
-                    .frame(width: 38, height: 38)
-                    .background(.tint, in: Circle())
-                    .accessibilityHidden(true)
+                Group {
+                    if playbackState.isLoading {
+                        ProgressView()
+                            .controlSize(.small)
+                            .tint(.white)
+                    } else {
+                        Image(
+                            systemName: playbackState.isPlaying
+                                ? "pause.fill"
+                                : "play.fill"
+                        )
+                        .font(.headline)
+                        .foregroundStyle(.white)
+                    }
+                }
+                .frame(width: 38, height: 38)
+                .background(.tint, in: Circle())
+                .accessibilityHidden(true)
             }
             .padding(12)
             .contentShape(.rect)
             .background(.secondary.opacity(0.08), in: .rect(cornerRadius: 14))
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("播放\(mixTitle)，共\(trackCount)首")
-        .accessibilityHint("播放\(source.displayName)推荐队列")
+        .disabled(playbackState.isLoading)
+        .accessibilityLabel(accessibilityLabel)
+        .accessibilityValue(accessibilityValue)
+        .accessibilityHint(accessibilityHint)
     }
 
     private var mixTitle: String {
         source == .netease ? "每日推荐" : "为你推荐"
     }
-}
 
-private enum RadioPlaylistPlaybackPhase: Equatable {
-    case idle
-    case loading
-    case failed(String)
-}
-
-private struct RadioRemotePlaylistCard: View {
-    let playlist: MusicPlaylistSnapshot
-    let playPlaylist: (MusicPlaylistSnapshot) async throws -> Void
-    @State private var phase: RadioPlaylistPlaybackPhase = .idle
-
-    var body: some View {
-        Button(action: startPlayback) {
-            MediaCard(
-                title: playlist.title,
-                subtitle: subtitle,
-                seed: playlist.id,
-                url: playlist.artworkURL
-            )
-        }
-        .buttonStyle(.plain)
-        .disabled(phase == .loading)
-        .accessibilityLabel(accessibilityLabel)
-        .accessibilityHint("加载歌单曲目并从头播放")
-        .help(helpText)
+    private var playbackState: MediaCardPlaybackState {
+        guard isCurrent else { return .idle }
+        if player.isResolving { return .loading }
+        return player.isPlaying ? .playing : .paused
     }
 
-    private var subtitle: String {
-        switch phase {
-        case .loading:
-            "正在加载歌曲…"
-        case .failed:
-            "播放失败，点击重试"
-        case .idle:
-            playlist.subtitle.isEmpty
-                ? "\(playlist.trackCount) 首 · \(playlist.source.displayName)"
-                : playlist.subtitle
+    private var isCurrent: Bool {
+        guard tracks.count == player.queue.count,
+              let currentTrack = player.currentTrack,
+              tracks.contains(where: { matches($0, currentTrack) }) else {
+            return false
+        }
+
+        return zip(tracks, player.queue).allSatisfy { pair in
+            matches(pair.0, pair.1)
+        }
+    }
+
+    private func matches(_ lhs: Track, _ rhs: Track) -> Bool {
+        lhs.source == rhs.source && lhs.playbackID == rhs.playbackID
+    }
+
+    private func playbackAction() {
+        guard isCurrent else {
+            play()
+            return
+        }
+
+        if !player.isPlaying, player.progress >= 0.999 {
+            play()
+        } else {
+            player.toggle()
         }
     }
 
     private var accessibilityLabel: String {
-        switch phase {
-        case .loading: "正在加载歌单\(playlist.title)"
-        case .idle, .failed: "播放歌单\(playlist.title)"
+        playbackState.isPlaying
+            ? "暂停\(mixTitle)"
+            : "播放\(mixTitle)，共\(tracks.count)首"
+    }
+
+    private var accessibilityValue: String {
+        switch playbackState {
+        case .idle: "未播放"
+        case .loading: "正在加载"
+        case .playing: "正在播放"
+        case .paused: "已暂停"
         }
     }
 
-    private var helpText: String {
-        if case .failed(let message) = phase { return message }
-        return "播放\(playlist.title)"
-    }
-
-    private func startPlayback() {
-        guard phase != .loading else { return }
-        phase = .loading
-        Task {
-            do {
-                try await playPlaylist(playlist)
-                phase = .idle
-            } catch is CancellationError {
-                phase = .idle
-            } catch {
-                phase = .failed(error.localizedDescription)
-            }
-        }
+    private var accessibilityHint: String {
+        playbackState.isPlaying
+            ? "暂停播放"
+            : "播放\(source.displayName)推荐队列"
     }
 }

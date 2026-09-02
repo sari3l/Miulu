@@ -448,7 +448,7 @@ struct PlaylistTrackMetadataRow: View {
                 .buttonStyle(.plain)
                 .focused($isArtworkControlFocused)
                 .opacity(showsPlaybackButton ? 1 : 0)
-                .allowsHitTesting(isHovering)
+                .allowsHitTesting(showsPlaybackButton)
                 .accessibilityLabel(
                     isCurrent && isPlaying ? "暂停\(name)" : "播放\(name)"
                 )
@@ -467,7 +467,11 @@ struct PlaylistTrackMetadataRow: View {
     }
 
     private var showsPlaybackButton: Bool {
+#if os(macOS)
         isHovering || isArtworkControlFocused
+#else
+        true
+#endif
     }
 
     private func playbackButtonAction() {
@@ -502,7 +506,7 @@ struct PlaylistTrackMetadataRow: View {
     }
 }
 
-private struct AnimatedNowPlayingWaveform: View {
+struct AnimatedNowPlayingWaveform: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {

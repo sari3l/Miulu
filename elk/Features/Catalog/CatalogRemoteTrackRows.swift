@@ -1,11 +1,14 @@
 import SwiftData
 import SwiftUI
+
 struct LocalTopTracksSection: View {
     let title: String
     let tracks: [Track]
     let destination: Route
 
     var body: some View {
+        let visibleTracks = tracks.prefix(24)
+
         VStack(alignment: .leading, spacing: 12) {
             NavigationLink(value: destination) {
                 SectionTitleLabel(title: title)
@@ -18,8 +21,16 @@ struct LocalTopTracksSection: View {
                     rows: Array(repeating: GridItem(.fixed(58), spacing: 6), count: 3),
                     spacing: 18
                 ) {
-                    ForEach(tracks.prefix(24)) { track in
-                        LocalCompactTrackCell(track: track, playbackQueue: tracks)
+                    ForEach(visibleTracks.enumerated(), id: \.element.localID) { index, track in
+                        TrackRow(
+                            track: track,
+                            playbackQueue: tracks,
+                            presentation: .compact,
+                            showsBottomSeparator: showsSeparator(
+                                after: index,
+                                itemCount: visibleTracks.count
+                            )
+                        )
                             .frame(width: 330)
                     }
                 }
@@ -27,6 +38,10 @@ struct LocalTopTracksSection: View {
                 .padding(.bottom, 4)
             }
         }
+    }
+
+    private func showsSeparator(after index: Int, itemCount: Int) -> Bool {
+        index % 3 < 2 && index + 1 < itemCount
     }
 }
 
@@ -36,6 +51,8 @@ struct CatalogTopTracksSection: View {
     let destination: Route
 
     var body: some View {
+        let visibleTracks = tracks.prefix(24)
+
         VStack(alignment: .leading, spacing: 12) {
             NavigationLink(value: destination) {
                 SectionTitleLabel(title: title)
@@ -48,8 +65,16 @@ struct CatalogTopTracksSection: View {
                     rows: Array(repeating: GridItem(.fixed(58), spacing: 6), count: 3),
                     spacing: 18
                 ) {
-                    ForEach(tracks.prefix(24)) { track in
-                        CatalogCompactTrackCell(track: track)
+                    ForEach(visibleTracks.enumerated(), id: \.element.id) { index, track in
+                        RemoteTrackRow(
+                            result: track,
+                            playbackQueue: tracks,
+                            presentation: .compact,
+                            showsBottomSeparator: showsSeparator(
+                                after: index,
+                                itemCount: visibleTracks.count
+                            )
+                        )
                             .frame(width: 330)
                     }
                 }
@@ -57,6 +82,10 @@ struct CatalogTopTracksSection: View {
                 .padding(.bottom, 4)
             }
         }
+    }
+
+    private func showsSeparator(after index: Int, itemCount: Int) -> Bool {
+        index % 3 < 2 && index + 1 < itemCount
     }
 }
 
@@ -72,91 +101,6 @@ private struct SectionTitleLabel: View {
                 .foregroundStyle(.secondary)
         }
         .contentShape(Rectangle())
-    }
-}
-
-private struct LocalCompactTrackCell: View {
-    let track: Track
-    let playbackQueue: [Track]
-
-    @Environment(PlayerController.self) private var player
-    @Environment(\.modelContext) private var modelContext
-
-    var body: some View {
-        Button {
-            player.play(track, in: playbackQueue, context: modelContext)
-        } label: {
-            HStack(spacing: 10) {
-                ArtworkView(
-                    seed: track.coverSeed,
-                    url: track.coverURL,
-                    cornerRadius: 5,
-                    showsNote: false,
-                    targetSize: 54
-                )
-                .frame(width: 52, height: 52)
-
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(track.name)
-                        .font(.subheadline.weight(.semibold))
-                        .lineLimit(1)
-                    Text(track.albumName.isEmpty ? track.artistName : track.albumName)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("播放\(track.name)")
-    }
-}
-
-private struct CatalogCompactTrackCell: View {
-    let track: MusicTrackSnapshot
-
-    @Environment(PlayerController.self) private var player
-    @Environment(\.modelContext) private var modelContext
-
-    var body: some View {
-        Button(action: play) {
-            HStack(spacing: 10) {
-                ArtworkView(
-                    seed: track.id,
-                    url: track.artworkReference,
-                    cornerRadius: 5,
-                    showsNote: false,
-                    targetSize: 54
-                )
-                .frame(width: 52, height: 52)
-
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(track.title)
-                        .font(.subheadline.weight(.semibold))
-                        .lineLimit(1)
-                    Text(track.album.isEmpty ? track.artistName : track.album)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("播放\(track.title)")
-    }
-
-    private func play() {
-        do {
-            let imported = try CatalogSearchImporter.track(from: track, in: modelContext)
-            try modelContext.save()
-            player.play(imported, context: modelContext)
-        } catch {
-            modelContext.rollback()
-        }
     }
 }
 
@@ -271,8 +215,11 @@ struct CatalogAlbumTrackRow: View {
 
     @ViewBuilder
     private var contextMenu: some View {
-        Button(action: play) {
-            Label("播放", systemImage: "play.fill")
+        Button(action: togglePlayback) {
+            Label(
+                isCurrent && player.isPlaying ? "暂停" : "播放",
+                systemImage: isCurrent && player.isPlaying ? "pause.fill" : "play.fill"
+            )
         }
 
         Button(action: playNext) {
@@ -334,7 +281,11 @@ struct CatalogAlbumTrackRow: View {
 
     private func togglePlayback() {
         if isCurrent {
-            player.toggle()
+            if !player.isPlaying, player.progress >= 0.999 {
+                player.restartCurrentTrack()
+            } else {
+                player.toggle()
+            }
         } else {
             play()
         }

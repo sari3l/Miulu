@@ -1,5 +1,6 @@
 import SwiftData
 import SwiftUI
+
 struct ArtistHeroHeader: View {
     let name: String
     let artworkSeed: String
@@ -136,9 +137,9 @@ struct RelatedArtistsSection: View {
                             .buttonStyle(.plain)
                         }
                     }
-                    .padding(.horizontal, 20)
                     .padding(.bottom, 8)
                 }
+                .padding(.horizontal, 20)
             }
             .padding(.vertical, 20)
             .frame(maxWidth: .infinity, alignment: .leading)

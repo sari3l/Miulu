@@ -24,6 +24,15 @@ enum LyricsState: Equatable {
 
 struct PlaybackQueueOrigin: Equatable, Sendable {
     let playlistLocalID: UUID?
+    let remotePlaylistID: String?
+
+    init(
+        playlistLocalID: UUID? = nil,
+        remotePlaylistID: String? = nil
+    ) {
+        self.playlistLocalID = playlistLocalID
+        self.remotePlaylistID = remotePlaylistID
+    }
 }
 
 struct SessionPlaybackHistoryEvent: Identifiable {
@@ -196,6 +205,10 @@ final class PlayerController {
         queueOrigin?.playlistLocalID
     }
 
+    var queueOriginRemotePlaylistID: String? {
+        queueOrigin?.remotePlaylistID
+    }
+
     func toggleLyrics() {
         if inspector == .lyrics, isInspectorPresented {
             isInspectorPresented = false
@@ -260,7 +273,8 @@ final class PlayerController {
         _ track: Track,
         in queue: [Track] = [],
         context: ModelContext,
-        originPlaylist: Playlist? = nil
+        originPlaylist: Playlist? = nil,
+        originRemotePlaylistID: String? = nil
     ) {
         modelContext = context
         transitionCurrentTrack(to: track)
@@ -268,7 +282,9 @@ final class PlayerController {
         if queue.isEmpty {
             self.queue = [track]
             queueIndex = 0
-            queueOrigin = PlaybackQueueOrigin(playlistLocalID: nil)
+            queueOrigin = PlaybackQueueOrigin(
+                remotePlaylistID: originRemotePlaylistID
+            )
             startPlayback()
             return
         }
@@ -280,7 +296,10 @@ final class PlayerController {
             self.queue.insert(track, at: 0)
             queueIndex = 0
         }
-        queueOrigin = PlaybackQueueOrigin(playlistLocalID: originPlaylist?.localID)
+        queueOrigin = PlaybackQueueOrigin(
+            playlistLocalID: originPlaylist?.localID,
+            remotePlaylistID: originRemotePlaylistID
+        )
         startPlayback()
     }
 

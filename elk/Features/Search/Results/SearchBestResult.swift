@@ -136,6 +136,7 @@ struct BestSearchResultCard: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
+            .layoutPriority(1)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.trailing, 24)
         }

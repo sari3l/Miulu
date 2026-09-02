@@ -1,4 +1,5 @@
 import SwiftUI
+
 struct CatalogArtistDetailView: View {
     let artist: MusicArtistSnapshot
 
@@ -10,18 +11,10 @@ struct CatalogArtistDetailView: View {
     @State private var matchingAlbums: [MusicAlbumSnapshot] = []
     @State private var relatedArtists: [RelatedArtistItem] = []
     @State private var loadedArtworkURL: String?
-    @State private var detailPageTrackIDs: Set<MusicTrackSnapshot.ID> = []
-    @State private var detailPageAlbumIDs: Set<MusicAlbumSnapshot.ID> = []
-    @State private var nextPage = 1
-    @State private var hasMore = true
     @State private var hasLoadedInitialPage = false
     @State private var isLoading = false
     @State private var errorMessage: String?
     @State private var requestGeneration = UUID()
-    @State private var loadTask: Task<Void, Never>?
-    @State private var isUserScrolling = false
-    @State private var scrollInteraction = 0
-    @State private var lastPagingInteraction = 0
     @State private var heroHeight: CGFloat = 0
 
     private var artworkURL: String? { loadedArtworkURL ?? artist.artworkURL }
@@ -75,7 +68,8 @@ struct CatalogArtistDetailView: View {
 
                     CatalogAlbumGridSection(
                         title: "代表专辑",
-                        albums: Array(matchingAlbums.prefix(4))
+                        albums: Array(matchingAlbums.prefix(4)),
+                        sourceTracks: matchingTracks
                     )
 
                     Shelf(
@@ -88,15 +82,10 @@ struct CatalogArtistDetailView: View {
                             route
                         )
                     ) { album in
-                        NavigationLink(value: Route.catalogAlbum(album)) {
-                            MediaCard(
-                                title: album.title,
-                                subtitle: album.artistNames.joined(separator: " / "),
-                                seed: album.id.providerID,
-                                url: album.artworkURL
-                            )
-                        }
-                        .buttonStyle(.plain)
+                        CatalogPlayableAlbumCard(
+                            album: album,
+                            sourceTracks: matchingTracks
+                        )
                     }
 
                     RelatedArtistsSection(
@@ -105,16 +94,7 @@ struct CatalogArtistDetailView: View {
                     )
                     .background(RelatedArtistsSection.backgroundColor)
                 }
-
-                if !showsCenteredState {
-                    paginationStatus
-                }
             }
-#if os(macOS)
-            .padding(.bottom, 18)
-#else
-            .padding(.vertical, 18)
-#endif
         }
         .overlay {
             if let centeredErrorMessage {
@@ -134,24 +114,6 @@ struct CatalogArtistDetailView: View {
                 .allowsHitTesting(false)
             }
         }
-        .onScrollGeometryChange(for: Bool.self) { geometry in
-            geometry.visibleRect.maxY >= geometry.contentSize.height - 480
-        } action: { _, nearBottom in
-            if nearBottom, isUserScrolling {
-                requestNextPageForCurrentScroll()
-            }
-        }
-        .onScrollPhaseChange { oldPhase, newPhase, context in
-            if newPhase.isScrolling, !oldPhase.isScrolling {
-                scrollInteraction += 1
-            }
-            isUserScrolling = newPhase.isScrolling
-            if context.geometry.visibleRect.maxY
-                >= context.geometry.contentSize.height - 480,
-               oldPhase.isScrolling || newPhase.isScrolling {
-                requestNextPageForCurrentScroll()
-            }
-        }
 #if os(macOS)
         .ignoresSafeArea(.container, edges: .top)
         .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
@@ -161,8 +123,6 @@ struct CatalogArtistDetailView: View {
             await reload()
         }
         .onDisappear {
-            loadTask?.cancel()
-            loadTask = nil
             requestGeneration = UUID()
             isLoading = false
         }
@@ -199,33 +159,10 @@ struct CatalogArtistDetailView: View {
         centeredErrorMessage != nil || showsCenteredEmptyState
     }
 
-    @ViewBuilder
-    private var paginationStatus: some View {
-        if hasLoadedInitialPage, let errorMessage {
-            VStack(spacing: 10) {
-                Label(errorMessage, systemImage: "exclamationmark.triangle")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                retryButton
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.horizontal, 20)
-        } else if hasLoadedInitialPage, isLoading {
-            ProgressView("正在加载更多…")
-                .controlSize(.small)
-                .frame(maxWidth: .infinity)
-        } else if hasLoadedInitialPage, hasMore {
-            Button("加载更多") {
-                startNextPageLoad()
-            }
-            .buttonStyle(.borderless)
-            .frame(maxWidth: .infinity)
-        }
-    }
-
     private var retryButton: some View {
         Button("重试加载") {
-            startNextPageLoad()
+            let generation = requestGeneration
+            Task { await loadInitialPage(generation: generation) }
         }
         .buttonStyle(.bordered)
         .disabled(isLoading)
@@ -233,9 +170,6 @@ struct CatalogArtistDetailView: View {
 
     @MainActor
     private func reload() async {
-        loadTask?.cancel()
-        loadTask = nil
-
         let generation = UUID()
         requestGeneration = generation
         catalogTracks = []
@@ -245,47 +179,20 @@ struct CatalogArtistDetailView: View {
         matchingAlbums = []
         relatedArtists = []
         loadedArtworkURL = nil
-        detailPageTrackIDs = []
-        detailPageAlbumIDs = []
-        nextPage = 1
-        hasMore = true
         hasLoadedInitialPage = false
         isLoading = false
         errorMessage = nil
-        isUserScrolling = false
-        scrollInteraction = 0
-        lastPagingInteraction = 0
 
         seedFromCurrentSearch()
 
-        await loadNextPage(generation: generation)
+        await loadInitialPage(generation: generation)
     }
 
     @MainActor
-    private func startNextPageLoad() {
-        guard hasMore, !isLoading else { return }
-        let generation = requestGeneration
-        loadTask?.cancel()
-        loadTask = Task { @MainActor in
-            await loadNextPage(generation: generation)
-        }
-    }
-
-    @MainActor
-    private func requestNextPageForCurrentScroll() {
-        guard scrollInteraction != lastPagingInteraction,
-              hasMore,
-              !isLoading else { return }
-        lastPagingInteraction = scrollInteraction
-        startNextPageLoad()
-    }
-
-    @MainActor
-    private func loadNextPage(generation: UUID) async {
-        guard generation == requestGeneration, hasMore, !isLoading else { return }
+    private func loadInitialPage(generation: UUID) async {
+        guard generation == requestGeneration, !isLoading else { return }
         isLoading = true
         errorMessage = nil
-        let requestedPage = nextPage
         defer {
             if generation == requestGeneration {
                 isLoading = false
@@ -296,19 +203,12 @@ struct CatalogArtistDetailView: View {
             do {
                 let content = try await search.artistContent(
                     for: artist,
-                    page: requestedPage,
+                    page: 1,
                     limit: pageSize
                 )
                 guard generation == requestGeneration,
-                      requestedPage == nextPage,
                       !Task.isCancelled else { return }
 
-                let previousTrackCount = detailPageTrackIDs.count
-                let previousAlbumCount = detailPageAlbumIDs.count
-                detailPageTrackIDs.formUnion(content.tracks.items.map(\.id))
-                detailPageAlbumIDs.formUnion(content.albums.items.map(\.id))
-                let trackProgress = detailPageTrackIDs.count > previousTrackCount
-                let albumProgress = detailPageAlbumIDs.count > previousAlbumCount
                 catalogTracks = CatalogCollectionSupport.uniqued(
                     catalogTracks + content.tracks.items,
                     by: \.id
@@ -325,9 +225,6 @@ struct CatalogArtistDetailView: View {
                 )
                 rebuildDerivedContent()
 
-                nextPage = requestedPage + 1
-                hasMore = (content.tracks.hasMore || content.albums.hasMore)
-                    && (trackProgress || albumProgress)
                 hasLoadedInitialPage = true
             } catch is CancellationError {
                 return
@@ -340,11 +237,10 @@ struct CatalogArtistDetailView: View {
 
         let page = await search.page(
             for: route,
-            number: requestedPage,
+            number: 1,
             limit: pageSize
         )
         guard generation == requestGeneration,
-              requestedPage == nextPage,
               !Task.isCancelled else { return }
         guard let page else {
             errorMessage = "没有收到音乐服务的响应"
@@ -355,16 +251,11 @@ struct CatalogArtistDetailView: View {
             return
         }
 
-        let previousTrackCount = detailPageTrackIDs.count
-        detailPageTrackIDs.formUnion(page.tracks.map(\.id))
-        let trackProgress = detailPageTrackIDs.count > previousTrackCount
         catalogTracks = CatalogCollectionSupport.uniqued(catalogTracks + page.tracks, by: \.id)
         catalogArtists = CatalogCollectionSupport.uniqued(catalogArtists + page.artists, by: \.id)
         catalogAlbums = CatalogCollectionSupport.uniqued(catalogAlbums + page.albums, by: \.id)
         rebuildDerivedContent()
 
-        nextPage = requestedPage + 1
-        hasMore = page.hasMore && trackProgress
         hasLoadedInitialPage = true
     }
 
