@@ -2,7 +2,7 @@ import Foundation
 
 /// Catalog-only Joox integration. It intentionally has no account, Keychain,
 /// login, or official playback capability.
-actor JooxMusicService: MusicCatalogDetailService {
+actor JooxMusicService: MusicCatalogDetailService, MusicCategorizedSearchSourceService {
     static let shared = JooxMusicService()
 
     nonisolated let source: CatalogSource = .joox
@@ -34,6 +34,54 @@ actor JooxMusicService: MusicCatalogDetailService {
             tracks: tracks
         )
         return tracks
+    }
+
+    func categorizedSearch(
+        _ query: String,
+        page: Int,
+        limit: Int
+    ) async throws -> MusicCategorizedSearchResults {
+        let requestedPage = max(page, 1)
+        let requestedLimit = max(limit, 1)
+        let offset = try pageOffset(page: requestedPage, pageSize: requestedLimit)
+
+        async let trackPage = catalogClient.search(query)
+        async let albumPage = searchAlbumsIfAvailable(query)
+        async let artistPage = searchArtistsIfAvailable(query)
+        let (trackResponse, albumResponse, artistResponse) = try await (
+            trackPage,
+            albumPage,
+            artistPage
+        )
+        let tracks = trackResponse.tracks
+            .dropFirst(offset)
+            .prefix(requestedLimit)
+            .map(mapTrack)
+        let artists = artistResponse.map {
+            $0.artists
+                .dropFirst(offset)
+                .prefix(requestedLimit)
+                .map(mapArtist)
+        }
+        let albums = albumResponse.map {
+            $0.albums
+                .dropFirst(offset)
+                .prefix(requestedLimit)
+                .map(mapAlbum)
+        }
+        CatalogResponseDiagnostics.mappedSearch(
+            source: .joox,
+            page: requestedPage,
+            tracks: tracks
+        )
+        return MusicCategorizedSearchResults(
+            tracks: tracks,
+            artists: artists,
+            albums: albums,
+            trackHasMore: tracks.count >= requestedLimit,
+            artistHasMore: artists.map { $0.count >= requestedLimit },
+            albumHasMore: albums.map { $0.count >= requestedLimit }
+        )
     }
 
     func albumTracks(
@@ -141,7 +189,8 @@ actor JooxMusicService: MusicCatalogDetailService {
         MusicArtistSnapshot(
             source: .joox,
             providerID: item.id,
-            name: item.name
+            name: item.name,
+            artworkURL: item.artworkURL
         )
     }
 
@@ -158,6 +207,30 @@ actor JooxMusicService: MusicCatalogDetailService {
     private func hasMore(nextIndex: Int?, totalCount: Int) -> Bool {
         guard let nextIndex else { return false }
         return nextIndex < totalCount
+    }
+
+    private func searchAlbumsIfAvailable(
+        _ query: String
+    ) async throws -> JooxAlbumSearchPage? {
+        do {
+            return try await catalogClient.searchAlbums(query)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            return nil
+        }
+    }
+
+    private func searchArtistsIfAvailable(
+        _ query: String
+    ) async throws -> JooxArtistSearchPage? {
+        do {
+            return try await catalogClient.searchArtists(query)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            return nil
+        }
     }
 
     private func pageOffset(page: Int, pageSize: Int) throws -> Int {

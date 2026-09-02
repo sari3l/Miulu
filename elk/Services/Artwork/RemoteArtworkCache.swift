@@ -45,10 +45,12 @@ actor RemoteArtworkCache {
 
     private let session: URLSession
     private let cacheDirectory: URL
+    private let diskLocation: ElkCacheDisk.Location
     private let requestGate: ArtworkRequestGate
     private let memory = NSCache<NSURL, NSData>()
-    private var inFlight: [URL: Task<Data, Error>] = [:]
+    private var inFlight: [URL: RemoteArtworkInFlight] = [:]
     private var failedUntil: [URL: Date] = [:]
+    private var generation = UUID()
 
     init(
         session: URLSession? = nil,
@@ -56,7 +58,13 @@ actor RemoteArtworkCache {
         maximumConcurrentRequests: Int = 4
     ) {
         self.session = session ?? Self.makeSession()
-        self.cacheDirectory = cacheDirectory ?? Self.defaultCacheDirectory()
+        if let cacheDirectory {
+            self.cacheDirectory = cacheDirectory
+            self.diskLocation = .custom(cacheDirectory)
+        } else {
+            self.cacheDirectory = Self.defaultCacheDirectory()
+            self.diskLocation = .standard(.remoteArtwork)
+        }
         self.requestGate = ArtworkRequestGate(limit: maximumConcurrentRequests)
         memory.countLimit = 160
         memory.totalCostLimit = 160 * 1_024 * 1_024
@@ -86,15 +94,16 @@ actor RemoteArtworkCache {
             failedUntil[url] = nil
         }
 
-        let task: Task<Data, Error>
+        let pending: RemoteArtworkInFlight
         if let existing = inFlight[url] {
-            task = existing
+            pending = existing
         } else {
             let session = session
             let gate = requestGate
-            task = Task {
+            let task = Task {
                 await gate.acquire()
                 do {
+                    try Task.checkCancellation()
                     let downloaded = try await Self.downloadAndValidate(
                         from: url,
                         session: session
@@ -106,29 +115,59 @@ actor RemoteArtworkCache {
                     throw error
                 }
             }
-            inFlight[url] = task
+            pending = RemoteArtworkInFlight(
+                id: UUID(),
+                generation: generation,
+                task: task
+            )
+            inFlight[url] = pending
         }
 
         do {
-            let downloaded = try await task.value
-            inFlight[url] = nil
-            failedUntil[url] = nil
-            memory.setObject(
-                downloaded as NSData,
-                forKey: url as NSURL,
-                cost: downloaded.count
-            )
-            persist(downloaded, forKey: key)
+            let downloaded = try await pending.task.value
+            guard generation == pending.generation else {
+                throw CancellationError()
+            }
+            if isCurrent(pending, for: url) {
+                inFlight[url] = nil
+                failedUntil[url] = nil
+                memory.setObject(
+                    downloaded as NSData,
+                    forKey: url as NSURL,
+                    cost: downloaded.count
+                )
+                persist(downloaded, forKey: key)
+            }
             try Task.checkCancellation()
             return downloaded
         } catch is CancellationError {
-            inFlight[url] = nil
+            if isCurrent(pending, for: url) {
+                inFlight[url] = nil
+            }
             throw CancellationError()
         } catch {
-            inFlight[url] = nil
-            failedUntil[url] = Date.now.addingTimeInterval(Self.negativeCacheDuration)
+            if isCurrent(pending, for: url) {
+                inFlight[url] = nil
+                failedUntil[url] = Date.now.addingTimeInterval(Self.negativeCacheDuration)
+            }
             throw error
         }
+    }
+
+    func diskUsage() throws -> Int64 {
+        try ElkCacheDisk.usage(at: diskLocation)
+    }
+
+    func clear() throws {
+        generation = UUID()
+        let pending = Array(inFlight.values)
+        inFlight.removeAll(keepingCapacity: false)
+        failedUntil.removeAll(keepingCapacity: false)
+        memory.removeAllObjects()
+        for request in pending {
+            request.task.cancel()
+        }
+        try ElkCacheDisk.removeContents(at: diskLocation)
     }
 
     func prefetch(_ urls: [URL], maxConcurrent: Int = 3) async {
@@ -176,6 +215,10 @@ actor RemoteArtworkCache {
             ofItemAtPath: fileURL.path
         )
         return data
+    }
+
+    private func isCurrent(_ pending: RemoteArtworkInFlight, for url: URL) -> Bool {
+        generation == pending.generation && inFlight[url]?.id == pending.id
     }
 
     private func persist(_ data: Data, forKey key: String) {
@@ -339,8 +382,7 @@ actor RemoteArtworkCache {
 
     private static func defaultCacheDirectory() -> URL {
         let fileManager = FileManager.default
-        let root = fileManager.urls(for: .cachesDirectory, in: .userDomainMask).first
-            ?? fileManager.temporaryDirectory
+        let root = fileManager.urls(for: .cachesDirectory, in: .userDomainMask).first!
         return root
             .appendingPathComponent("elk", isDirectory: true)
             .appendingPathComponent("RemoteArtwork", isDirectory: true)
@@ -379,4 +421,10 @@ nonisolated private struct RemoteArtworkDiskEntry {
     let url: URL
     let size: Int
     let lastAccessedAt: Date
+}
+
+nonisolated private struct RemoteArtworkInFlight: Sendable {
+    let id: UUID
+    let generation: UUID
+    let task: Task<Data, Error>
 }

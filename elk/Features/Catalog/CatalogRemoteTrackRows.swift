@@ -167,10 +167,10 @@ struct CatalogAlbumTrackRow: View {
 
     @Environment(PlayerController.self) private var player
     @Environment(LibraryCollectionStore.self) private var library
+    @Environment(TrackRowHoverState.self) private var hoverState
     @Environment(\.modelContext) private var modelContext
     @Query private var importedTracks: [Track]
     @Query(sort: \Playlist.name) private var playlists: [Playlist]
-    @State private var isHovering = false
     @State private var errorMessage = ""
     @State private var isShowingError = false
 
@@ -217,7 +217,16 @@ struct CatalogAlbumTrackRow: View {
                 )
         }
         .contentShape(Rectangle())
-        .onHover { isHovering = $0 }
+        .onHover { hovering in
+            if hovering {
+                hoverState.setHovered(hoverID)
+            } else {
+                hoverState.clearHovered(hoverID)
+            }
+        }
+        .onDisappear {
+            hoverState.clearHovered(hoverID)
+        }
         .contextMenu { contextMenu }
         .alert("操作失败", isPresented: $isShowingError) {
             Button("好", role: .cancel) {}
@@ -229,6 +238,14 @@ struct CatalogAlbumTrackRow: View {
     private var isCurrent: Bool {
         player.currentTrack?.source == track.source
             && player.currentTrack?.playbackID == track.playbackID
+    }
+
+    private var hoverID: TrackRowHoverID {
+        .remoteTrack(track.id)
+    }
+
+    private var isHovering: Bool {
+        hoverState.isHovered(hoverID)
     }
 
     private var actionsMenuButton: some View {

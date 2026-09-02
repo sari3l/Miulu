@@ -4,16 +4,70 @@ import SwiftUI
 
 enum DesktopLyricsPreference {
     static let storageKey = "elk.desktopLyrics.enabled.v1"
+    static let lineModeStorageKey = "elk.desktopLyrics.lineMode.v1"
+    static let twoLineAlignmentStorageKey = "elk.desktopLyrics.twoLineAlignment.v1"
+    static let backgroundOpacityStorageKey = "elk.desktopLyrics.backgroundOpacity.v1"
+    static let horizontalPositionStorageKey = "elk.desktopLyrics.position.x.v1"
+    static let verticalPositionStorageKey = "elk.desktopLyrics.position.y.v1"
+
+    static let defaultBackgroundOpacity = 0.62
+    static let backgroundOpacityRange = 0.0...0.85
+
+    static func clampedBackgroundOpacity(_ opacity: Double) -> Double {
+        guard opacity.isFinite else { return defaultBackgroundOpacity }
+        return min(max(opacity, backgroundOpacityRange.lowerBound), backgroundOpacityRange.upperBound)
+    }
+}
+
+enum DesktopLyricsLineMode: String, CaseIterable, Identifiable, Sendable {
+    case single
+    case twoLines
+
+    var id: Self { self }
+
+    var label: String {
+        switch self {
+        case .single: "单行"
+        case .twoLines: "双行"
+        }
+    }
+}
+
+enum DesktopLyricsTwoLineAlignment: String, CaseIterable, Identifiable, Sendable {
+    case split
+    case leading
+    case center
+    case trailing
+
+    var id: Self { self }
+
+    var label: String {
+        switch self {
+        case .split: "两侧对齐"
+        case .leading: "左对齐"
+        case .center: "居中"
+        case .trailing: "右对齐"
+        }
+    }
+}
+
+private enum DesktopLyricsPanelMetrics {
+    static let cornerRadius: CGFloat = 16
+    static let minimumWidth: CGFloat = 250
+    static let maximumWidth: CGFloat = 720
+    static let safeScreenMargin: CGFloat = 18
+    static let centerSnapDistance: CGFloat = 8
+    static let defaultHorizontalPosition = 0.5
+    static let defaultVerticalPosition = 0.88
 }
 
 @MainActor
-final class DesktopLyricsPanelController: NSObject, NSWindowDelegate {
-    private static let frameAutosaveName = "ElkDesktopLyricsPanel"
-    private static let defaultSize = CGSize(width: 660, height: 118)
-
+final class DesktopLyricsPanelController: NSObject {
     private let player: PlayerController
     private var panel: DesktopLyricsPanel?
     private var screenParametersObserver: NSObjectProtocol?
+    private var activeSpaceObserver: NSObjectProtocol?
+    private var displayIdentifier: NSNumber?
 
     init(player: PlayerController) {
         self.player = player
@@ -23,6 +77,9 @@ final class DesktopLyricsPanelController: NSObject, NSWindowDelegate {
     deinit {
         if let screenParametersObserver {
             NotificationCenter.default.removeObserver(screenParametersObserver)
+        }
+        if let activeSpaceObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(activeSpaceObserver)
         }
     }
 
@@ -40,55 +97,58 @@ final class DesktopLyricsPanelController: NSObject, NSWindowDelegate {
 
     private func show() {
         let panel = panel ?? makePanel()
-        constrainToVisibleScreen(panel)
+        updatePanelFrame(panel)
+        panel.startMousePassthroughMonitoring()
         panel.orderFrontRegardless()
     }
 
     private func hide() {
+        panel?.stopMousePassthroughMonitoring()
         panel?.orderOut(nil)
     }
 
-    private func disable() {
-        UserDefaults.standard.set(false, forKey: DesktopLyricsPreference.storageKey)
-        hide()
-    }
-
     private func makePanel() -> DesktopLyricsPanel {
+        let targetScreen = NSScreen.main ?? NSScreen.screens.first
+        displayIdentifier = targetScreen?.desktopLyricsDisplayIdentifier
+        let initialFrame = targetScreen?.visibleFrame
+            ?? NSRect(x: 0, y: 0, width: 1, height: 1)
         let panel = DesktopLyricsPanel(
-            contentRect: NSRect(origin: .zero, size: Self.defaultSize),
+            contentRect: initialFrame,
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
         )
-        panel.delegate = self
         panel.backgroundColor = .clear
         panel.isOpaque = false
         panel.hasShadow = false
         panel.isFloatingPanel = true
         panel.hidesOnDeactivate = false
         panel.becomesKeyOnlyIfNeeded = true
-        panel.isMovableByWindowBackground = true
+        panel.isMovable = false
+        panel.isMovableByWindowBackground = false
         panel.isReleasedWhenClosed = false
         panel.level = .floating
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        panel.collectionBehavior = [
+            .canJoinAllSpaces,
+            .stationary,
+            .fullScreenAuxiliary,
+            .fullScreenDisallowsTiling,
+        ]
         panel.animationBehavior = .utilityWindow
 
-        let rootView = AppThemeContainer(drawsBackground: false) {
-            DesktopLyricsPanelView { [weak self] in
-                self?.disable()
+        let rootView = DesktopLyricsPanelView(
+            onInteractiveRegionChange: { [weak panel] interactiveRegion in
+                panel?.interactiveRegion = interactiveRegion
+            },
+            onDraggingChange: { [weak panel] isDragging in
+                panel?.isDraggingLyrics = isDragging
             }
-        }
-        .environment(player)
+        )
+            .environment(player)
         let hostingView = NSHostingView(rootView: rootView)
         hostingView.wantsLayer = true
         hostingView.layer?.backgroundColor = NSColor.clear.cgColor
         panel.contentView = hostingView
-
-        let restoredFrame = panel.setFrameUsingName(Self.frameAutosaveName)
-        panel.setFrameAutosaveName(Self.frameAutosaveName)
-        if !restoredFrame {
-            placeAtDefaultPosition(panel)
-        }
 
         screenParametersObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification,
@@ -97,7 +157,20 @@ final class DesktopLyricsPanelController: NSObject, NSWindowDelegate {
         ) { [weak self, weak panel] _ in
             MainActor.assumeIsolated {
                 guard let self, let panel else { return }
-                self.constrainToVisibleScreen(panel)
+                self.updatePanelFrame(panel)
+            }
+        }
+        activeSpaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.activeSpaceDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self, weak panel] _ in
+            MainActor.assumeIsolated {
+                guard let self, let panel else { return }
+                self.updatePanelFrame(panel)
+                if panel.isVisible {
+                    panel.orderFrontRegardless()
+                }
             }
         }
 
@@ -105,99 +178,278 @@ final class DesktopLyricsPanelController: NSObject, NSWindowDelegate {
         return panel
     }
 
-    private func placeAtDefaultPosition(_ panel: NSPanel) {
-        guard let visibleFrame = NSScreen.main?.visibleFrame else { return }
-        let origin = NSPoint(
-            x: visibleFrame.midX - panel.frame.width / 2,
-            y: visibleFrame.minY + 72
-        )
-        panel.setFrameOrigin(origin)
-    }
-
-    private func constrainToVisibleScreen(_ panel: NSPanel) {
+    private func updatePanelFrame(_ panel: DesktopLyricsPanel) {
         let screens = NSScreen.screens
         guard !screens.isEmpty else { return }
-        let targetScreen = panel.screen
-            ?? screens.max { lhs, rhs in
-                lhs.visibleFrame.intersection(panel.frame).area
-                    < rhs.visibleFrame.intersection(panel.frame).area
-            }
-            ?? screens[0]
-        let visibleFrame = targetScreen.visibleFrame
-        let maximumX = max(visibleFrame.minX, visibleFrame.maxX - panel.frame.width)
-        let maximumY = max(visibleFrame.minY, visibleFrame.maxY - panel.frame.height)
-        let origin = NSPoint(
-            x: min(max(panel.frame.minX, visibleFrame.minX), maximumX),
-            y: min(max(panel.frame.minY, visibleFrame.minY), maximumY)
-        )
-        if origin != panel.frame.origin {
-            panel.setFrameOrigin(origin)
+        let targetScreen = screens.first {
+            $0.desktopLyricsDisplayIdentifier == displayIdentifier
         }
+            ?? panel.screen
+            ?? NSScreen.main
+            ?? screens[0]
+        displayIdentifier = targetScreen.desktopLyricsDisplayIdentifier
+        if panel.frame != targetScreen.visibleFrame {
+            panel.setFrame(targetScreen.visibleFrame, display: false)
+        }
+        panel.refreshMousePassthrough()
     }
 }
 
 private final class DesktopLyricsPanel: NSPanel {
+    var interactiveRegion: CGRect? {
+        didSet { refreshMousePassthrough() }
+    }
+
+    private var localMouseMonitor: Any?
+    private var globalMouseMonitor: Any?
+    var isDraggingLyrics = false {
+        didSet {
+            guard isDraggingLyrics != oldValue else { return }
+            refreshMousePassthrough()
+        }
+    }
+
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
+
+    deinit {
+        stopMousePassthroughMonitoring()
+    }
+
+    func startMousePassthroughMonitoring() {
+        guard localMouseMonitor == nil, globalMouseMonitor == nil else { return }
+        let eventMask: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseUp]
+        localMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: eventMask) {
+            [weak self] event in
+            MainActor.assumeIsolated {
+                self?.refreshMousePassthrough()
+            }
+            return event
+        }
+        globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: eventMask) {
+            [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.refreshMousePassthrough()
+            }
+        }
+        refreshMousePassthrough()
+    }
+
+    func stopMousePassthroughMonitoring() {
+        if let localMouseMonitor {
+            NSEvent.removeMonitor(localMouseMonitor)
+            self.localMouseMonitor = nil
+        }
+        if let globalMouseMonitor {
+            NSEvent.removeMonitor(globalMouseMonitor)
+            self.globalMouseMonitor = nil
+        }
+        isDraggingLyrics = false
+        ignoresMouseEvents = true
+    }
+
+    func refreshMousePassthrough() {
+        let isContinuingCapturedDrag = !ignoresMouseEvents
+            && NSEvent.pressedMouseButtons & 1 != 0
+        if isDraggingLyrics || isContinuingCapturedDrag {
+            ignoresMouseEvents = false
+            return
+        }
+        guard let interactiveRegion, !interactiveRegion.isEmpty else {
+            ignoresMouseEvents = true
+            return
+        }
+        let pointInWindow = convertPoint(fromScreen: NSEvent.mouseLocation)
+        let pointInSwiftUICoordinates = NSPoint(
+            x: pointInWindow.x,
+            y: frame.height - pointInWindow.y
+        )
+        let hitPath = NSBezierPath(
+            roundedRect: interactiveRegion,
+            xRadius: DesktopLyricsPanelMetrics.cornerRadius,
+            yRadius: DesktopLyricsPanelMetrics.cornerRadius
+        )
+        let shouldIgnoreMouseEvents = !hitPath.contains(pointInSwiftUICoordinates)
+        if ignoresMouseEvents != shouldIgnoreMouseEvents {
+            ignoresMouseEvents = shouldIgnoreMouseEvents
+        }
+    }
 }
 
-private extension NSRect {
-    var area: CGFloat {
-        guard !isNull, !isInfinite else { return 0 }
-        return width * height
+private extension NSScreen {
+    var desktopLyricsDisplayIdentifier: NSNumber? {
+        deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber
     }
 }
 
 private struct DesktopLyricsPanelView: View {
-    @Environment(\.appTheme) private var theme
     @Environment(PlayerController.self) private var player
-    @State private var isHovering = false
+    @AppStorage(DesktopLyricsPreference.lineModeStorageKey)
+    private var lineMode: DesktopLyricsLineMode = .single
+    @AppStorage(DesktopLyricsPreference.twoLineAlignmentStorageKey)
+    private var twoLineAlignment: DesktopLyricsTwoLineAlignment = .split
+    @AppStorage(DesktopLyricsPreference.backgroundOpacityStorageKey)
+    private var backgroundOpacity = DesktopLyricsPreference.defaultBackgroundOpacity
+    @AppStorage(DesktopLyricsPreference.horizontalPositionStorageKey)
+    private var horizontalPosition = DesktopLyricsPanelMetrics.defaultHorizontalPosition
+    @AppStorage(DesktopLyricsPreference.verticalPositionStorageKey)
+    private var verticalPosition = DesktopLyricsPanelMetrics.defaultVerticalPosition
+    @GestureState private var dragTranslation: CGSize = .zero
+    @GestureState private var isDragging = false
+    @State private var lyricSurfaceSize = CGSize(
+        width: DesktopLyricsPanelMetrics.minimumWidth,
+        height: 80
+    )
 
-    let onClose: @MainActor () -> Void
+    let onInteractiveRegionChange: @MainActor (CGRect?) -> Void
+    let onDraggingChange: @MainActor (Bool) -> Void
 
     var body: some View {
-        HStack(spacing: 14) {
-            Image("ELKSymbolTemplate")
-                .renderingMode(.template)
-                .resizable()
-                .scaledToFit()
-                .foregroundStyle(theme.accentForeground)
-                .frame(width: 28, height: 28)
-                .accessibilityHidden(true)
+        GeometryReader { geometry in
+            lyricSurface(maximumWidth: maximumSurfaceWidth(in: geometry.size))
+                .onGeometryChange(for: CGSize.self) { proxy in
+                    proxy.size
+                } action: { newSize in
+                    if lyricSurfaceSize != newSize {
+                        lyricSurfaceSize = newSize
+                    }
+                }
+                .onGeometryChange(for: CGRect.self) { proxy in
+                    proxy.frame(in: .global)
+                } action: { interactiveRegion in
+                    onInteractiveRegionChange(interactiveRegion)
+                }
+                .position(displayedPosition(in: geometry.size))
+                .gesture(dragGesture(in: geometry.size))
+                .animation(.easeInOut(duration: 0.28), value: lyricIdentity)
+        }
+        .onDisappear {
+            onInteractiveRegionChange(nil)
+            onDraggingChange(false)
+        }
+        .onChange(of: isDragging, initial: true) { _, isDragging in
+            onDraggingChange(isDragging)
+        }
+    }
 
+    private func lyricSurface(maximumWidth: CGFloat) -> some View {
+        DesktopLyricsCapsuleLayout(
+            minimumWidth: min(DesktopLyricsPanelMetrics.minimumWidth, maximumWidth),
+            maximumWidth: maximumWidth
+        ) {
             DesktopLyricsText(
                 identity: lyricIdentity,
                 primary: primaryText,
                 secondary: secondaryText,
-                isPlaceholder: isPlaceholder
+                isPlaceholder: isPlaceholder,
+                lineMode: lineMode,
+                twoLineAlignment: twoLineAlignment
             )
-
-            Button(action: onClose) {
-                Image(systemName: "xmark")
-                    .font(.caption.weight(.bold))
-                    .frame(width: 24, height: 24)
-                    .contentShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
-            .opacity(isHovering ? 1 : 0)
-            .allowsHitTesting(isHovering)
-            .accessibilityLabel("关闭桌面歌词")
-            .help("关闭桌面歌词")
+            .padding(.horizontal, 26)
+            .padding(.vertical, 11)
         }
-        .padding(.horizontal, 18)
-        .frame(width: 660, height: 108)
+        .fixedSize()
         .background {
-            DesktopLyricsBackground(theme: theme)
+            DesktopLyricsBackground(
+                opacity: DesktopLyricsPreference.clampedBackgroundOpacity(backgroundOpacity)
+            )
         }
-        .contentShape(.rect(cornerRadius: 20))
-        .gesture(WindowDragGesture())
-        .onHover { hovering in
-            withAnimation(.easeInOut(duration: 0.16)) {
-                isHovering = hovering
+        .contentShape(
+            RoundedRectangle(
+                cornerRadius: DesktopLyricsPanelMetrics.cornerRadius,
+                style: .continuous
+            )
+        )
+    }
+
+    private func maximumSurfaceWidth(in containerSize: CGSize) -> CGFloat {
+        max(
+            1,
+            min(
+                DesktopLyricsPanelMetrics.maximumWidth,
+                containerSize.width - DesktopLyricsPanelMetrics.safeScreenMargin * 2
+            )
+        )
+    }
+
+    private func dragGesture(in containerSize: CGSize) -> some Gesture {
+        DragGesture(coordinateSpace: .global)
+            .updating($dragTranslation) { value, state, _ in
+                state = value.translation
             }
-        }
-        .padding(.vertical, 5)
+            .updating($isDragging) { _, state, _ in
+                state = true
+            }
+            .onEnded { value in
+                var destination = constrainedPosition(
+                    CGPoint(
+                        x: storedPosition(in: containerSize).x + value.translation.width,
+                        y: storedPosition(in: containerSize).y + value.translation.height
+                    ),
+                    in: containerSize
+                )
+                let center = CGPoint(x: containerSize.width / 2, y: containerSize.height / 2)
+                if abs(destination.x - center.x) <= DesktopLyricsPanelMetrics.centerSnapDistance {
+                    destination.x = center.x
+                }
+                if abs(destination.y - center.y) <= DesktopLyricsPanelMetrics.centerSnapDistance {
+                    destination.y = center.y
+                }
+                guard containerSize.width > 0, containerSize.height > 0 else { return }
+                horizontalPosition = Double(destination.x / containerSize.width)
+                verticalPosition = Double(destination.y / containerSize.height)
+            }
+    }
+
+    private func displayedPosition(in containerSize: CGSize) -> CGPoint {
+        let storedPosition = storedPosition(in: containerSize)
+        return constrainedPosition(
+            CGPoint(
+                x: storedPosition.x + dragTranslation.width,
+                y: storedPosition.y + dragTranslation.height
+            ),
+            in: containerSize
+        )
+    }
+
+    private func storedPosition(in containerSize: CGSize) -> CGPoint {
+        let horizontalFactor = horizontalPosition.isFinite
+            ? horizontalPosition
+            : DesktopLyricsPanelMetrics.defaultHorizontalPosition
+        let verticalFactor = verticalPosition.isFinite
+            ? verticalPosition
+            : DesktopLyricsPanelMetrics.defaultVerticalPosition
+        return constrainedPosition(
+            CGPoint(
+                x: containerSize.width * CGFloat(horizontalFactor),
+                y: containerSize.height * CGFloat(verticalFactor)
+            ),
+            in: containerSize
+        )
+    }
+
+    private func constrainedPosition(
+        _ proposedPosition: CGPoint,
+        in containerSize: CGSize
+    ) -> CGPoint {
+        let horizontalInset = min(
+            containerSize.width / 2,
+            lyricSurfaceSize.width / 2 + DesktopLyricsPanelMetrics.safeScreenMargin
+        )
+        let verticalInset = min(
+            containerSize.height / 2,
+            lyricSurfaceSize.height / 2 + DesktopLyricsPanelMetrics.safeScreenMargin
+        )
+        return CGPoint(
+            x: min(
+                max(proposedPosition.x, horizontalInset),
+                max(horizontalInset, containerSize.width - horizontalInset)
+            ),
+            y: min(
+                max(proposedPosition.y, verticalInset),
+                max(verticalInset, containerSize.height - verticalInset)
+            )
+        )
     }
 
     private var activeLine: LyricsLine? {
@@ -207,6 +459,10 @@ private struct DesktopLyricsPanelView: View {
 
     private var firstTimedLine: LyricsLine? {
         player.lyricsDocument?.lines.first
+    }
+
+    private var displayedLine: LyricsLine? {
+        activeLine ?? firstTimedLine
     }
 
     private var lyricIdentity: String {
@@ -224,11 +480,8 @@ private struct DesktopLyricsPanelView: View {
         case .loading:
             return "正在载入歌词…"
         case .loaded:
-            if let activeLine {
-                return activeLine.original
-            }
-            if let firstTimedLine {
-                return firstTimedLine.original
+            if let displayedLine {
+                return displayedLine.original
             }
             if let plainText = player.lyricsDocument?.plainText {
                 return plainText.firstNonemptyLine ?? track.name
@@ -242,24 +495,78 @@ private struct DesktopLyricsPanelView: View {
     }
 
     private var secondaryText: String? {
-        if let translation = activeLine?.translated, !translation.isEmpty {
-            return translation
-        }
-        guard let track = player.currentTrack else {
-            return "可在设置中随时关闭"
-        }
+        guard lineMode == .twoLines, player.currentTrack != nil else { return nil }
+
         switch player.lyricsState {
-        case .loading:
-            return track.name
+        case .loaded:
+            guard let document = player.lyricsDocument else { return nil }
+            if document.lines.isEmpty {
+                return document.translatedPlainText?.firstNonemptyLine
+                    ?? document.plainText?.secondNonemptyLine
+            }
+            if let translation = displayedLine?.translated?.trimmedNonempty {
+                return translation
+            }
+            return nextTimedLine?.original.trimmedNonempty
         case .error(let message):
-            return message
-        default:
-            return track.artistName.isEmpty ? nil : track.artistName
+            return message.trimmedNonempty
+        case .idle, .loading, .unavailable:
+            return nil
         }
     }
 
+    private var nextTimedLine: LyricsLine? {
+        guard let displayedLine,
+              let lines = player.lyricsDocument?.lines,
+              let currentIndex = lines.firstIndex(where: { $0.id == displayedLine.id })
+        else {
+            return nil
+        }
+        let nextIndex = lines.index(after: currentIndex)
+        guard nextIndex < lines.endIndex else { return nil }
+        return lines[nextIndex]
+    }
+
     private var isPlaceholder: Bool {
-        player.currentTrack == nil || activeLine == nil
+        guard player.currentTrack != nil else { return true }
+        guard case .loaded = player.lyricsState else { return true }
+        return displayedLine == nil
+            && player.lyricsDocument?.plainText?.firstNonemptyLine == nil
+    }
+}
+
+private struct DesktopLyricsCapsuleLayout: Layout {
+    let minimumWidth: CGFloat
+    let maximumWidth: CGFloat
+
+    func sizeThatFits(
+        proposal: ProposedViewSize,
+        subviews: Subviews,
+        cache: inout ()
+    ) -> CGSize {
+        guard let subview = subviews.first else { return .zero }
+        let idealSize = subview.sizeThatFits(.unspecified)
+        let proposedMaximum = proposal.width ?? maximumWidth
+        let availableWidth = min(maximumWidth, proposedMaximum)
+        let width = min(max(idealSize.width, minimumWidth), availableWidth)
+        let fittedSize = subview.sizeThatFits(
+            ProposedViewSize(width: width, height: proposal.height)
+        )
+        return CGSize(width: width, height: fittedSize.height)
+    }
+
+    func placeSubviews(
+        in bounds: CGRect,
+        proposal: ProposedViewSize,
+        subviews: Subviews,
+        cache: inout ()
+    ) {
+        guard let subview = subviews.first else { return }
+        subview.place(
+            at: CGPoint(x: bounds.midX, y: bounds.midY),
+            anchor: .center,
+            proposal: ProposedViewSize(width: bounds.width, height: bounds.height)
+        )
     }
 }
 
@@ -268,29 +575,40 @@ private struct DesktopLyricsText: View {
     let primary: String
     let secondary: String?
     let isPlaceholder: Bool
+    let lineMode: DesktopLyricsLineMode
+    let twoLineAlignment: DesktopLyricsTwoLineAlignment
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(spacing: 5) {
             Text(primary)
-                .font(.title3.weight(.semibold))
-                .foregroundStyle(isPlaceholder ? .secondary : .primary)
-                .lineLimit(2)
+                .font(.system(.title, design: .rounded, weight: .bold))
+                .foregroundStyle(.white.opacity(isPlaceholder ? 0.82 : 1))
+                .multilineTextAlignment(primaryTextAlignment)
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+                .allowsTightening(true)
+                .frame(maxWidth: .infinity, alignment: primaryFrameAlignment)
                 .contentTransition(.opacity)
+                .shadow(color: .black.opacity(0.52), radius: 3, y: 1)
 
-            if let secondary, !secondary.isEmpty {
-                Text(secondary)
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(.secondary)
+            if lineMode == .twoLines {
+                Text(secondary ?? " ")
+                    .font(.system(.body, design: .rounded, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.78))
+                    .multilineTextAlignment(secondaryTextAlignment)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .allowsTightening(true)
+                    .frame(maxWidth: .infinity, alignment: secondaryFrameAlignment)
                     .contentTransition(.opacity)
+                    .opacity(secondary == nil ? 0 : 1)
+                    .shadow(color: .black.opacity(0.46), radius: 2, y: 1)
             }
         }
-        .id(identity)
-        .transition(.opacity)
-        .animation(.easeInOut(duration: 0.24), value: identity)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .combine)
+        .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityLabel)
+        .accessibilityIdentifier("desktop-lyrics-\(identity)")
     }
 
     private var accessibilityLabel: String {
@@ -299,23 +617,59 @@ private struct DesktopLyricsText: View {
         }
         return primary
     }
+
+    private var primaryFrameAlignment: Alignment {
+        guard lineMode == .twoLines else { return .center }
+        return switch twoLineAlignment {
+        case .split, .leading: .leading
+        case .center: .center
+        case .trailing: .trailing
+        }
+    }
+
+    private var secondaryFrameAlignment: Alignment {
+        switch twoLineAlignment {
+        case .split, .trailing: .trailing
+        case .leading: .leading
+        case .center: .center
+        }
+    }
+
+    private var primaryTextAlignment: TextAlignment {
+        guard lineMode == .twoLines else { return .center }
+        return switch twoLineAlignment {
+        case .split, .leading: .leading
+        case .center: .center
+        case .trailing: .trailing
+        }
+    }
+
+    private var secondaryTextAlignment: TextAlignment {
+        switch twoLineAlignment {
+        case .split, .trailing: .trailing
+        case .leading: .leading
+        case .center: .center
+        }
+    }
 }
 
 private struct DesktopLyricsBackground: View {
-    let theme: AppTheme
+    let opacity: Double
 
     var body: some View {
-        RoundedRectangle(cornerRadius: 20, style: .continuous)
-            .fill(.ultraThinMaterial)
+        RoundedRectangle(
+            cornerRadius: DesktopLyricsPanelMetrics.cornerRadius,
+            style: .continuous
+        )
+            .fill(.black.opacity(opacity))
             .overlay {
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .fill(theme == .northern ? AppTheme.Palette.charcoal.opacity(0.84) : .clear)
+                RoundedRectangle(
+                    cornerRadius: DesktopLyricsPanelMetrics.cornerRadius,
+                    style: .continuous
+                )
+                    .strokeBorder(.white.opacity(0.12), lineWidth: 0.5)
             }
-            .overlay {
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .strokeBorder(theme.tint.opacity(0.32), lineWidth: 0.75)
-            }
-            .shadow(color: .black.opacity(0.22), radius: 18, y: 8)
+            .shadow(color: .black.opacity(0.32), radius: 10, y: 4)
     }
 }
 
@@ -332,11 +686,25 @@ private extension LyricsState {
 }
 
 private extension String {
+    var trimmedNonempty: String? {
+        let trimmed = trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
     var firstNonemptyLine: String? {
         split(whereSeparator: \.isNewline)
             .lazy
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .first { !$0.isEmpty }
+    }
+
+    var secondNonemptyLine: String? {
+        split(whereSeparator: \.isNewline)
+            .lazy
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .dropFirst()
+            .first
     }
 }
 #endif

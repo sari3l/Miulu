@@ -5,7 +5,9 @@ import Foundation
 /// The URL session does not own a cookie store. The actor merges cookies from
 /// every response. Only jars containing the authenticated MUSIC_U credential
 /// are persisted, exclusively through the source-specific Keychain entry.
-actor NeteaseMusicService: MusicSourceService, MusicHomeRecommendationService {
+actor NeteaseMusicService: MusicSourceService, MusicHomeRecommendationService,
+    MusicCategorizedSearchSourceService
+{
     static let shared = NeteaseMusicService()
 
     nonisolated let source: CatalogSource = .netease
@@ -40,6 +42,11 @@ actor NeteaseMusicService: MusicSourceService, MusicHomeRecommendationService {
         configuration.timeoutIntervalForResource = 25
         self.session = URLSession(configuration: configuration)
         artistArtworkURLCache.countLimit = 512
+    }
+
+    func clearArtworkCache() {
+        artistArtworkURLCache.removeAllObjects()
+        artistArtworkLookupOffset = 0
     }
 
     func restoreAccount() async -> MusicSourceAccount? {
@@ -180,10 +187,207 @@ actor NeteaseMusicService: MusicSourceService, MusicHomeRecommendationService {
         }
     }
 
-    private func performSearch(
+    func categorizedSearch(
+        _ query: String,
+        page: Int,
+        limit: Int
+    ) async throws -> MusicCategorizedSearchResults {
+        try Task.checkCancellation()
+        let keywords = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !keywords.isEmpty else {
+            return MusicCategorizedSearchResults(
+                tracks: [],
+                artists: [],
+                albums: [],
+                trackHasMore: false,
+                artistHasMore: false,
+                albumHasMore: false
+            )
+        }
+        let requestedPage = max(page, 1)
+        try await loadStoredSessionForPublicRequest()
+
+        let wasAuthenticated = hasAuthenticatedSession
+        let requestRevision = sessionRevision
+        do {
+            return try await performCategorizedSearch(
+                keywords,
+                page: requestedPage,
+                limit: limit
+            )
+        } catch MusicServiceError.loginExpired where wasAuthenticated {
+            // All three search categories are public. Match `search` by
+            // retrying once anonymously after an expired optional account is
+            // removed by `decodeBusinessResponse`.
+            return try await performCategorizedSearch(
+                keywords,
+                page: requestedPage,
+                limit: limit
+            )
+        } catch is CancellationError where !Task.isCancelled
+            && wasAuthenticated
+            && sessionRevision != requestRevision {
+            // One concurrent category may expire the optional account while
+            // another still carries the old revision. Retry the public search
+            // anonymously instead of exposing that internal stale revision as
+            // a user cancellation.
+            return try await performCategorizedSearch(
+                keywords,
+                page: requestedPage,
+                limit: limit
+            )
+        }
+    }
+
+    private func performCategorizedSearch(
         _ keywords: String,
         page: Int,
         limit: Int
+    ) async throws -> MusicCategorizedSearchResults {
+        let requestRevision = sessionRevision
+        let pageSize = min(max(limit, 1), 50)
+        // Keep the song path identical to ordinary search while leaving artist
+        // artwork enrichment to the independent, provider-ranked artist page.
+        // Each mapper preserves its upstream array order; cross-category
+        // relevance is handled by the caller.
+        async let tracks = performSearch(
+            keywords,
+            page: page,
+            limit: pageSize,
+            enrichArtistArtwork: false
+        )
+        async let artists = optionalArtistSearch(
+            keywords,
+            page: page,
+            limit: pageSize,
+            requestRevision: requestRevision
+        )
+        async let albums = optionalAlbumSearch(
+            keywords,
+            page: page,
+            limit: pageSize,
+            requestRevision: requestRevision
+        )
+        let results = try await (tracks, artists, albums)
+        guard requestRevision == sessionRevision else { throw CancellationError() }
+        return MusicCategorizedSearchResults(
+            tracks: results.0,
+            artists: results.1,
+            albums: results.2,
+            trackHasMore: results.0.count >= pageSize,
+            artistHasMore: results.1.map { $0.count >= pageSize },
+            albumHasMore: results.2.map { $0.count >= pageSize }
+        )
+    }
+
+    private func optionalArtistSearch(
+        _ keywords: String,
+        page: Int,
+        limit: Int,
+        requestRevision: Int
+    ) async throws -> [MusicArtistSnapshot]? {
+        do {
+            return try await performArtistSearch(
+                keywords,
+                page: page,
+                limit: limit,
+                requestRevision: requestRevision
+            )
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch MusicServiceError.loginExpired {
+            throw MusicServiceError.loginExpired
+        } catch {
+            // A category endpoint is optional for the combined surface. `nil`
+            // lets the caller derive artists from valid song results.
+            return nil
+        }
+    }
+
+    private func performArtistSearch(
+        _ keywords: String,
+        page: Int,
+        limit: Int,
+        requestRevision: Int
+    ) async throws -> [MusicArtistSnapshot] {
+        guard requestRevision == sessionRevision else { throw CancellationError() }
+        let wasAuthenticated = hasAuthenticatedSession
+        let data = try await eapi(
+            path: "/cloudsearch/pc",
+            payload: [
+                "s": keywords,
+                "type": 100,
+                "limit": limit,
+                "offset": (page - 1) * limit,
+                "total": true,
+            ]
+        )
+        guard requestRevision == sessionRevision else { throw CancellationError() }
+        let response: NeteaseArtistSearchResponse = try await decodeBusinessResponse(
+            data,
+            authenticatedRequest: wasAuthenticated
+        )
+        guard requestRevision == sessionRevision else { throw CancellationError() }
+        return (response.result?.artists ?? []).compactMap(catalogArtist(from:))
+    }
+
+    private func optionalAlbumSearch(
+        _ keywords: String,
+        page: Int,
+        limit: Int,
+        requestRevision: Int
+    ) async throws -> [MusicAlbumSnapshot]? {
+        do {
+            return try await performAlbumSearch(
+                keywords,
+                page: page,
+                limit: limit,
+                requestRevision: requestRevision
+            )
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch MusicServiceError.loginExpired {
+            throw MusicServiceError.loginExpired
+        } catch {
+            // Preserve valid songs and artists when album search is
+            // temporarily unavailable. A successful empty response remains
+            // `[]`, which is distinct from this fallback signal.
+            return nil
+        }
+    }
+
+    private func performAlbumSearch(
+        _ keywords: String,
+        page: Int,
+        limit: Int,
+        requestRevision: Int
+    ) async throws -> [MusicAlbumSnapshot] {
+        guard requestRevision == sessionRevision else { throw CancellationError() }
+        let wasAuthenticated = hasAuthenticatedSession
+        let data = try await eapi(
+            path: "/cloudsearch/pc",
+            payload: [
+                "s": keywords,
+                "type": 10,
+                "limit": limit,
+                "offset": (page - 1) * limit,
+                "total": true,
+            ]
+        )
+        guard requestRevision == sessionRevision else { throw CancellationError() }
+        let response: NeteaseAlbumSearchResponse = try await decodeBusinessResponse(
+            data,
+            authenticatedRequest: wasAuthenticated
+        )
+        guard requestRevision == sessionRevision else { throw CancellationError() }
+        return (response.result?.albums ?? []).compactMap(catalogAlbum(from:))
+    }
+
+    private func performSearch(
+        _ keywords: String,
+        page: Int,
+        limit: Int,
+        enrichArtistArtwork: Bool = true
     ) async throws -> [MusicTrackSnapshot] {
         let pageSize = min(max(limit, 1), 50)
         let requestRevision = sessionRevision
@@ -222,7 +426,7 @@ actor NeteaseMusicService: MusicSourceService, MusicHomeRecommendationService {
                 $0.id > 0 && artistArtworkByID[$0.id] == nil
             }
         }
-        if page == 1, hasMissingStableArtwork {
+        if enrichArtistArtwork, page == 1, hasMissingStableArtwork {
             let queryArtworkByID = try await fetchArtistArtworkIndex(
                 keywords: keywords,
                 requestRevision: requestRevision
@@ -230,17 +434,19 @@ actor NeteaseMusicService: MusicSourceService, MusicHomeRecommendationService {
             artistArtworkByID.merge(queryArtworkByID) { _, enriched in enriched }
             cacheArtistArtworkURLs(queryArtworkByID)
         }
-        let missingArtists = missingArtistArtworkLookups(
-            in: songs,
-            artworkByID: artistArtworkByID,
-            limit: Self.artistArtworkLookupLimit
-        )
-        let retryArtworkByID = try await fetchArtistArtworkIndex(
-            for: missingArtists,
-            requestRevision: requestRevision
-        )
-        artistArtworkByID.merge(retryArtworkByID) { _, enriched in enriched }
-        cacheArtistArtworkURLs(retryArtworkByID)
+        if enrichArtistArtwork {
+            let missingArtists = missingArtistArtworkLookups(
+                in: songs,
+                artworkByID: artistArtworkByID,
+                limit: Self.artistArtworkLookupLimit
+            )
+            let retryArtworkByID = try await fetchArtistArtworkIndex(
+                for: missingArtists,
+                requestRevision: requestRevision
+            )
+            artistArtworkByID.merge(retryArtworkByID) { _, enriched in enriched }
+            cacheArtistArtworkURLs(retryArtworkByID)
+        }
 
         let tracks = songs.map {
             catalogTrack(from: $0, artistArtworkByID: artistArtworkByID)
@@ -811,6 +1017,63 @@ actor NeteaseMusicService: MusicSourceService, MusicHomeRecommendationService {
         )
     }
 
+    private func catalogArtist(
+        from artist: NeteaseCatalogArtist
+    ) -> MusicArtistSnapshot? {
+        let name = cleanText(artist.name)
+        guard artist.id > 0, !name.isEmpty else { return nil }
+        let artworkURL = secureURLString(artist.pictureURL)
+            ?? secureURLString(artist.squarePictureURL)
+        if let artworkURL {
+            cacheArtistArtworkURL(artworkURL, for: artist.id)
+        }
+        return MusicArtistSnapshot(
+            source: .netease,
+            providerID: String(artist.id),
+            name: name,
+            artworkURL: artworkURL
+        )
+    }
+
+    private func catalogArtist(
+        from artist: NeteaseSearchArtist
+    ) -> MusicArtistSnapshot? {
+        let name = cleanText(artist.name)
+        guard !name.isEmpty else { return nil }
+        let artworkURL = secureURLString(artist.pictureURL)
+            ?? secureURLString(artist.squarePictureURL)
+        if artist.id > 0, let artworkURL {
+            cacheArtistArtworkURL(artworkURL, for: artist.id)
+        }
+        return MusicArtistSnapshot(
+            source: .netease,
+            providerID: artist.id > 0
+                ? String(artist.id)
+                : displayFallbackProviderID(name),
+            name: name,
+            artworkURL: artworkURL
+        )
+    }
+
+    private func catalogAlbum(
+        from album: NeteaseCatalogAlbum
+    ) -> MusicAlbumSnapshot? {
+        let title = cleanText(album.name)
+        guard album.id > 0, !title.isEmpty else { return nil }
+        let rawArtists = album.artists.isEmpty
+            ? album.artist.map { [$0] } ?? []
+            : album.artists
+        let artists = rawArtists.compactMap(catalogArtist(from:))
+        return MusicAlbumSnapshot(
+            source: .netease,
+            providerID: String(album.id),
+            title: title,
+            artists: artists,
+            artworkURL: secureURLString(album.pictureURL)
+                ?? secureURLString(album.blurPictureURL)
+        )
+    }
+
     private func mutateTrack(id: String, playlistID: String, operation: String) async throws {
         try Task.checkCancellation()
         guard let trackID = positiveInt64(id),
@@ -1296,6 +1559,14 @@ nonisolated private struct NeteaseArtistSearchResult: Decodable {
     let artists: [NeteaseCatalogArtist]?
 }
 
+nonisolated private struct NeteaseAlbumSearchResponse: Decodable {
+    let result: NeteaseAlbumSearchResult?
+}
+
+nonisolated private struct NeteaseAlbumSearchResult: Decodable {
+    let albums: [NeteaseCatalogAlbum]?
+}
+
 nonisolated private struct NeteaseArtistArtworkLookup: Sendable {
     let id: Int64
     let name: String
@@ -1308,11 +1579,12 @@ nonisolated private struct NeteaseArtistArtworkMatch: Sendable {
 
 nonisolated private struct NeteaseCatalogArtist: Decodable {
     let id: Int64
+    let name: String
     let pictureURL: String?
     let squarePictureURL: String?
 
     private enum CodingKeys: String, CodingKey {
-        case id
+        case id, name
         case pictureURL = "picUrl"
         case squarePictureURL = "img1v1Url"
     }
@@ -1320,8 +1592,34 @@ nonisolated private struct NeteaseCatalogArtist: Decodable {
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         id = values.lossyInt64(forKey: .id) ?? 0
+        name = (try? values.decodeIfPresent(String.self, forKey: .name)) ?? ""
         pictureURL = try? values.decodeIfPresent(String.self, forKey: .pictureURL)
         squarePictureURL = try? values.decodeIfPresent(String.self, forKey: .squarePictureURL)
+    }
+}
+
+nonisolated private struct NeteaseCatalogAlbum: Decodable {
+    let id: Int64
+    let name: String
+    let pictureURL: String?
+    let blurPictureURL: String?
+    let artists: [NeteaseSearchArtist]
+    let artist: NeteaseSearchArtist?
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, artists, artist
+        case pictureURL = "picUrl"
+        case blurPictureURL = "blurPicUrl"
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = values.lossyInt64(forKey: .id) ?? 0
+        name = (try? values.decodeIfPresent(String.self, forKey: .name)) ?? ""
+        pictureURL = try? values.decodeIfPresent(String.self, forKey: .pictureURL)
+        blurPictureURL = try? values.decodeIfPresent(String.self, forKey: .blurPictureURL)
+        artists = (try? values.decode([NeteaseSearchArtist].self, forKey: .artists)) ?? []
+        artist = try? values.decodeIfPresent(NeteaseSearchArtist.self, forKey: .artist)
     }
 }
 

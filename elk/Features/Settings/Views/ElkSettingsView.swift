@@ -4,6 +4,7 @@ import SwiftUI
 private enum ElkSettingsSection: String, CaseIterable, Identifiable {
     case general
     case accounts
+    case storage
     case about
 
     var id: String { rawValue }
@@ -12,6 +13,7 @@ private enum ElkSettingsSection: String, CaseIterable, Identifiable {
         switch self {
         case .general: "通用"
         case .accounts: "账号管理"
+        case .storage: "存储管理"
         case .about: "关于"
         }
     }
@@ -20,6 +22,7 @@ private enum ElkSettingsSection: String, CaseIterable, Identifiable {
         switch self {
         case .general: "gearshape"
         case .accounts: "person.crop.circle"
+        case .storage: "internaldrive"
         case .about: "info.circle"
         }
     }
@@ -44,6 +47,8 @@ struct ElkSettingsView: View {
                 )
             case .accounts:
                 MusicAccountsSettingsView()
+            case .storage:
+                StorageSettingsView()
             case .about:
                 AboutSettingsView()
             }
@@ -77,7 +82,10 @@ private struct SettingsSectionPicker: View {
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(selection == section ? Color.white : Color.primary)
-                .background(selection == section ? appTheme.tint : .clear)
+                .background(
+                    selection == section ? appTheme.tint : .clear,
+                    ignoresSafeAreaEdges: []
+                )
                 .accessibilityValue(selection == section ? "已选择" : "")
             }
 

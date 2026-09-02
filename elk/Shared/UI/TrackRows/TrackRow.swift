@@ -13,9 +13,9 @@ struct TrackRow: View {
 
     @Environment(PlayerController.self) private var player
     @Environment(LibraryCollectionStore.self) private var library
+    @Environment(TrackRowHoverState.self) private var hoverState
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \Playlist.name) private var playlists: [Playlist]
-    @State private var isHovering = false
     @State private var errorMessage = ""
     @State private var isShowingError = false
     @FocusState private var isActionsFocused: Bool
@@ -68,7 +68,16 @@ struct TrackRow: View {
                 .padding(.trailing, actionsTrailingPadding)
         }
         .contentShape(Rectangle())
-        .onHover { isHovering = $0 }
+        .onHover { hovering in
+            if hovering {
+                hoverState.setHovered(hoverID)
+            } else {
+                hoverState.clearHovered(hoverID)
+            }
+        }
+        .onDisappear {
+            hoverState.clearHovered(hoverID)
+        }
         .contextMenu { contextMenu }
         .alert("操作失败", isPresented: $isShowingError) {
             Button("好", role: .cancel) {}
@@ -106,6 +115,17 @@ struct TrackRow: View {
 
     private var showsActionsMenu: Bool {
         playlistLayout != nil || isHovering || isActionsFocused
+    }
+
+    private var hoverID: TrackRowHoverID {
+        if let playlistEntry {
+            return .playlistEntry(playlistEntry.localID)
+        }
+        return .localTrack(track.localID)
+    }
+
+    private var isHovering: Bool {
+        hoverState.isHovered(hoverID)
     }
 
     private var actionsTrailingPadding: CGFloat {

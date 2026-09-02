@@ -57,6 +57,15 @@ actor ArtworkBackdropPaletteProvider {
         }
     }
 
+    func clear() {
+        let pending = inFlight.values.map(\.task)
+        inFlight.removeAll(keepingCapacity: false)
+        palettes.removeAllObjects()
+        for task in pending {
+            task.cancel()
+        }
+    }
+
     private func colors(for request: ArtworkImageRequest) async throws -> [ArtworkBackdropColor] {
         let key = Self.paletteCacheKey(for: request)
         if let cached = palettes.object(forKey: key as NSString) {

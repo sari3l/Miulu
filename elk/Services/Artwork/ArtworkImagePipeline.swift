@@ -82,17 +82,20 @@ nonisolated final class ArtworkImagePipeline: @unchecked Sendable {
 
         let decode = decodeTask(data: data, for: request)
         let decoded = await decode.task.value
-
-        if let decoded {
-            let cost = decoded.image.bytesPerRow * decoded.image.height
-            images.setObject(
-                ArtworkImageBox(image: decoded.image),
-                forKey: request.cacheKey as NSString,
-                cost: cost
-            )
-        }
-        finishDecode(decode, cacheKey: request.cacheKey)
+        completeDecode(decode, decoded: decoded, cacheKey: request.cacheKey)
         return decoded?.image
+    }
+
+    func clear() {
+        let pending = inFlightLock.withLock {
+            let pending = inFlight.values.map(\.task)
+            inFlight.removeAll(keepingCapacity: false)
+            images.removeAllObjects()
+            return pending
+        }
+        for task in pending {
+            task.cancel()
+        }
     }
 
     private func decodeTask(
@@ -116,9 +119,21 @@ nonisolated final class ArtworkImagePipeline: @unchecked Sendable {
         }
     }
 
-    private func finishDecode(_ decode: InFlightDecode, cacheKey: String) {
+    private func completeDecode(
+        _ decode: InFlightDecode,
+        decoded: SendableArtworkImage?,
+        cacheKey: String
+    ) {
         inFlightLock.withLock {
             guard inFlight[cacheKey]?.id == decode.id else { return }
+            if let decoded {
+                let cost = decoded.image.bytesPerRow * decoded.image.height
+                images.setObject(
+                    ArtworkImageBox(image: decoded.image),
+                    forKey: cacheKey as NSString,
+                    cost: cost
+                )
+            }
             inFlight[cacheKey] = nil
         }
     }

@@ -4,6 +4,12 @@ struct ThemeSettingsView: View {
     @AppStorage(AppTheme.storageKey) private var theme: AppTheme = .northern
 #if os(macOS)
     @AppStorage(DesktopLyricsPreference.storageKey) private var desktopLyricsEnabled = false
+    @AppStorage(DesktopLyricsPreference.lineModeStorageKey)
+    private var desktopLyricsLineMode: DesktopLyricsLineMode = .single
+    @AppStorage(DesktopLyricsPreference.twoLineAlignmentStorageKey)
+    private var desktopLyricsTwoLineAlignment: DesktopLyricsTwoLineAlignment = .split
+    @AppStorage(DesktopLyricsPreference.backgroundOpacityStorageKey)
+    private var desktopLyricsBackgroundOpacity = DesktopLyricsPreference.defaultBackgroundOpacity
     let onDesktopLyricsPreferenceChange: @MainActor (Bool) -> Void
 
     init(
@@ -43,6 +49,48 @@ struct ThemeSettingsView: View {
                     Text("歌词浮层不会抢走当前应用焦点；拖动浮层可记住位置。")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
+
+                    Divider()
+
+                    Picker("歌词行数", selection: $desktopLyricsLineMode) {
+                        ForEach(DesktopLyricsLineMode.allCases) { option in
+                            Text(option.label).tag(option)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .disabled(!desktopLyricsEnabled)
+                    .accessibilityLabel("桌面歌词行数")
+                    .accessibilityValue(desktopLyricsLineMode.label)
+
+                    Picker("双行对齐", selection: $desktopLyricsTwoLineAlignment) {
+                        ForEach(DesktopLyricsTwoLineAlignment.allCases) { option in
+                            Text(option.label).tag(option)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .disabled(!desktopLyricsEnabled || desktopLyricsLineMode == .single)
+                    .accessibilityLabel("桌面歌词双行对齐方式")
+                    .accessibilityValue(desktopLyricsTwoLineAlignment.label)
+
+                    VStack(spacing: 5) {
+                        HStack {
+                            Text("背景不透明度")
+                            Spacer()
+                            Text("\(desktopLyricsBackgroundOpacityPercentage)%")
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                        }
+
+                        Slider(
+                            value: desktopLyricsBackgroundOpacityBinding,
+                            in: DesktopLyricsPreference.backgroundOpacityRange,
+                            step: 0.01
+                        )
+                        .accessibilityLabel("桌面歌词背景不透明度")
+                        .accessibilityValue("\(desktopLyricsBackgroundOpacityPercentage)%")
+                        .accessibilityHint("数值越低，桌面歌词背景越透明")
+                    }
+                    .disabled(!desktopLyricsEnabled)
                 }
                 .padding(14)
                 .background(Color.secondary.opacity(0.06), in: .rect(cornerRadius: 12))
@@ -112,6 +160,30 @@ struct ThemeSettingsView: View {
         .accessibilityValue(theme == option ? "已选择" : "未选择")
         .accessibilityHint("切换到\(option.name)主题")
     }
+
+#if os(macOS)
+    private var desktopLyricsBackgroundOpacityBinding: Binding<Double> {
+        Binding(
+            get: {
+                DesktopLyricsPreference.clampedBackgroundOpacity(
+                    desktopLyricsBackgroundOpacity
+                )
+            },
+            set: { newValue in
+                desktopLyricsBackgroundOpacity =
+                    DesktopLyricsPreference.clampedBackgroundOpacity(newValue)
+            }
+        )
+    }
+
+    private var desktopLyricsBackgroundOpacityPercentage: Int {
+        Int(
+            (DesktopLyricsPreference.clampedBackgroundOpacity(
+                desktopLyricsBackgroundOpacity
+            ) * 100).rounded()
+        )
+    }
+#endif
 
     private func themePreview(_ option: AppTheme) -> some View {
         ZStack {
