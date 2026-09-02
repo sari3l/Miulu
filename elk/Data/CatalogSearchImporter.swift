@@ -23,6 +23,7 @@ enum CatalogSearchImporter {
 
         if let existing = try context.fetch(descriptor).first {
             existing.providerID = result.catalogID
+            existing.providerType = result.providerType
             existing.name = result.title
             existing.artistNames = result.artists
             existing.duration = result.duration
@@ -39,6 +40,7 @@ enum CatalogSearchImporter {
             source: result.source,
             providerID: result.catalogID,
             playbackID: result.playbackID,
+            providerType: result.providerType,
             name: result.title,
             artistNames: result.artists,
             albumID: result.albumSnapshot?.providerID,

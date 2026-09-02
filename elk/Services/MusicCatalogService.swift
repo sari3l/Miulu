@@ -63,6 +63,9 @@ nonisolated struct MusicTrackSnapshot: Identifiable, Hashable, Sendable {
     let source: CatalogSource
     let catalogID: String
     let playbackID: String
+    /// Provider-specific media type used by protocols such as QQ Music's
+    /// vkey and playlist mutation APIs.
+    let providerType: Int?
     let title: String
     let artists: [String]
     let album: String
@@ -82,6 +85,7 @@ nonisolated struct MusicTrackSnapshot: Identifiable, Hashable, Sendable {
         source: CatalogSource,
         catalogID: String,
         playbackID: String,
+        providerType: Int? = nil,
         title: String,
         artists: [String],
         album: String,
@@ -94,6 +98,7 @@ nonisolated struct MusicTrackSnapshot: Identifiable, Hashable, Sendable {
         self.source = source
         self.catalogID = catalogID
         self.playbackID = playbackID
+        self.providerType = providerType
         self.title = title
         self.artists = artists
         self.album = album

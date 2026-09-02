@@ -1,0 +1,438 @@
+import SwiftUI
+import SwiftData
+
+struct MacMiniPlayerView: View {
+    private static let horizontalMargin: CGFloat = 30
+    private static let leftControlSpacing: CGFloat = 5
+    private static let leftControlWidth: CGFloat = 132
+    private static let minimumWidth: CGFloat = 200
+    private static let maximumWidth: CGFloat = 700
+
+    @Environment(PlayerController.self) private var player
+    @Environment(\.appTheme) private var appTheme
+    @State private var isLogoHovering = false
+    @State private var isVolumeExpanded = false
+
+    var body: some View {
+        @Bindable var player = player
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                HStack(spacing: Self.leftControlSpacing) {
+                    iconButton("shuffle", active: player.isShuffled) {
+                        player.isShuffled.toggle()
+                    }
+                    iconButton("backward.fill") { player.previous() }
+                    Button(action: player.toggle) {
+                        Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                            .font(.title2)
+                            .frame(width: 32, height: 32)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(player.currentTrack == nil)
+                    iconButton("forward.fill") { player.next() }
+                    iconButton(repeatSymbol, active: player.repeatMode != .off) {
+                        player.cycleRepeat()
+                    }
+                }
+                .frame(width: Self.leftControlWidth)
+                .opacity(player.currentTrack == nil ? 0.38 : 1)
+                .disabled(player.currentTrack == nil)
+
+                centerStage
+                    .layoutPriority(1)
+
+                HStack(spacing: 5) {
+                    ZStack(alignment: .trailing) {
+                        if isVolumeExpanded {
+                            Slider(value: $player.volume, in: 0...1)
+                                .frame(width: 78)
+                                .controlSize(.small)
+                                .accessibilityLabel("音量")
+                                .transition(
+                                    .move(edge: .trailing)
+                                        .combined(with: .opacity)
+                                )
+                        } else {
+                            HStack(spacing: 5) {
+                                iconButton(
+                                    "quote.bubble",
+                                    active: player.isInspectorPresented && player.inspector == .lyrics
+                                ) {
+                                    player.toggleLyrics()
+                                }
+                                iconButton(
+                                    "list.bullet",
+                                    active: player.isInspectorPresented && player.inspector == .queue
+                                ) {
+                                    player.toggleQueue()
+                                }
+#if os(macOS)
+                                AirPlayRoutePicker(
+                                    player: player.routePlayer,
+                                    activeColor: NSColor(appTheme.tint)
+                                )
+                                    .frame(width: 28, height: 28)
+                                    .accessibilityLabel("隔空播放")
+                                    .help("选择隔空播放设备")
+#endif
+                            }
+                            .transition(.opacity)
+                        }
+                    }
+                    .frame(width: 78, height: 28, alignment: .trailing)
+                    .clipped()
+
+                    Button {
+                        withAnimation(.smooth(duration: 0.24, extraBounce: 0)) {
+                            isVolumeExpanded.toggle()
+                        }
+                    } label: {
+                        Image(systemName: volumeSymbol)
+                            .foregroundStyle(.primary)
+                            .frame(width: 20, height: 28)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(isVolumeExpanded ? "收起音量控制" : "展开音量控制")
+                    .accessibilityValue("\(Int((player.volume * 100).rounded()))%")
+                    .help(isVolumeExpanded ? "收起音量控制" : "调整音量")
+                }
+                .frame(width: 103, alignment: .trailing)
+                .animation(
+                    .smooth(duration: 0.24, extraBounce: 0),
+                    value: isVolumeExpanded
+                )
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 4)
+            .padding(.bottom, 1)
+            .elkGlass()
+            .contentShape(.interaction, Capsule())
+            .padding(.horizontal, Self.horizontalMargin)
+            Color.clear.frame(height: 4).allowsHitTesting(false)
+        }
+        .frame(maxWidth: .infinity)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    @ViewBuilder
+    private var centerStage: some View {
+        if let track = player.currentTrack {
+            MacMiniPlayerTrackStage(track: track)
+        } else {
+            Button(action: player.presentNowPlaying) {
+                ZStack {
+                    HStack(spacing: 5) {
+                        Image(systemName: "music.note")
+                        Text("elk")
+                            .tracking(-0.6)
+                    }
+                    .foregroundStyle(.secondary.opacity(0.85))
+                    .scaleEffect(isLogoHovering ? 1.05 : 1)
+                    .brightness(isLogoHovering ? -0.12 : 0)
+
+                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                        .font(.system(size: 21, weight: .bold))
+                        .foregroundStyle(.primary)
+                        .opacity(isLogoHovering ? 1 : 0)
+                        .scaleEffect(isLogoHovering ? 1 : 0.86)
+                        .accessibilityHidden(true)
+                }
+                .font(.title2.weight(.bold))
+                .frame(maxWidth: .infinity, minHeight: 48)
+                .contentShape(Rectangle())
+                .onHover { hovering in
+                    isLogoHovering = hovering
+                }
+                .animation(.easeInOut(duration: 0.2), value: isLogoHovering)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("打开播放页")
+            .help("打开播放页")
+        }
+    }
+
+    private var repeatSymbol: String {
+        player.repeatMode == .one ? "repeat.1" : "repeat"
+    }
+
+    private var volumeSymbol: String {
+        if player.volume <= 0.001 { return "speaker.slash.fill" }
+        if player.volume < 0.34 { return "speaker.wave.1.fill" }
+        if player.volume < 0.67 { return "speaker.wave.2.fill" }
+        return "speaker.wave.3.fill"
+    }
+
+    private func iconButton(_ systemName: String, active: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .foregroundStyle(active ? appTheme.accentForeground : Color.primary)
+                .frame(width: 20, height: 28)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private struct MacMiniPlayerTrackStage: View {
+    private static let secondaryActionsMinimumWidth: CGFloat = 260
+
+    @Environment(PlayerController.self) private var player
+    @Environment(LibraryCollectionStore.self) private var library
+    @Environment(\.modelContext) private var modelContext
+    @Environment(\.appTheme) private var appTheme
+    @State private var isHovering = false
+    @State private var isArtworkHovering = false
+    @State private var isProgressExpanded = false
+    @State private var progressPreviewTime: TimeInterval?
+    @State private var favoriteErrorMessage = ""
+    @State private var isShowingFavoriteError = false
+
+    let track: Track
+
+    var body: some View {
+        GeometryReader { geometry in
+            ZStack(alignment: .bottom) {
+                ZStack {
+                    trackDetailsView(
+                        showsSecondaryActions:
+                            geometry.size.width >= Self.secondaryActionsMinimumWidth
+                    )
+                    .blur(radius: isProgressExpanded ? 3.5 : 0)
+                    .opacity(isProgressExpanded ? 0.16 : 1)
+                    .allowsHitTesting(!isProgressExpanded)
+                    .accessibilityHidden(isProgressExpanded)
+
+                    progressTimingView
+                        .opacity(isProgressExpanded ? 1 : 0)
+                        .allowsHitTesting(false)
+                }
+                .frame(height: 38)
+                .frame(maxHeight: .infinity, alignment: .top)
+
+                MacPlaybackProgressView(
+                    isExpanded: $isProgressExpanded,
+                    previewTime: $progressPreviewTime
+                )
+            }
+        }
+        .frame(height: 44)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+        .onHover { hovering in
+            isHovering = hovering
+            if !hovering, isProgressExpanded {
+                isProgressExpanded = false
+                progressPreviewTime = nil
+            }
+        }
+        .animation(
+            .smooth(duration: 0.18, extraBounce: 0),
+            value: isFavoriteToggleVisible
+        )
+        .animation(
+            .smooth(duration: 0.18, extraBounce: 0),
+            value: isProgressExpanded
+        )
+        .alert("操作失败", isPresented: $isShowingFavoriteError) {
+            Button("好", role: .cancel) {}
+        } message: {
+            Text(favoriteErrorMessage)
+        }
+    }
+
+    private func trackDetailsView(showsSecondaryActions: Bool) -> some View {
+        HStack(alignment: .center, spacing: 9) {
+            Button(action: player.presentNowPlaying) {
+                ZStack {
+                    ArtworkView(
+                        seed: track.coverSeed,
+                        url: track.coverURL,
+                        cornerRadius: 6,
+                        showsNote: false,
+                        targetSize: 38
+                    )
+                    .scaleEffect(isArtworkHovering ? 1.06 : 1)
+                    .brightness(isArtworkHovering ? -0.14 : 0)
+
+                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                        .font(.system(size: 21, weight: .bold))
+                        .foregroundStyle(.white)
+                        .shadow(color: .black.opacity(0.75), radius: 2, y: 1)
+                        .opacity(isArtworkHovering ? 1 : 0)
+                        .scaleEffect(isArtworkHovering ? 1 : 0.86)
+                        .accessibilityHidden(true)
+                }
+                .frame(width: 38, height: 38)
+                .clipShape(.rect(cornerRadius: 6))
+                .contentShape(.rect(cornerRadius: 6))
+                .onHover { hovering in
+                    isArtworkHovering = hovering
+                }
+                .animation(.easeInOut(duration: 0.2), value: isArtworkHovering)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("打开\(track.name)的播放页")
+            .help("打开播放页")
+
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: 5) {
+                    Text(track.name)
+                        .font(.headline)
+                        .lineLimit(1)
+
+                    Button(action: toggleFavorite) {
+                        Image(systemName: track.isFavorite ? "star.fill" : "star")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(
+                                track.isFavorite ? appTheme.accentForeground : Color.secondary
+                            )
+                            .frame(width: 18, height: 18)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .opacity(isFavoriteToggleVisible ? 1 : 0)
+                    .allowsHitTesting(isFavoriteToggleVisible)
+                    .accessibilityHidden(!isFavoriteToggleVisible)
+                    .accessibilityLabel(track.isFavorite ? "取消喜欢\(track.name)" : "喜欢\(track.name)")
+                    .help(track.isFavorite ? "取消喜欢" : "喜欢")
+                }
+                Text(subtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .layoutPriority(1)
+
+#if os(macOS)
+            if showsSecondaryActions {
+                PlaybackQualityMenu()
+                CurrentTrackActionsMenu(track: track)
+            }
+#endif
+        }
+    }
+
+    private var progressTimingView: some View {
+        HStack(spacing: 8) {
+            Text(displayedTime.mmss)
+            Spacer(minLength: 0)
+            Text("−\(remainingTime.mmss)")
+        }
+        .font(.callout.weight(.semibold).monospacedDigit())
+        .foregroundStyle(.primary)
+        .frame(maxWidth: .infinity)
+        .offset(y: 3)
+        .accessibilityHidden(true)
+    }
+
+    private var isFavoriteToggleVisible: Bool {
+        track.isFavorite || isHovering
+    }
+
+    private var displayedTime: TimeInterval {
+        progressPreviewTime ?? player.currentTime
+    }
+
+    private var remainingTime: TimeInterval {
+        max(player.duration - displayedTime, 0)
+    }
+
+    private var subtitle: String {
+        guard !track.albumName.isEmpty else { return track.artistName }
+        return "\(track.artistName) — \(track.albumName)"
+    }
+
+    private func toggleFavorite() {
+        do {
+            try library.toggleFavorite(track, in: modelContext)
+        } catch {
+            modelContext.rollback()
+            favoriteErrorMessage = error.localizedDescription
+            isShowingFavoriteError = true
+        }
+    }
+}
+
+private struct MacPlaybackProgressView: View {
+    private static let hoverExpansionDelay: Duration = .seconds(1)
+
+    @Environment(PlayerController.self) private var player
+    @Binding var isExpanded: Bool
+    @Binding var previewTime: TimeInterval?
+    @State private var isHovering = false
+
+    private var displayedTime: TimeInterval {
+        previewTime ?? player.currentTime
+    }
+
+    private var remainingTime: TimeInterval {
+        max(player.duration - displayedTime, 0)
+    }
+
+    private var progress: Double {
+        guard player.duration > 0 else { return 0 }
+        return min(max(displayedTime / player.duration, 0), 1)
+    }
+
+    var body: some View {
+        GeometryReader { geometry in
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(Color.primary.opacity(isExpanded ? 0.24 : 0.12))
+                Capsule()
+                    .fill(Color.primary.opacity(isExpanded ? 0.95 : 0.72))
+                    .frame(width: geometry.size.width * progress)
+            }
+            .frame(height: isExpanded ? 8 : 3)
+            .frame(maxHeight: .infinity, alignment: .bottom)
+            .offset(y: isExpanded ? -2 : 0)
+            .contentShape(Rectangle())
+            .gesture(seekGesture(width: geometry.size.width))
+        }
+        .frame(height: 9)
+        .contentShape(Rectangle())
+        .onHover { hovering in
+            isHovering = hovering
+        }
+        .task(id: isHovering) {
+            guard isHovering, !isExpanded else { return }
+            try? await Task.sleep(for: Self.hoverExpansionDelay)
+            guard !Task.isCancelled, isHovering, !isExpanded else { return }
+            isExpanded = true
+        }
+        .animation(.smooth(duration: 0.18, extraBounce: 0), value: isExpanded)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("播放进度")
+        .accessibilityValue("\(displayedTime.mmss)，剩余\(remainingTime.mmss)")
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment:
+                player.seek(displayedTime + 10)
+            case .decrement:
+                player.seek(displayedTime - 10)
+            @unknown default:
+                break
+            }
+        }
+    }
+
+    private func seekGesture(width: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 0)
+            .onChanged { value in
+                guard width > 0, player.duration > 0 else { return }
+                let fraction = min(max(value.location.x / width, 0), 1)
+                previewTime = player.duration * fraction
+            }
+            .onEnded { value in
+                guard width > 0, player.duration > 0 else {
+                    previewTime = nil
+                    return
+                }
+                let fraction = min(max(value.location.x / width, 0), 1)
+                player.seek(player.duration * fraction)
+                previewTime = nil
+            }
+    }
+}

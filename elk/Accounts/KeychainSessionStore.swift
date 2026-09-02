@@ -5,6 +5,7 @@ actor KeychainSessionStore {
     static let shared = KeychainSessionStore()
 
     private let service = "app.eonsen.elk.music-session"
+    private var latestMutationRevision: [CatalogSource: UInt64] = [:]
 
     func load(for source: CatalogSource) throws -> [String: String]? {
         var query = baseQuery(for: source)
@@ -21,6 +22,23 @@ actor KeychainSessionStore {
     }
 
     func save(_ session: [String: String], for source: CatalogSource) throws {
+        try saveItem(session, for: source)
+    }
+
+    func save(
+        _ session: [String: String],
+        for source: CatalogSource,
+        mutationRevision: UInt64
+    ) throws -> Bool {
+        guard mutationRevision >= latestMutationRevision[source, default: 0] else {
+            return false
+        }
+        latestMutationRevision[source] = mutationRevision
+        try saveItem(session, for: source)
+        return true
+    }
+
+    private func saveItem(_ session: [String: String], for source: CatalogSource) throws {
         let data = try JSONEncoder().encode(session)
         let query = baseQuery(for: source)
         let attributes: [String: Any] = [
@@ -43,6 +61,19 @@ actor KeychainSessionStore {
     }
 
     func delete(for source: CatalogSource) throws {
+        try deleteItem(for: source)
+    }
+
+    func delete(for source: CatalogSource, mutationRevision: UInt64) throws -> Bool {
+        guard mutationRevision >= latestMutationRevision[source, default: 0] else {
+            return false
+        }
+        latestMutationRevision[source] = mutationRevision
+        try deleteItem(for: source)
+        return true
+    }
+
+    private func deleteItem(for source: CatalogSource) throws {
         let status = SecItemDelete(baseQuery(for: source) as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else {
             throw KeychainError(status)

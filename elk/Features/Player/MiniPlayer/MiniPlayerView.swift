@@ -1,0 +1,91 @@
+import SwiftUI
+
+struct MiniPlayerView: View {
+    @Environment(PlayerController.self) private var player
+#if os(iOS)
+    @Environment(\.tabViewBottomAccessoryPlacement) private var placement
+#endif
+
+    private var isInline: Bool {
+#if os(iOS)
+        placement == .inline
+#else
+        false
+#endif
+    }
+
+    var body: some View {
+        HStack(spacing: isInline ? 8 : 12) {
+            Button {
+                player.presentNowPlaying()
+            } label: {
+                HStack(spacing: 10) {
+                    artwork(size: isInline ? 28 : 40)
+                    Text(player.currentTrack?.name ?? "未在播放")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if player.currentTrack != nil {
+                Button(action: player.toggle) {
+                    Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                        .font(.title3)
+                        .frame(width: 30, height: 36)
+                }
+                .buttonStyle(.plain)
+                .disabled(player.currentTrack == nil)
+
+                if !isInline {
+                    Button(action: player.next) {
+                        Image(systemName: "forward.fill")
+                            .font(.title3)
+                            .frame(width: 30, height: 36)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(player.currentTrack == nil)
+                }
+            } else {
+                Image(systemName: "play.fill")
+                    .font(.title3)
+                    .frame(width: 30, height: 36)
+                    .foregroundStyle(.secondary)
+                if !isInline {
+                    Image(systemName: "forward.fill")
+                        .font(.title3)
+                        .frame(width: 30, height: 36)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .padding(.horizontal, isInline ? 6 : 8)
+    }
+
+    @ViewBuilder
+    private func artwork(size: CGFloat) -> some View {
+        if let track = player.currentTrack {
+            ArtworkView(
+                seed: track.coverSeed,
+                url: track.coverURL,
+                cornerRadius: 6,
+                showsNote: false,
+                targetSize: size
+            )
+                .frame(width: size, height: size)
+        } else {
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(.quaternary)
+                .frame(width: size, height: size)
+                .overlay {
+                    Image(systemName: "music.note")
+                        .font(size > 32 ? .body.weight(.semibold) : .caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
+        }
+    }
+}
+
