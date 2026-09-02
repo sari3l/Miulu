@@ -12,6 +12,7 @@ struct CatalogAlbumDetailView: View {
     @State private var errorMessage: String?
     @State private var requestGeneration = UUID()
     @State private var loadTask: Task<Void, Never>?
+    @State private var detailHeaderHeight: CGFloat = 0
 
     private var usesNativeJooxDetail: Bool {
         album.source == .joox
@@ -23,6 +24,12 @@ struct CatalogAlbumDetailView: View {
         let layout = PlaylistTrackLayout(content: .album, ownership: .account)
         List {
             CatalogAlbumHeroHeader(album: album, tracks: tracks)
+                .onGeometryChange(for: CGFloat.self) { proxy in
+                    proxy.size.height
+                } action: { newHeight in
+                    guard abs(newHeight - detailHeaderHeight) >= 1 else { return }
+                    detailHeaderHeight = newHeight
+                }
                 .listRowInsets(EdgeInsets())
                 .listRowSeparator(.hidden)
                 .listRowBackground(Color.clear)
@@ -55,27 +62,6 @@ struct CatalogAlbumDetailView: View {
                     .listRowInsets(EdgeInsets())
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
-            } else if let errorMessage, tracks.isEmpty {
-                VStack(spacing: 12) {
-                    ContentUnavailableView(
-                        "专辑歌曲加载失败",
-                        systemImage: "exclamationmark.triangle",
-                        description: Text(errorMessage)
-                    )
-                    retryButton
-                }
-                .frame(maxWidth: .infinity, minHeight: 260)
-                .listRowBackground(Color.clear)
-                .listRowSeparator(.hidden)
-            } else if hasLoadedInitialPage, tracks.isEmpty {
-                ContentUnavailableView(
-                    "没有找到专辑歌曲",
-                    systemImage: "square.stack",
-                    description: Text("当前音乐服务没有返回这张专辑的歌曲。")
-                )
-                .frame(maxWidth: .infinity, minHeight: 260)
-                .listRowBackground(Color.clear)
-                .listRowSeparator(.hidden)
             }
 
             if !tracks.isEmpty, let errorMessage {
@@ -117,6 +103,29 @@ struct CatalogAlbumDetailView: View {
         }
         .listStyle(.plain)
         .contentMargins(.horizontal, 0, for: .scrollContent)
+        .overlay {
+            if let errorMessage, tracks.isEmpty, !isLoading {
+                CenteredContentState(topInset: detailHeaderHeight) {
+                    VStack(spacing: 12) {
+                        ContentUnavailableView(
+                            "专辑歌曲加载失败",
+                            systemImage: "exclamationmark.triangle",
+                            description: Text(errorMessage)
+                        )
+                        retryButton
+                    }
+                }
+            } else if hasLoadedInitialPage, tracks.isEmpty, !isLoading {
+                CenteredContentState(topInset: detailHeaderHeight) {
+                    ContentUnavailableView(
+                        "没有找到专辑歌曲",
+                        systemImage: "square.stack",
+                        description: Text("当前音乐服务没有返回这张专辑的歌曲。")
+                    )
+                }
+                .allowsHitTesting(false)
+            }
+        }
         .navigationTitle(album.title)
         .task(id: album.id) {
             await reload()

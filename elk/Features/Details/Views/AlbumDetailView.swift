@@ -8,6 +8,7 @@ struct AlbumDetailView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.appTheme) private var appTheme
     @Environment(\.colorScheme) private var colorScheme
+    @State private var detailHeaderHeight: CGFloat = 0
 
     init(localID: UUID) {
         self.localID = localID
@@ -68,6 +69,12 @@ struct AlbumDetailView: View {
                         }
                     }
                 }
+                .onGeometryChange(for: CGFloat.self) { proxy in
+                    proxy.size.height
+                } action: { newHeight in
+                    guard abs(newHeight - detailHeaderHeight) >= 1 else { return }
+                    detailHeaderHeight = newHeight
+                }
                 .listRowInsets(EdgeInsets())
                 .listRowSeparator(.hidden)
                 .listRowBackground(Color.clear)
@@ -98,16 +105,6 @@ struct AlbumDetailView: View {
                     }
                 }
 
-                if tracks.isEmpty {
-                    ContentUnavailableView(
-                        "专辑为空",
-                        systemImage: "music.note.list",
-                        description: Text("这张专辑暂时没有歌曲。")
-                    )
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
-                }
-
                 if !tracks.isEmpty {
                     TrackCollectionSummary(
                         trackCount: tracks.count,
@@ -129,6 +126,18 @@ struct AlbumDetailView: View {
             }
             .listStyle(.plain)
             .contentMargins(.horizontal, 0, for: .scrollContent)
+            .overlay {
+                if tracks.isEmpty {
+                    CenteredContentState(topInset: detailHeaderHeight) {
+                        ContentUnavailableView(
+                            "专辑为空",
+                            systemImage: "music.note.list",
+                            description: Text("这张专辑暂时没有歌曲。")
+                        )
+                    }
+                    .allowsHitTesting(false)
+                }
+            }
             .navigationTitle(album.name)
 #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)

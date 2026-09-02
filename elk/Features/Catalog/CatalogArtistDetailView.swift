@@ -22,6 +22,7 @@ struct CatalogArtistDetailView: View {
     @State private var isUserScrolling = false
     @State private var scrollInteraction = 0
     @State private var lastPagingInteraction = 0
+    @State private var heroHeight: CGFloat = 0
 
     private var artworkURL: String? { loadedArtworkURL ?? artist.artworkURL }
     private var pageSize: Int { artist.source == .joox ? 20 : 24 }
@@ -45,6 +46,12 @@ struct CatalogArtistDetailView: View {
                     tracks: [],
                     remoteTracks: matchingTracks
                 )
+                .onGeometryChange(for: CGFloat.self) { proxy in
+                    proxy.size.height
+                } action: { newHeight in
+                    guard abs(newHeight - heroHeight) >= 1 else { return }
+                    heroHeight = newHeight
+                }
 
                 if isLoading, !hasLoadedInitialPage {
                     VStack(alignment: .leading, spacing: 24) {
@@ -57,16 +64,7 @@ struct CatalogArtistDetailView: View {
                     }
                     .padding(.horizontal, 20)
                     .frame(maxWidth: .infinity, minHeight: 220, alignment: .top)
-                } else if !hasLoadedInitialPage, let errorMessage {
-                    initialErrorState(errorMessage)
-                } else if matchingTracks.isEmpty && matchingAlbums.isEmpty {
-                    ContentUnavailableView(
-                        "没有找到艺人内容",
-                        systemImage: "music.mic",
-                        description: Text("当前音乐服务没有返回这个艺人的歌曲或专辑。")
-                    )
-                    .frame(maxWidth: .infinity, minHeight: 260)
-                } else {
+                } else if !showsCenteredState {
                     CatalogTopTracksSection(
                         title: "歌曲排行",
                         tracks: Array(matchingTracks.prefix(24)),
@@ -108,13 +106,33 @@ struct CatalogArtistDetailView: View {
                     .background(RelatedArtistsSection.backgroundColor)
                 }
 
-                paginationStatus
+                if !showsCenteredState {
+                    paginationStatus
+                }
             }
 #if os(macOS)
             .padding(.bottom, 18)
 #else
             .padding(.vertical, 18)
 #endif
+        }
+        .overlay {
+            if let centeredErrorMessage {
+                CenteredContentState(topInset: heroHeight) {
+                    initialErrorState(centeredErrorMessage)
+                        .padding(20)
+                }
+            } else if showsCenteredEmptyState {
+                CenteredContentState(topInset: heroHeight) {
+                    ContentUnavailableView(
+                        "没有找到艺人内容",
+                        systemImage: "music.mic",
+                        description: Text("当前音乐服务没有返回这个艺人的歌曲或专辑。")
+                    )
+                    .padding(20)
+                }
+                .allowsHitTesting(false)
+            }
         }
         .onScrollGeometryChange(for: Bool.self) { geometry in
             geometry.visibleRect.maxY >= geometry.contentSize.height - 480
@@ -159,7 +177,26 @@ struct CatalogArtistDetailView: View {
             )
             retryButton
         }
-        .frame(maxWidth: .infinity, minHeight: 260)
+    }
+
+    private var centeredErrorMessage: String? {
+        guard !isLoading,
+              matchingTracks.isEmpty,
+              matchingAlbums.isEmpty
+        else { return nil }
+        return errorMessage
+    }
+
+    private var showsCenteredEmptyState: Bool {
+        hasLoadedInitialPage
+            && !isLoading
+            && errorMessage == nil
+            && matchingTracks.isEmpty
+            && matchingAlbums.isEmpty
+    }
+
+    private var showsCenteredState: Bool {
+        centeredErrorMessage != nil || showsCenteredEmptyState
     }
 
     @ViewBuilder

@@ -12,16 +12,34 @@ struct CatalogSongResultsView: View {
     @State private var requestGeneration = UUID()
 
     var body: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 0) {
-                if tracks.isEmpty, isLoading {
-                    loadingState
-                } else if tracks.isEmpty, let errorMessage {
-                    errorState(errorMessage)
-                } else if tracks.isEmpty, !hasMore {
-                    ContentUnavailableView.search(text: route.query)
-                        .frame(maxWidth: .infinity, minHeight: 360)
-                } else {
+        content
+            .navigationTitle("歌曲")
+            .task(id: route) {
+                await reload()
+            }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        if tracks.isEmpty, isLoading {
+            ScrollView {
+                loadingState
+                    .padding(.horizontal, 24)
+                    .padding(.bottom, 40)
+            }
+        } else if tracks.isEmpty, let errorMessage {
+            CenteredContentState {
+                errorState(errorMessage)
+                    .padding(24)
+            }
+        } else if tracks.isEmpty, !hasMore {
+            CenteredContentState {
+                ContentUnavailableView.search(text: route.query)
+                    .padding(24)
+            }
+        } else {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(tracks) { track in
                         RemoteTrackRow(result: track)
                         Divider()
@@ -30,19 +48,15 @@ struct CatalogSongResultsView: View {
                     paginationControl
                         .padding(.top, 16)
                 }
+                .padding(.horizontal, 24)
+                .padding(.bottom, 40)
             }
-            .padding(.horizontal, 24)
-            .padding(.bottom, 40)
-        }
-        .navigationTitle("歌曲")
-        .task(id: route) {
-            await reload()
         }
     }
 
     private var loadingState: some View {
         TrackListSkeleton(rowCount: 7)
-            .frame(maxWidth: .infinity, minHeight: 360, alignment: .top)
+            .frame(maxWidth: .infinity, alignment: .top)
     }
 
     private func errorState(_ message: String) -> some View {
@@ -54,7 +68,6 @@ struct CatalogSongResultsView: View {
             )
             retryButton
         }
-        .frame(maxWidth: .infinity, minHeight: 360)
     }
 
     private var retryButton: some View {
@@ -167,29 +180,46 @@ struct CatalogAlbumResultsView: View {
     @State private var requestGeneration = UUID()
 
     var body: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 24) {
-                if albums.isEmpty, isLoading {
-                    MediaGridSkeleton(
-                        count: 10,
-                        minimumCardWidth: 170,
-                        maximumColumns: 5
+        content
+            .navigationTitle("专辑")
+            .task(id: route) {
+                await reload()
+            }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        if albums.isEmpty, isLoading {
+            ScrollView {
+                MediaGridSkeleton(
+                    count: 10,
+                    minimumCardWidth: 170,
+                    maximumColumns: 5
+                )
+                .frame(maxWidth: .infinity, alignment: .top)
+                .padding(24)
+                .padding(.bottom, 32)
+            }
+        } else if albums.isEmpty, let errorMessage {
+            CenteredContentState {
+                VStack(spacing: 12) {
+                    ContentUnavailableView(
+                        "专辑加载失败",
+                        systemImage: "exclamationmark.triangle",
+                        description: Text(errorMessage)
                     )
-                    .frame(maxWidth: .infinity, minHeight: 360, alignment: .top)
-                } else if albums.isEmpty, let errorMessage {
-                    VStack(spacing: 12) {
-                        ContentUnavailableView(
-                            "专辑加载失败",
-                            systemImage: "exclamationmark.triangle",
-                            description: Text(errorMessage)
-                        )
-                        retryButton
-                    }
-                    .frame(maxWidth: .infinity, minHeight: 360)
-                } else if albums.isEmpty, !hasMore {
-                    ContentUnavailableView.search(text: route.query)
-                        .frame(maxWidth: .infinity, minHeight: 360)
-                } else {
+                    retryButton
+                }
+                .padding(24)
+            }
+        } else if albums.isEmpty, !hasMore {
+            CenteredContentState {
+                ContentUnavailableView.search(text: route.query)
+                    .padding(24)
+            }
+        } else {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 24) {
                     ResponsiveMediaGrid(
                         items: albums,
                         minimumCardWidth: 170,
@@ -200,13 +230,9 @@ struct CatalogAlbumResultsView: View {
 
                     paginationControl
                 }
+                .padding(24)
+                .padding(.bottom, 32)
             }
-            .padding(24)
-            .padding(.bottom, 32)
-        }
-        .navigationTitle("专辑")
-        .task(id: route) {
-            await reload()
         }
     }
 

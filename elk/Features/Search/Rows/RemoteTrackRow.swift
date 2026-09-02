@@ -37,6 +37,7 @@ struct RemoteTrackRow: View {
             isCurrent: isCurrent,
             isPlaying: isCurrent && player.isPlaying,
             isHovering: isHovering,
+            showsFavoriteControl: false,
             showsActionsSlot: true,
             accessibilitySourceName: result.source.displayName,
             play: play,
