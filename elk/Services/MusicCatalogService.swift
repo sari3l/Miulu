@@ -184,6 +184,8 @@ nonisolated struct SourceSearchResult: Identifiable, Equatable, Sendable {
     let source: CatalogSource
     let page: Int
     let hasMore: Bool
+    let artistHasMore: Bool
+    let albumHasMore: Bool
     let tracks: [MusicTrackSnapshot]
     let artists: [MusicArtistSnapshot]
     let albums: [MusicAlbumSnapshot]
@@ -195,6 +197,8 @@ nonisolated struct SourceSearchResult: Identifiable, Equatable, Sendable {
         source: CatalogSource,
         page: Int = 1,
         hasMore: Bool = false,
+        artistHasMore: Bool? = nil,
+        albumHasMore: Bool? = nil,
         tracks: [MusicTrackSnapshot],
         artists: [MusicArtistSnapshot]? = nil,
         albums: [MusicAlbumSnapshot]? = nil,
@@ -203,6 +207,8 @@ nonisolated struct SourceSearchResult: Identifiable, Equatable, Sendable {
         self.source = source
         self.page = page
         self.hasMore = hasMore
+        self.artistHasMore = artistHasMore ?? hasMore
+        self.albumHasMore = albumHasMore ?? hasMore
         self.tracks = tracks
         self.artists = artists ?? Self.uniqued(tracks.flatMap(\.artistSnapshots))
         self.albums = albums ?? Self.uniqued(tracks.compactMap(\.albumSnapshot))
@@ -238,6 +244,32 @@ nonisolated struct MusicCatalogService: Sendable {
                 let sourceLimit = min(requestedLimit, source == .joox ? 100 : 50)
                 group.addTask {
                     do {
+                        if let categorizedService = service
+                            as? any MusicCategorizedSearchSourceService {
+                            let categorized = try await categorizedService.categorizedSearch(
+                                query,
+                                page: requestedPage,
+                                limit: sourceLimit
+                            )
+                            return SourceSearchResult(
+                                source: source,
+                                page: requestedPage,
+                                hasMore: categorized.trackHasMore
+                                    ?? (categorized.tracks.count >= sourceLimit),
+                                artistHasMore: categorized.artistHasMore
+                                    ?? ((categorized.artists?.count ?? 0) >= sourceLimit),
+                                albumHasMore: categorized.albumHasMore
+                                    ?? ((categorized.albums?.count ?? 0) >= sourceLimit),
+                                tracks: categorized.tracks,
+                                artists: requestedPage == 1
+                                    ? categorized.artists
+                                    : categorized.artists ?? [],
+                                albums: requestedPage == 1
+                                    ? categorized.albums
+                                    : categorized.albums ?? [],
+                                errorMessage: nil
+                            )
+                        }
                         let tracks = try await service.search(
                             query,
                             page: requestedPage,

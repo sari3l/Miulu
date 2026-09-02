@@ -155,6 +155,7 @@ nonisolated enum MusicServiceError: LocalizedError, Sendable {
     case loginExpired
     case sourceUnavailable
     case streamUnavailable
+    case playbackPermissionDenied
     case lyricsUnavailable
     case transientNetwork(String)
     case requestFailed(String)
@@ -171,6 +172,8 @@ nonisolated enum MusicServiceError: LocalizedError, Sendable {
             "该音乐来源暂时不可用"
         case .streamUnavailable:
             "该歌曲当前没有可用播放地址"
+        case .playbackPermissionDenied:
+            "当前 QQ 音乐账号没有这首歌的播放权限"
         case .lyricsUnavailable:
             "该歌曲当前没有可用歌词"
         case .transientNetwork(let message):
@@ -220,6 +223,48 @@ nonisolated extension MusicCatalogSourceService {
     func search(_ query: String, limit: Int) async throws -> [MusicTrackSnapshot] {
         try await search(query, page: 1, limit: limit)
     }
+}
+
+/// Provider-ranked category results for the unified search surface. Each
+/// array preserves the ordering returned by its corresponding upstream
+/// category endpoint.
+nonisolated struct MusicCategorizedSearchResults: Sendable {
+    let tracks: [MusicTrackSnapshot]
+    /// `nil` means the category endpoint was unavailable and callers should
+    /// fall back to entities derived from `tracks`; an empty array is a valid
+    /// provider response.
+    let artists: [MusicArtistSnapshot]?
+    let albums: [MusicAlbumSnapshot]?
+    let trackHasMore: Bool?
+    let artistHasMore: Bool?
+    let albumHasMore: Bool?
+
+    init(
+        tracks: [MusicTrackSnapshot],
+        artists: [MusicArtistSnapshot]?,
+        albums: [MusicAlbumSnapshot]?,
+        trackHasMore: Bool? = nil,
+        artistHasMore: Bool? = nil,
+        albumHasMore: Bool? = nil
+    ) {
+        self.tracks = tracks
+        self.artists = artists
+        self.albums = albums
+        self.trackHasMore = trackHasMore
+        self.artistHasMore = artistHasMore
+        self.albumHasMore = albumHasMore
+    }
+}
+
+/// Optional capability for providers that expose independent song, artist,
+/// and album searches instead of requiring those entities to be inferred
+/// from song rows.
+nonisolated protocol MusicCategorizedSearchSourceService: MusicCatalogSourceService {
+    func categorizedSearch(
+        _ query: String,
+        page: Int,
+        limit: Int
+    ) async throws -> MusicCategorizedSearchResults
 }
 
 /// One provider page plus the upstream pagination metadata needed to request

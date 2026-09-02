@@ -98,7 +98,7 @@ actor PyncmdClient {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, limit > 0, page > 0 else { return [] }
 
-        let requestedLimit = min(limit, 100)
+        let requestedLimit = min(limit, 99)
         let data = try await request([
             "types": "search",
             "source": source.rawValue,
