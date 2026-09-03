@@ -45,6 +45,7 @@ struct CatalogAlbumDetailView: View {
                 CatalogAlbumTrackRow(
                     track: track,
                     playbackQueue: tracks,
+                    playbackQueueTitle: album.title,
                     layout: layout
                 )
                 .listRowInsets(EdgeInsets())

@@ -107,7 +107,10 @@ struct CompactPlayableTrackRow<AddControl: View, ActionsControl: View>: View {
                     .accessibilityHidden(true)
             }
         }
-        .animation(.easeInOut(duration: 0.14), value: showsRowHighlight)
+        .animation(
+            showsRowHighlight ? .easeInOut(duration: 0.14) : nil,
+            value: showsRowHighlight
+        )
     }
 
     private var artworkControl: some View {
@@ -155,7 +158,10 @@ struct CompactPlayableTrackRow<AddControl: View, ActionsControl: View>: View {
             }
             .compositingGroup()
             .clipShape(.rect(cornerRadius: 5))
-            .animation(.easeInOut(duration: 0.14), value: showsPlaybackButton)
+            .animation(
+                showsPlaybackButton ? .easeInOut(duration: 0.14) : nil,
+                value: showsPlaybackButton
+            )
             .animation(.easeInOut(duration: 0.14), value: isPlaying)
         }
     }

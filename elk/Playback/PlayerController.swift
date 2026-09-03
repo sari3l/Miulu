@@ -25,15 +25,21 @@ enum LyricsState: Equatable {
 struct PlaybackQueueOrigin: Equatable, Sendable {
     let playlistLocalID: UUID?
     let remotePlaylistID: String?
+    let albumLocalID: UUID?
+    let catalogAlbumID: CatalogEntityID?
     let title: String?
 
     init(
         playlistLocalID: UUID? = nil,
         remotePlaylistID: String? = nil,
+        albumLocalID: UUID? = nil,
+        catalogAlbumID: CatalogEntityID? = nil,
         title: String? = nil
     ) {
         self.playlistLocalID = playlistLocalID
         self.remotePlaylistID = remotePlaylistID
+        self.albumLocalID = albumLocalID
+        self.catalogAlbumID = catalogAlbumID
         self.title = title?.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
@@ -227,6 +233,18 @@ final class PlayerController {
         queueOrigin?.remotePlaylistID
     }
 
+    var queueOriginAlbumLocalID: UUID? {
+        queueOrigin?.albumLocalID
+    }
+
+    var queueOriginCatalogAlbumID: CatalogEntityID? {
+        queueOrigin?.catalogAlbumID
+    }
+
+    var hasAlbumQueueOrigin: Bool {
+        queueOriginAlbumLocalID != nil || queueOriginCatalogAlbumID != nil
+    }
+
     func toggleLyrics() {
         if inspector == .lyrics, isInspectorPresented {
             isInspectorPresented = false
@@ -349,18 +367,24 @@ final class PlayerController {
         context: ModelContext,
         originPlaylist: Playlist? = nil,
         originRemotePlaylistID: String? = nil,
+        originAlbum: Album? = nil,
+        originCatalogAlbumID: CatalogEntityID? = nil,
         originTitle: String? = nil
     ) {
         modelContext = context
         transitionCurrentTrack(to: track)
 
-        let resolvedOriginTitle = originTitle ?? originPlaylist?.name
+        let resolvedOriginTitle = originTitle
+            ?? originPlaylist?.name
+            ?? originAlbum?.name
 
         if queue.isEmpty {
             self.queue = [track]
             queueIndex = 0
             queueOrigin = PlaybackQueueOrigin(
                 remotePlaylistID: originRemotePlaylistID,
+                albumLocalID: originAlbum?.localID,
+                catalogAlbumID: originCatalogAlbumID,
                 title: resolvedOriginTitle
             )
             startPlayback()
@@ -378,6 +402,8 @@ final class PlayerController {
         queueOrigin = PlaybackQueueOrigin(
             playlistLocalID: originPlaylist?.localID,
             remotePlaylistID: originRemotePlaylistID,
+            albumLocalID: originAlbum?.localID,
+            catalogAlbumID: originCatalogAlbumID,
             title: resolvedOriginTitle
         )
         startPlayback()
@@ -942,6 +968,7 @@ final class PlayerController {
             return .unavailable
         case .invalidResponse, .loginRequired, .loginExpired,
              .streamUnavailable, .playbackPermissionDenied,
+             .playbackCredentialUnavailable,
              .transientNetwork, .requestFailed:
             return .error(serviceError.localizedDescription)
         }

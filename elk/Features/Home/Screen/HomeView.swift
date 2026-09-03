@@ -189,7 +189,12 @@ struct HomeView: View {
                 || track.streamURL?.isEmpty == false
         }
         guard let first = queue.first else { return }
-        player.play(first, in: queue, context: modelContext)
+        player.play(
+            first,
+            in: queue,
+            context: modelContext,
+            originAlbum: album
+        )
     }
 
     private func play(_ playlist: Playlist) {
@@ -236,7 +241,8 @@ struct HomeView: View {
         player.play(
             track,
             in: recommendationState(for: source).tracks,
-            context: modelContext
+            context: modelContext,
+            originTitle: "\(source.displayName)推荐"
         )
     }
 
@@ -251,7 +257,8 @@ struct HomeView: View {
             first,
             in: queue,
             context: modelContext,
-            originRemotePlaylistID: playlist.id
+            originRemotePlaylistID: playlist.id,
+            originTitle: playlist.title
         )
     }
 

@@ -57,7 +57,11 @@ struct BrowseView: View {
             .padding(.horizontal, 20)
 
             ForEach(Array(tracks.prefix(8))) { track in
-                TrackRow(track: track, playbackQueue: tracks)
+                TrackRow(
+                    track: track,
+                    playbackQueue: tracks,
+                    playbackQueueTitle: "最新歌曲"
+                )
                     .padding(.horizontal, 20)
                     .padding(.vertical, 4)
             }

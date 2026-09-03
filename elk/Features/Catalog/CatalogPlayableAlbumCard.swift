@@ -39,8 +39,7 @@ struct CatalogPlayableAlbumCard: View {
     }
 
     private var isCurrent: Bool {
-        player.currentTrack?.source == album.source
-            && player.currentTrack?.albumID == album.providerID
+        player.queueOriginCatalogAlbumID == album.id
     }
 
     private var hasReachedEnd: Bool {
@@ -92,7 +91,13 @@ struct CatalogPlayableAlbumCard: View {
             }
             guard let first = queue.first else { return }
             try modelContext.save()
-            player.play(first, in: queue, context: modelContext)
+            player.play(
+                first,
+                in: queue,
+                context: modelContext,
+                originCatalogAlbumID: album.id,
+                originTitle: album.title
+            )
         } catch {
             modelContext.rollback()
             present(error)

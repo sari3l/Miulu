@@ -7,12 +7,6 @@ private struct RankedBestSearchResult {
     let categoryPriority: Int
 }
 
-private enum BestSearchResultsLayout {
-    static let minimumCardWidth: CGFloat = 160
-    static let maximumColumns = 4
-    static let spacing: CGFloat = 12
-}
-
 struct SearchResultsContent: View {
     let query: String
     let source: CatalogSource
@@ -206,17 +200,16 @@ struct SearchResultsContent: View {
             Text("最佳结果")
                 .font(.title2.weight(.bold))
 
-            ResponsiveMediaGrid(
-                items: bestResults,
-                minimumCardWidth: BestSearchResultsLayout.minimumCardWidth,
-                maximumColumns: BestSearchResultsLayout.maximumColumns,
-                horizontalSpacing: BestSearchResultsLayout.spacing,
-                verticalSpacing: BestSearchResultsLayout.spacing
-            ) { item in
-                BestSearchResultCard(
-                    item: item,
-                    sourceTracks: result?.tracks ?? []
-                )
+            LazyVGrid(
+                columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 4),
+                spacing: 12
+            ) {
+                ForEach(bestResults) { item in
+                    BestSearchResultCard(
+                        item: item,
+                        sourceTracks: result?.tracks ?? []
+                    )
+                }
             }
         }
     }
@@ -288,7 +281,11 @@ struct SearchResultsContent: View {
                     spacing: 24
                 ) {
                     ForEach(tracks.prefix(15)) { track in
-                        RemoteTrackRow(result: track, playbackQueue: tracks)
+                        RemoteTrackRow(
+                            result: track,
+                            playbackQueue: tracks,
+                            playbackQueueTitle: "“\(route.query)”的搜索结果"
+                        )
                             .containerRelativeFrame(
                                 .horizontal,
                                 count: visibleSongColumnCount,
@@ -391,13 +388,7 @@ struct SearchResultsContent: View {
     }
 }
 
-private struct SearchLoadingPlaceholder: Identifiable {
-    let id: Int
-}
-
 private struct SearchLoadingSkeleton: View {
-    private let placeholders = (0..<8).map(SearchLoadingPlaceholder.init(id:))
-
     var body: some View {
         SkeletonLoadingGroup {
             VStack(alignment: .leading, spacing: 28) {
@@ -405,27 +396,29 @@ private struct SearchLoadingSkeleton: View {
                     SkeletonBlock(cornerRadius: 5, isAnimated: false)
                         .frame(width: 118, height: 24)
 
-                    ResponsiveMediaGrid(
-                        items: placeholders,
-                        minimumCardWidth: BestSearchResultsLayout.minimumCardWidth,
-                        maximumColumns: BestSearchResultsLayout.maximumColumns,
-                        horizontalSpacing: BestSearchResultsLayout.spacing,
-                        verticalSpacing: BestSearchResultsLayout.spacing
-                    ) { _ in
-                        HStack(spacing: 12) {
-                            SkeletonBlock(cornerRadius: 6)
-                                .frame(width: 52, height: 52)
-                            VStack(alignment: .leading, spacing: 7) {
-                                SkeletonBlock(cornerRadius: 4, isAnimated: false)
-                                    .frame(maxWidth: 120, minHeight: 12, maxHeight: 12)
-                                SkeletonBlock(cornerRadius: 3, isAnimated: false)
-                                    .frame(maxWidth: 80, minHeight: 9, maxHeight: 9)
+                    LazyVGrid(
+                        columns: Array(
+                            repeating: GridItem(.flexible(), spacing: 12),
+                            count: 4
+                        ),
+                        spacing: 12
+                    ) {
+                        ForEach(0..<8, id: \.self) { _ in
+                            HStack(spacing: 12) {
+                                SkeletonBlock(cornerRadius: 6)
+                                    .frame(width: 52, height: 52)
+                                VStack(alignment: .leading, spacing: 7) {
+                                    SkeletonBlock(cornerRadius: 4, isAnimated: false)
+                                        .frame(maxWidth: 120, minHeight: 12, maxHeight: 12)
+                                    SkeletonBlock(cornerRadius: 3, isAnimated: false)
+                                        .frame(maxWidth: 80, minHeight: 9, maxHeight: 9)
+                                }
+                                Spacer(minLength: 0)
                             }
-                            Spacer(minLength: 0)
+                            .padding(12)
+                            .frame(maxWidth: .infinity, minHeight: 78, maxHeight: 78)
+                            .background(.quaternary.opacity(0.45), in: .rect(cornerRadius: 10))
                         }
-                        .padding(12)
-                        .frame(maxWidth: .infinity, minHeight: 78, maxHeight: 78)
-                        .background(.quaternary.opacity(0.45), in: .rect(cornerRadius: 10))
                     }
                 }
 

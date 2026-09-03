@@ -29,74 +29,75 @@ struct PlaylistTrackListSkeleton: View {
     }
 
     private func skeletonRow(at index: Int) -> some View {
-        HStack(spacing: PlaylistTrackColumnMetrics.favoriteContentSpacing) {
+        HStack(spacing: 10) {
+            SkeletonBlock(cornerRadius: 5)
+                .frame(
+                    width: PlaylistTrackColumnMetrics.artworkSize,
+                    height: PlaylistTrackColumnMetrics.artworkSize
+                )
+
+            HStack(spacing: PlaylistTrackColumnMetrics.spacing) {
+                VStack(alignment: .leading, spacing: 6) {
+                    skeletonLine(maxWidth: titleWidth(at: index), height: 13)
+
+                    if layout.usesAlbumSubtitle {
+                        skeletonLine(maxWidth: subtitleWidth(at: index))
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .layoutPriority(3)
+
+                skeletonLine(maxWidth: artistWidth(at: index))
+                    .frame(
+                        minWidth: PlaylistTrackColumnMetrics.artistMinWidth,
+                        idealWidth: PlaylistTrackColumnMetrics.artistIdealWidth,
+                        maxWidth: PlaylistTrackColumnMetrics.artistMaxWidth,
+                        alignment: .leading
+                    )
+
+                if layout.showsAlbumColumn {
+                    skeletonLine(maxWidth: albumWidth(at: index))
+                        .frame(
+                            minWidth: PlaylistTrackColumnMetrics.albumMinWidth,
+                            idealWidth: PlaylistTrackColumnMetrics.albumIdealWidth,
+                            maxWidth: PlaylistTrackColumnMetrics.albumMaxWidth,
+                            alignment: .leading
+                        )
+                }
+
+                if layout.showsSourceColumn {
+                    SkeletonBlock(cornerRadius: 5)
+                        .frame(width: 54, height: 18)
+                        .frame(
+                            width: PlaylistTrackColumnMetrics.sourceWidth,
+                            alignment: .leading
+                        )
+                }
+
+                skeletonLine(maxWidth: durationWidth(at: index))
+                    .frame(
+                        width: PlaylistTrackColumnMetrics.durationWidth,
+                        alignment: .trailing
+                    )
+
+                Color.clear
+                    .frame(width: PlaylistTrackColumnMetrics.actionsWidth)
+                    .accessibilityHidden(true)
+            }
+        }
+        .padding(.leading, PlaylistTrackColumnMetrics.contentLeadingPadding)
+        .padding(.trailing, PlaylistTrackColumnMetrics.contentTrailingPadding)
+        .padding(.vertical, PlaylistTrackColumnMetrics.contentVerticalPadding)
+        .padding(.horizontal, PlaylistTrackColumnMetrics.outerHorizontalPadding)
+        .overlay(alignment: .leading) {
             SkeletonBlock(cornerRadius: 6)
                 .frame(width: 12, height: 12)
                 .frame(
                     width: PlaylistTrackColumnMetrics.favoriteWidth,
                     height: 28
                 )
-
-            HStack(spacing: 10) {
-                SkeletonBlock(cornerRadius: 5)
-                    .frame(
-                        width: PlaylistTrackColumnMetrics.artworkSize,
-                        height: PlaylistTrackColumnMetrics.artworkSize
-                    )
-
-                HStack(spacing: PlaylistTrackColumnMetrics.spacing) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        skeletonLine(maxWidth: titleWidth(at: index), height: 13)
-
-                        if layout.usesAlbumSubtitle {
-                            skeletonLine(maxWidth: subtitleWidth(at: index))
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .layoutPriority(3)
-
-                    skeletonLine(maxWidth: artistWidth(at: index))
-                        .frame(
-                            minWidth: PlaylistTrackColumnMetrics.artistMinWidth,
-                            idealWidth: PlaylistTrackColumnMetrics.artistIdealWidth,
-                            maxWidth: PlaylistTrackColumnMetrics.artistMaxWidth,
-                            alignment: .leading
-                        )
-
-                    if layout.showsAlbumColumn {
-                        skeletonLine(maxWidth: albumWidth(at: index))
-                            .frame(
-                                minWidth: PlaylistTrackColumnMetrics.albumMinWidth,
-                                idealWidth: PlaylistTrackColumnMetrics.albumIdealWidth,
-                                maxWidth: PlaylistTrackColumnMetrics.albumMaxWidth,
-                                alignment: .leading
-                            )
-                    }
-
-                    if layout.showsSourceColumn {
-                        SkeletonBlock(cornerRadius: 5)
-                            .frame(width: 54, height: 18)
-                            .frame(
-                                width: PlaylistTrackColumnMetrics.sourceWidth,
-                                alignment: .leading
-                            )
-                    }
-
-                    skeletonLine(maxWidth: durationWidth(at: index))
-                        .frame(
-                            width: PlaylistTrackColumnMetrics.durationWidth,
-                            alignment: .trailing
-                        )
-
-                    Color.clear
-                        .frame(width: PlaylistTrackColumnMetrics.actionsWidth)
-                        .accessibilityHidden(true)
-                }
-            }
-            .padding(.horizontal, PlaylistTrackColumnMetrics.contentHorizontalPadding)
-            .padding(.vertical, PlaylistTrackColumnMetrics.contentVerticalPadding)
+                .offset(x: PlaylistTrackColumnMetrics.favoriteOverlayLeadingOffset)
         }
-        .padding(.horizontal, PlaylistTrackColumnMetrics.outerHorizontalPadding)
     }
 
     private func skeletonLine(maxWidth: CGFloat, height: CGFloat = 10) -> some View {
@@ -124,4 +125,3 @@ struct PlaylistTrackListSkeleton: View {
         [34, 38, 31][index % 3]
     }
 }
-

@@ -38,26 +38,24 @@ enum PlaylistTrackColumnMetrics {
     static let durationWidth: CGFloat = 46
     static let actionsWidth: CGFloat = 28
     static let spacing: CGFloat = 12
-    static let favoriteContentSpacing: CGFloat = 6
-    static let outerHorizontalPadding: CGFloat = 20
-    static let contentHorizontalPadding: CGFloat = 12
+    static let favoriteContentSpacing: CGFloat = 4
+    static let outerHorizontalPadding: CGFloat = 42
+    static let contentLeadingPadding: CGFloat = 7
+    static let contentTrailingPadding: CGFloat = 12
     static let contentVerticalPadding: CGFloat = 7
     static let rowCornerRadius: CGFloat = 7
+    static let favoriteOpticalOffset: CGFloat = 1
 
-    static var favoriteVisualSlotWidth: CGFloat {
-        outerHorizontalPadding + favoriteWidth + favoriteContentSpacing
-    }
-
-    static var favoriteVisualCenteringOffset: CGFloat {
-        favoriteVisualSlotWidth / 2 - (outerHorizontalPadding + favoriteWidth / 2)
+    static var favoriteOverlayLeadingOffset: CGFloat {
+        outerHorizontalPadding
+            - favoriteWidth
+            - favoriteContentSpacing
+            + favoriteOpticalOffset
     }
 
     // Keep separators inside the rounded metadata background so its corners mask the line ends.
     static var separatorLeadingInset: CGFloat {
-        outerHorizontalPadding
-            + favoriteWidth
-            + favoriteContentSpacing
-            + rowCornerRadius
+        outerHorizontalPadding + rowCornerRadius
     }
 
     static var separatorTrailingInset: CGFloat {
@@ -69,54 +67,49 @@ struct PlaylistTrackColumnHeader: View {
     let layout: PlaylistTrackLayout
 
     var body: some View {
-        HStack(spacing: PlaylistTrackColumnMetrics.favoriteContentSpacing) {
-            Color.clear
-                .frame(width: PlaylistTrackColumnMetrics.favoriteWidth)
-                .accessibilityHidden(true)
+        HStack(spacing: PlaylistTrackColumnMetrics.spacing) {
+            Text("歌曲")
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .layoutPriority(3)
 
-            HStack(spacing: PlaylistTrackColumnMetrics.spacing) {
-                Text("歌曲")
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .layoutPriority(3)
+            Text("艺人")
+                .frame(
+                    minWidth: PlaylistTrackColumnMetrics.artistMinWidth,
+                    idealWidth: PlaylistTrackColumnMetrics.artistIdealWidth,
+                    maxWidth: PlaylistTrackColumnMetrics.artistMaxWidth,
+                    alignment: .leading
+                )
 
-                Text("艺人")
+            if layout.showsAlbumColumn {
+                Text("专辑")
                     .frame(
-                        minWidth: PlaylistTrackColumnMetrics.artistMinWidth,
-                        idealWidth: PlaylistTrackColumnMetrics.artistIdealWidth,
-                        maxWidth: PlaylistTrackColumnMetrics.artistMaxWidth,
+                        minWidth: PlaylistTrackColumnMetrics.albumMinWidth,
+                        idealWidth: PlaylistTrackColumnMetrics.albumIdealWidth,
+                        maxWidth: PlaylistTrackColumnMetrics.albumMaxWidth,
                         alignment: .leading
                     )
-
-                if layout.showsAlbumColumn {
-                    Text("专辑")
-                        .frame(
-                            minWidth: PlaylistTrackColumnMetrics.albumMinWidth,
-                            idealWidth: PlaylistTrackColumnMetrics.albumIdealWidth,
-                            maxWidth: PlaylistTrackColumnMetrics.albumMaxWidth,
-                            alignment: .leading
-                        )
-                }
-
-                if layout.showsSourceColumn {
-                    Text("来源")
-                        .frame(
-                            width: PlaylistTrackColumnMetrics.sourceWidth,
-                            alignment: .leading
-                        )
-                }
-
-                Text("时长")
-                    .frame(
-                        width: PlaylistTrackColumnMetrics.durationWidth,
-                        alignment: .trailing
-                    )
-
-                Color.clear
-                    .frame(width: PlaylistTrackColumnMetrics.actionsWidth)
-                    .accessibilityHidden(true)
             }
-            .padding(.horizontal, PlaylistTrackColumnMetrics.contentHorizontalPadding)
+
+            if layout.showsSourceColumn {
+                Text("来源")
+                    .frame(
+                        width: PlaylistTrackColumnMetrics.sourceWidth,
+                        alignment: .leading
+                    )
+            }
+
+            Text("时长")
+                .frame(
+                    width: PlaylistTrackColumnMetrics.durationWidth,
+                    alignment: .trailing
+                )
+
+            Color.clear
+                .frame(width: PlaylistTrackColumnMetrics.actionsWidth)
+                .accessibilityHidden(true)
         }
+        .padding(.leading, PlaylistTrackColumnMetrics.contentLeadingPadding)
+        .padding(.trailing, PlaylistTrackColumnMetrics.contentTrailingPadding)
         .font(.caption.weight(.semibold))
         .foregroundStyle(.secondary)
         .padding(.vertical, 6)
@@ -124,4 +117,3 @@ struct PlaylistTrackColumnHeader: View {
         .accessibilityElement(children: .combine)
     }
 }
-

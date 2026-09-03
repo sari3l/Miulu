@@ -13,6 +13,7 @@ final class TrackRowHoverState {
     private(set) var hoveredRowID: TrackRowHoverID?
 
     func setHovered(_ rowID: TrackRowHoverID) {
+        guard hoveredRowID != rowID else { return }
         hoveredRowID = rowID
     }
 

@@ -173,13 +173,10 @@ private func homeItemIsCurrent(
     case .playlist(let playlist):
         return player.queueOriginPlaylistID == playlist.localID
     case .album(let album):
-        return currentTrack.album?.localID == album.localID
-            || (
-                currentTrack.source == album.source
-                    && currentTrack.albumID == album.providerID
-            )
+        return player.queueOriginAlbumLocalID == album.localID
     case .track(let track):
-        return currentTrack.source == track.source
+        return !player.hasAlbumQueueOrigin
+            && currentTrack.source == track.source
             && currentTrack.playbackID == track.playbackID
     }
 }

@@ -1,4 +1,5 @@
 .build/
+dist/
 .omo/
 .DS_Store
 DerivedData/

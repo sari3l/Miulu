@@ -25,6 +25,7 @@ struct LocalTopTracksSection: View {
                         TrackRow(
                             track: track,
                             playbackQueue: tracks,
+                            playbackQueueTitle: title,
                             presentation: .compact,
                             showsBottomSeparator: showsSeparator(
                                 after: index,
@@ -69,6 +70,7 @@ struct CatalogTopTracksSection: View {
                         RemoteTrackRow(
                             result: track,
                             playbackQueue: tracks,
+                            playbackQueueTitle: title,
                             presentation: .compact,
                             showsBottomSeparator: showsSeparator(
                                 after: index,
@@ -107,6 +109,7 @@ private struct SectionTitleLabel: View {
 struct CatalogAlbumTrackRow: View {
     let track: MusicTrackSnapshot
     let playbackQueue: [MusicTrackSnapshot]
+    let playbackQueueTitle: String
     let layout: PlaylistTrackLayout
 
     @Environment(PlayerController.self) private var player
@@ -121,10 +124,12 @@ struct CatalogAlbumTrackRow: View {
     init(
         track: MusicTrackSnapshot,
         playbackQueue: [MusicTrackSnapshot],
+        playbackQueueTitle: String,
         layout: PlaylistTrackLayout
     ) {
         self.track = track
         self.playbackQueue = playbackQueue
+        self.playbackQueueTitle = playbackQueueTitle
         self.layout = layout
         let sourceRaw = track.source.rawValue
         let playbackID = track.playbackID
@@ -157,7 +162,7 @@ struct CatalogAlbumTrackRow: View {
                 .padding(
                     .trailing,
                     PlaylistTrackColumnMetrics.outerHorizontalPadding
-                        + PlaylistTrackColumnMetrics.contentHorizontalPadding
+                        + PlaylistTrackColumnMetrics.contentTrailingPadding
                 )
         }
         .contentShape(Rectangle())
@@ -272,7 +277,12 @@ struct CatalogAlbumTrackRow: View {
                 $0.source == track.source && $0.playbackID == track.playbackID
             }) else { return }
             try modelContext.save()
-            player.play(imported, in: queue, context: modelContext)
+            player.play(
+                imported,
+                in: queue,
+                context: modelContext,
+                originTitle: playbackQueueTitle
+            )
         } catch {
             modelContext.rollback()
             present(error)

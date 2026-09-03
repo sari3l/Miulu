@@ -71,7 +71,12 @@ struct ArtistHeroHeader: View {
 
     private func play() {
         if let first = tracks.first {
-            player.play(first, in: tracks, context: modelContext)
+            player.play(
+                first,
+                in: tracks,
+                context: modelContext,
+                originTitle: name
+            )
             return
         }
         guard !remoteTracks.isEmpty else { return }
@@ -81,7 +86,12 @@ struct ArtistHeroHeader: View {
             }
             guard let first = queue.first else { return }
             try modelContext.save()
-            player.play(first, in: queue, context: modelContext)
+            player.play(
+                first,
+                in: queue,
+                context: modelContext,
+                originTitle: name
+            )
         } catch {
             modelContext.rollback()
             errorMessage = error.localizedDescription

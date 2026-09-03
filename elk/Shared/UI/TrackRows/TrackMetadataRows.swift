@@ -172,7 +172,10 @@ struct TrackMetadataRow: View {
             in: .rect(cornerRadius: 7)
         )
         .contentShape(.rect(cornerRadius: 7))
-        .animation(.easeInOut(duration: 0.14), value: isHovering)
+        .animation(
+            isHovering ? .easeInOut(duration: 0.14) : nil,
+            value: isHovering
+        )
     }
 
     private var accessibilityLabel: String {
@@ -235,7 +238,10 @@ struct TrackMetadataRow: View {
             }
             .compositingGroup()
             .clipShape(.rect(cornerRadius: 5))
-            .animation(.easeInOut(duration: 0.14), value: showsPlaybackButton)
+            .animation(
+                showsPlaybackButton ? .easeInOut(duration: 0.14) : nil,
+                value: showsPlaybackButton
+            )
             .animation(.easeInOut(duration: 0.14), value: isPlaying)
         }
     }
@@ -281,81 +287,84 @@ struct PlaylistTrackMetadataRow: View {
     @FocusState private var isArtworkControlFocused: Bool
 
     var body: some View {
-        HStack(spacing: PlaylistTrackColumnMetrics.favoriteContentSpacing) {
-            favoriteButton
+        HStack(spacing: 10) {
+            artworkControl
 
-            HStack(spacing: 10) {
-                artworkControl
+            HStack(spacing: PlaylistTrackColumnMetrics.spacing) {
+                songMetadata
 
-                HStack(spacing: PlaylistTrackColumnMetrics.spacing) {
-                    songMetadata
+                Text(artistName)
+                    .font(.caption)
+                    .foregroundStyle(secondaryForeground)
+                    .lineLimit(1)
+                    .frame(
+                        minWidth: PlaylistTrackColumnMetrics.artistMinWidth,
+                        idealWidth: PlaylistTrackColumnMetrics.artistIdealWidth,
+                        maxWidth: PlaylistTrackColumnMetrics.artistMaxWidth,
+                        alignment: .leading
+                    )
 
-                    Text(artistName)
+                if layout.showsAlbumColumn {
+                    Text(resolvedAlbumName)
                         .font(.caption)
                         .foregroundStyle(secondaryForeground)
                         .lineLimit(1)
                         .frame(
-                            minWidth: PlaylistTrackColumnMetrics.artistMinWidth,
-                            idealWidth: PlaylistTrackColumnMetrics.artistIdealWidth,
-                            maxWidth: PlaylistTrackColumnMetrics.artistMaxWidth,
+                            minWidth: PlaylistTrackColumnMetrics.albumMinWidth,
+                            idealWidth: PlaylistTrackColumnMetrics.albumIdealWidth,
+                            maxWidth: PlaylistTrackColumnMetrics.albumMaxWidth,
                             alignment: .leading
                         )
-
-                    if layout.showsAlbumColumn {
-                        Text(resolvedAlbumName)
-                            .font(.caption)
-                            .foregroundStyle(secondaryForeground)
-                            .lineLimit(1)
-                            .frame(
-                                minWidth: PlaylistTrackColumnMetrics.albumMinWidth,
-                                idealWidth: PlaylistTrackColumnMetrics.albumIdealWidth,
-                                maxWidth: PlaylistTrackColumnMetrics.albumMaxWidth,
-                                alignment: .leading
-                            )
-                    }
-
-                    if layout.showsSourceColumn {
-                        SourceBadge(source: source, isEmphasized: isCurrent)
-                            .frame(
-                                width: PlaylistTrackColumnMetrics.sourceWidth,
-                                alignment: .leading
-                            )
-                    }
-
-                    Text(duration > 0 ? duration.mmss : "—")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(secondaryForeground)
-                        .frame(
-                            width: PlaylistTrackColumnMetrics.durationWidth,
-                            alignment: .trailing
-                        )
-
-                    Color.clear
-                        .frame(width: PlaylistTrackColumnMetrics.actionsWidth)
-                        .accessibilityHidden(true)
                 }
-                .contentShape(Rectangle())
-                .onTapGesture(count: 2, perform: restart)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(accessibilityLabel)
-                .accessibilityHint("双击鼠标从头播放")
-                .accessibilityAction(named: "从头播放", restart)
-                .accessibilityAction(
-                    named: isCurrent && isPlaying ? "暂停" : "播放",
-                    togglePlayback
-                )
+
+                if layout.showsSourceColumn {
+                    SourceBadge(source: source, isEmphasized: isCurrent)
+                        .frame(
+                            width: PlaylistTrackColumnMetrics.sourceWidth,
+                            alignment: .leading
+                        )
+                }
+
+                Text(duration > 0 ? duration.mmss : "—")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(secondaryForeground)
+                    .frame(
+                        width: PlaylistTrackColumnMetrics.durationWidth,
+                        alignment: .trailing
+                    )
+
+                Color.clear
+                    .frame(width: PlaylistTrackColumnMetrics.actionsWidth)
+                    .accessibilityHidden(true)
             }
-            .padding(.horizontal, PlaylistTrackColumnMetrics.contentHorizontalPadding)
-            .padding(.vertical, PlaylistTrackColumnMetrics.contentVerticalPadding)
-            .background(
-                rowBackground,
-                in: .rect(cornerRadius: PlaylistTrackColumnMetrics.rowCornerRadius)
+            .contentShape(Rectangle())
+            .onTapGesture(count: 2, perform: restart)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(accessibilityLabel)
+            .accessibilityHint("双击鼠标从头播放")
+            .accessibilityAction(named: "从头播放", restart)
+            .accessibilityAction(
+                named: isCurrent && isPlaying ? "暂停" : "播放",
+                togglePlayback
             )
-            .contentShape(.rect(cornerRadius: PlaylistTrackColumnMetrics.rowCornerRadius))
-            .animation(.easeInOut(duration: 0.14), value: isHovering)
-            .animation(.easeInOut(duration: 0.14), value: isCurrent)
         }
+        .padding(.leading, PlaylistTrackColumnMetrics.contentLeadingPadding)
+        .padding(.trailing, PlaylistTrackColumnMetrics.contentTrailingPadding)
+        .padding(.vertical, PlaylistTrackColumnMetrics.contentVerticalPadding)
+        .background(
+            rowBackground,
+            in: .rect(cornerRadius: PlaylistTrackColumnMetrics.rowCornerRadius)
+        )
+        .contentShape(.rect(cornerRadius: PlaylistTrackColumnMetrics.rowCornerRadius))
+        .animation(
+            isHovering ? .easeInOut(duration: 0.14) : nil,
+            value: isHovering
+        )
+        .animation(.easeInOut(duration: 0.14), value: isCurrent)
         .padding(.horizontal, PlaylistTrackColumnMetrics.outerHorizontalPadding)
+        .overlay(alignment: .leading) {
+            favoriteButton
+        }
         .background(alignment: .leading) {
             Color.clear
                 .frame(width: favoriteGutterWidth)
@@ -385,14 +394,11 @@ struct PlaylistTrackMetadataRow: View {
                 )
                 .contentShape(Rectangle())
         }
-        .offset(x: PlaylistTrackColumnMetrics.favoriteVisualCenteringOffset)
+        .offset(x: PlaylistTrackColumnMetrics.favoriteOverlayLeadingOffset)
     }
 
     private var favoriteGutterWidth: CGFloat {
         PlaylistTrackColumnMetrics.outerHorizontalPadding
-            + PlaylistTrackColumnMetrics.favoriteWidth
-            + PlaylistTrackColumnMetrics.favoriteContentSpacing
-            + PlaylistTrackColumnMetrics.contentHorizontalPadding
     }
 
     private var songMetadata: some View {
@@ -460,7 +466,10 @@ struct PlaylistTrackMetadataRow: View {
             }
             .compositingGroup()
             .clipShape(.rect(cornerRadius: 5))
-            .animation(.easeInOut(duration: 0.14), value: isHovering)
+            .animation(
+                isHovering ? .easeInOut(duration: 0.14) : nil,
+                value: isHovering
+            )
             .animation(.easeInOut(duration: 0.14), value: isArtworkControlFocused)
             .animation(.easeInOut(duration: 0.14), value: isPlaying)
         }

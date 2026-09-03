@@ -58,7 +58,12 @@ struct RadioView: View {
     private func playDailyMix(for source: CatalogSource) {
         let tracks = recommendationState(for: source).tracks
         guard let first = tracks.first else { return }
-        player.play(first, in: tracks, context: modelContext)
+        player.play(
+            first,
+            in: tracks,
+            context: modelContext,
+            originTitle: "\(source.displayName)每日推荐"
+        )
     }
 
     private func play(_ playlist: MusicPlaylistSnapshot) async throws {
@@ -75,7 +80,8 @@ struct RadioView: View {
                 first,
                 in: queue,
                 context: modelContext,
-                originRemotePlaylistID: playlist.id
+                originRemotePlaylistID: playlist.id,
+                originTitle: playlist.title
             )
         } catch {
             modelContext.rollback()

@@ -328,9 +328,9 @@ require_pattern 'static let routes: \[PlaybackRoute\] = \[\.official, \.unlock\]
 require_pattern 'QQPlaybackFallbackPolicy\.shouldAdvanceToUnlock' \
     "$player_controller" \
     'QQ playback fallback must inspect the official failure before advancing'
-require_pattern 'if case \.playbackPermissionDenied = serviceError' \
+require_pattern 'fallbackReason\(for error: Error\)' \
     "$qq_fallback_policy" \
-    'only the typed QQ entitlement denial may advance to UnlockService'
+    'QQ playback must classify song-level failures before advancing to UnlockService'
 require_pattern 'QQPlaybackFallbackPolicy\.validateCredentialRevision' \
     "$qq_service" \
     'stale authenticated QQ responses must be cancelled before error classification'
@@ -353,4 +353,4 @@ require_pattern '\.environment\(library\)' \
 
 "$project_root/script/check_qq_unlock_fallback.sh"
 
-echo 'Music source contract verified: QQ 104003 uses metadata-matched unlock and pyncmd maps only netease/joox'
+echo 'Music source contract verified: QQ song-level playback failures use metadata-matched unlock and pyncmd maps only netease/joox'

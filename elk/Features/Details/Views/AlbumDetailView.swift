@@ -23,8 +23,8 @@ struct AlbumDetailView: View {
             List {
                 CollectionDetailHeader(
                     hasTracks: !tracks.isEmpty,
-                    play: { play(tracks) },
-                    shuffle: { play(tracks.shuffled()) }
+                    play: { play(tracks, from: album) },
+                    shuffle: { play(tracks.shuffled(), from: album) }
                 ) {
                     ArtworkView(
                         seed: albumArtworkSeed(album),
@@ -91,6 +91,7 @@ struct AlbumDetailView: View {
                         track: track,
                         index: index + 1,
                         playbackQueue: tracks,
+                        playbackQueueTitle: album.name,
                         playlistLayout: layout
                     )
                     .listRowInsets(EdgeInsets())
@@ -147,8 +148,13 @@ struct AlbumDetailView: View {
         }
     }
 
-    private func play(_ tracks: [Track]) {
+    private func play(_ tracks: [Track], from album: Album) {
         guard let first = tracks.first else { return }
-        player.play(first, in: tracks, context: modelContext)
+        player.play(
+            first,
+            in: tracks,
+            context: modelContext,
+            originAlbum: album
+        )
     }
 }
