@@ -113,6 +113,7 @@ struct ContentView: View {
             NavigationStack(path: $macPath) {
                 detailRoot
                     .withMusicDestinations()
+                    .frame(minWidth: 350)
             }
             .toolbar {
                 if showsSearchToolbar {
