@@ -19,6 +19,7 @@ nonisolated enum NeteaseCrypto {
 
     private static let eapiKey = Data("e82ckenh8dichen8".utf8)
     private static let eapiSeparator = "-36cd479b6b5-"
+    private static let artworkKey = Array("3go8&$8*3*3h0k(2)2".utf8)
 
     static func makeWEAPIForm(json: Data) throws -> [String: String] {
         let firstRound = try encryptAES(json, key: weapiKey, iv: weapiIV)
@@ -37,6 +38,19 @@ nonisolated enum NeteaseCrypto {
         let envelope = apiPath + eapiSeparator + payload + eapiSeparator + digest
         let encrypted = try encryptAES(Data(envelope.utf8), key: eapiKey, iv: nil)
         return ["params": encrypted.map { String(format: "%02X", $0) }.joined()]
+    }
+
+    static func artworkURL(pictureID: Int64?) -> String? {
+        guard let pictureID, pictureID > 0 else { return nil }
+        let identifier = Array(String(pictureID).utf8)
+        let encrypted = identifier.enumerated().map { index, byte in
+            byte ^ artworkKey[index % artworkKey.count]
+        }
+        let digest = Data(Insecure.MD5.hash(data: Data(encrypted)))
+        let token = digest.base64EncodedString()
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "+", with: "-")
+        return "https://p1.music.126.net/\(token)/\(pictureID).jpg"
     }
 
     private static func encryptAES(_ plaintext: Data, key: Data, iv: Data?) throws -> Data {

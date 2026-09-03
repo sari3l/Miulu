@@ -312,6 +312,24 @@ nonisolated struct MusicCatalogService: Sendable {
         }
     }
 
+    func searchSuggestions(
+        _ query: String,
+        source: CatalogSource,
+        limit: Int = 8
+    ) async throws -> [MusicSearchSuggestion] {
+        try Task.checkCancellation()
+        let keyword = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !keyword.isEmpty,
+              let service = registry.searchSuggestionService(for: source)
+        else {
+            return []
+        }
+        return try await service.searchSuggestions(
+            keyword,
+            limit: min(max(limit, 1), 12)
+        )
+    }
+
     func albumTracks(
         for album: MusicAlbumSnapshot,
         page: Int = 1,

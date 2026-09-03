@@ -6,7 +6,9 @@ import Foundation
 /// QR-login cookies are kept only for the duration of the authorization
 /// exchange. The source-specific Keychain item contains only the final QQ
 /// Music credential returned by QQ Music's QQ/WeChat login exchange.
-actor QQMusicService: MusicSourceService, MusicCategorizedSearchSourceService {
+actor QQMusicService: MusicSourceService, MusicCategorizedSearchSourceService,
+    MusicSearchSuggestionSourceService
+{
     static let shared = QQMusicService()
 
     nonisolated let source: CatalogSource = .qq
@@ -14,6 +16,9 @@ actor QQMusicService: MusicSourceService, MusicCategorizedSearchSourceService {
 
     private static let musicUURL = URL(string: "https://u.y.qq.com/cgi-bin/musicu.fcg")!
     private static let musicSURL = URL(string: "https://u.y.qq.com/cgi-bin/musics.fcg")!
+    private static let smartBoxURL = URL(
+        string: "https://c.y.qq.com/splcloud/fcgi-bin/smartbox_new.fcg"
+    )!
     private static let musicSAESKeyHex = "bd305f10d0ff74b6ef54dab835b5e1cf"
     private static let musicSResponseXORKeyHex =
         "7a3f8c1d5e9b2f0a6c4d7e8b1f3a5c9d0e2b6f4a81"
@@ -390,6 +395,119 @@ actor QQMusicService: MusicSourceService, MusicCategorizedSearchSourceService {
                 page: requestedPage,
                 limit: limit,
                 snapshot: credentialSnapshot(credential: nil)
+            )
+        }
+    }
+
+    func searchSuggestions(
+        _ query: String,
+        limit: Int
+    ) async throws -> [MusicSearchSuggestion] {
+        try Task.checkCancellation()
+        let keyword = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !keyword.isEmpty,
+              var components = URLComponents(
+                url: Self.smartBoxURL,
+                resolvingAgainstBaseURL: false
+              )
+        else {
+            return []
+        }
+        components.queryItems = [
+            URLQueryItem(name: "format", value: "json"),
+            URLQueryItem(name: "key", value: keyword),
+            URLQueryItem(name: "inCharset", value: "utf8"),
+            URLQueryItem(name: "outCharset", value: "utf-8"),
+            URLQueryItem(name: "platform", value: "yqq"),
+        ]
+        guard let url = components.url,
+              url.scheme == "https",
+              url.host == "c.y.qq.com" else {
+            throw MusicServiceError.invalidResponse
+        }
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue(Self.webOrigin + "/", forHTTPHeaderField: "Referer")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        let (data, response) = try await perform(request)
+        guard (200..<300).contains(response.statusCode),
+              response.url?.scheme == "https",
+              response.url?.host == "c.y.qq.com",
+              let object = try? JSONSerialization.jsonObject(with: data),
+              let root = dictionary(object),
+              (int(root["code"]) ?? 0) == 0,
+              let result = dictionary(root["data"])
+        else {
+            throw MusicServiceError.invalidResponse
+        }
+
+        var suggestions: [MusicSearchSuggestion] = []
+        suggestions.append(contentsOf: smartBoxSuggestions(
+            in: result,
+            category: "singer",
+            kind: .artist
+        ))
+        suggestions.append(contentsOf: smartBoxSuggestions(
+            in: result,
+            category: "album",
+            kind: .album
+        ))
+        suggestions.append(contentsOf: smartBoxSuggestions(
+            in: result,
+            category: "song",
+            kind: .track
+        ))
+        suggestions.append(contentsOf: smartBoxSuggestions(
+            in: result,
+            category: "mv",
+            kind: .musicVideo
+        ))
+        return MusicSearchSuggestion.limited(suggestions, to: limit)
+    }
+
+    private func smartBoxSuggestions(
+        in response: [String: Any],
+        category: String,
+        kind: MusicSearchSuggestion.Kind
+    ) -> [MusicSearchSuggestion] {
+        guard let container = dictionary(response[category]),
+              let values = array(container["itemlist"]) else {
+            return []
+        }
+        return values.compactMap { value in
+            guard let item = dictionary(value) else { return nil }
+            let title = cleanText(string(item["name"]) ?? "")
+            let mediaMID = firstNonEmptyString(item["mid"])
+            let musicVideoID = firstNonEmptyString(item["vid"])
+            let providerID = kind == .musicVideo
+                ? firstNonEmptyString(
+                    item["vid"],
+                    item["mid"],
+                    item["id"],
+                    item["docid"]
+                )
+                : firstNonEmptyString(item["mid"], item["id"], item["docid"])
+            guard !title.isEmpty, let providerID else { return nil }
+            let artist = cleanText(string(item["singer"]) ?? "")
+            let detail = kind == .artist || artist == title || artist.isEmpty
+                ? nil
+                : artist
+            return MusicSearchSuggestion(
+                source: .qq,
+                providerID: providerID,
+                query: title,
+                detail: detail,
+                kind: kind,
+                artworkReference: secureURLString(string(item["pic"]))
+                    ?? (kind == .musicVideo
+                        ? qqMusicVideoArtworkURL(
+                            for: mediaMID,
+                            videoID: musicVideoID
+                        )
+                        : nil),
+                artworkSeed: providerID
             )
         }
     }
@@ -2958,6 +3076,19 @@ actor QQMusicService: MusicSourceService, MusicCategorizedSearchSourceService {
                 options: .regularExpression
               ) != nil else { return nil }
         return "https://y.gtimg.cn/music/photo_new/T001R300x300M000\(singerMID).jpg?max_age=2592000"
+    }
+
+    private func qqMusicVideoArtworkURL(
+        for mediaMID: String?,
+        videoID: String?
+    ) -> String? {
+        guard let mediaMID,
+              mediaMID.range(
+                of: "^[A-Za-z0-9]+$",
+                options: .regularExpression
+              ) != nil else { return nil }
+        let variant = videoID?.first?.isLowercase == true ? "101" : "103"
+        return "https://y.gtimg.cn/music/photo_new/T015R640x360M\(variant)\(mediaMID).jpg?max_age=2592000"
     }
 
     private func displayFallbackProviderID(_ value: String) -> String {

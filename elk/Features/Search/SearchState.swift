@@ -7,11 +7,21 @@ private struct CatalogPageRequest: Hashable, Sendable {
     let limit: Int
 }
 
+nonisolated struct SearchSuggestionLoadRequest: Hashable, Sendable {
+    let query: String
+    let source: CatalogSource?
+    let isActive: Bool
+}
+
 @Observable
 @MainActor
 final class SearchState {
     var text = ""
+    private(set) var submittedQuery = ""
     var selectedSource: CatalogSource?
+    private(set) var suggestions: [MusicSearchSuggestion] = []
+    private(set) var isLoadingSuggestions = false
+    private(set) var suggestionErrorMessage: String?
     private(set) var remoteResults: [SourceSearchResult] = []
     private(set) var isLoading = false
     private(set) var refreshRevision = 0
@@ -28,6 +38,11 @@ final class SearchState {
     @ObservationIgnored private var catalogPageCache: [
         CatalogPageRequest: SourceSearchResult
     ] = [:]
+    @ObservationIgnored private var suggestionCache: [
+        SearchSuggestionLoadRequest: [MusicSearchSuggestion]
+    ] = [:]
+    @ObservationIgnored private var loadingSuggestionRequest: SearchSuggestionLoadRequest?
+    @ObservationIgnored private var loadingSuggestionID: UUID?
 
     init(catalog: MusicCatalogService) {
         self.catalog = catalog
@@ -48,9 +63,17 @@ final class SearchState {
         Self.orderedRemoteSources(searchableSources)
     }
 
+    var inputQuery: String {
+        Self.normalized(text)
+    }
+
+    var hasPendingQuery: Bool {
+        inputQuery != submittedQuery
+    }
+
     var request: SearchRequest {
         SearchRequest(
-            query: text.trimmingCharacters(in: .whitespacesAndNewlines),
+            query: submittedQuery,
             source: activeSource
         )
     }
@@ -59,16 +82,105 @@ final class SearchState {
         SearchLoadRequest(request: request, revision: refreshRevision)
     }
 
-    func retryRemoteResults() {
-        guard !isLoading else { return }
-        let requested = request
-        if !requested.query.isEmpty, requested.source != nil {
-            forcedReloadRequests.insert(requested)
+    var suggestionLoadRequest: SearchSuggestionLoadRequest {
+        SearchSuggestionLoadRequest(
+            query: inputQuery,
+            source: activeSource,
+            isActive: hasPendingQuery
+        )
+    }
+
+    func submitSearch(_ query: String? = nil) {
+        let normalizedQuery = Self.normalized(query ?? text)
+        text = normalizedQuery
+
+        let isSameQuery = normalizedQuery == submittedQuery
+        if isSameQuery {
+            let requested = SearchRequest(
+                query: normalizedQuery,
+                source: activeSource
+            )
+            if !normalizedQuery.isEmpty, requested.source != nil {
+                forcedReloadRequests.insert(requested)
+            }
+        } else {
+            submittedQuery = normalizedQuery
         }
+
+        clearSearchSuggestions()
+        if normalizedQuery.isEmpty {
+            clearRemoteResults()
+        }
+
         refreshRevision &+= 1
     }
 
+    func refreshSearchSuggestions() async {
+        let requested = suggestionLoadRequest
+        guard requested.isActive,
+              !requested.query.isEmpty,
+              let source = requested.source else {
+            clearSearchSuggestions()
+            return
+        }
+        if let cached = suggestionCache[requested] {
+            suggestions = cached
+            isLoadingSuggestions = false
+            suggestionErrorMessage = nil
+            loadingSuggestionRequest = nil
+            loadingSuggestionID = nil
+            return
+        }
+
+        let loadID = UUID()
+        suggestions = []
+        suggestionErrorMessage = nil
+        isLoadingSuggestions = true
+        loadingSuggestionRequest = requested
+        loadingSuggestionID = loadID
+
+        do {
+            try await Task.sleep(for: .milliseconds(300))
+            try Task.checkCancellation()
+            guard suggestionLoadRequest == requested,
+                  loadingSuggestionRequest == requested,
+                  loadingSuggestionID == loadID else {
+                finishSuggestionLoading(requested, id: loadID)
+                return
+            }
+            let values = try await catalog.searchSuggestions(
+                requested.query,
+                source: source,
+                limit: 12
+            )
+            try Task.checkCancellation()
+            guard suggestionLoadRequest == requested,
+                  loadingSuggestionRequest == requested,
+                  loadingSuggestionID == loadID else {
+                finishSuggestionLoading(requested, id: loadID)
+                return
+            }
+            let limited = MusicSearchSuggestion.limited(values, to: 12)
+            suggestions = limited
+            suggestionCache[requested] = limited
+            finishSuggestionLoading(requested, id: loadID)
+        } catch is CancellationError {
+            finishSuggestionLoading(requested, id: loadID)
+        } catch {
+            guard suggestionLoadRequest == requested,
+                  loadingSuggestionRequest == requested,
+                  loadingSuggestionID == loadID else {
+                finishSuggestionLoading(requested, id: loadID)
+                return
+            }
+            suggestions = []
+            suggestionErrorMessage = error.localizedDescription
+            finishSuggestionLoading(requested, id: loadID)
+        }
+    }
+
     func refreshRemoteResults() async {
+        guard !hasPendingQuery else { return }
         let requested = request
         guard !requested.query.isEmpty, let source = requested.source else {
             clearRemoteResults()
@@ -124,7 +236,7 @@ final class SearchState {
     }
 
     /// Fetches an isolated page for a pushed search collection without
-    /// mutating the debounced results shown by `SearchView`.
+    /// mutating the committed results shown by `SearchView`.
     func page(
         for route: CatalogQueryRoute,
         number: Int,
@@ -201,6 +313,27 @@ final class SearchState {
         loadingID = nil
     }
 
+    private func clearSearchSuggestions() {
+        suggestions = []
+        isLoadingSuggestions = false
+        suggestionErrorMessage = nil
+        loadingSuggestionRequest = nil
+        loadingSuggestionID = nil
+    }
+
+    private func finishSuggestionLoading(
+        _ requested: SearchSuggestionLoadRequest,
+        id: UUID
+    ) {
+        guard loadingSuggestionRequest == requested,
+              loadingSuggestionID == id else {
+            return
+        }
+        loadingSuggestionRequest = nil
+        loadingSuggestionID = nil
+        isLoadingSuggestions = false
+    }
+
     private func finishLoading(_ requested: SearchRequest, id: UUID) {
         guard loadingRequest == requested, loadingID == id else { return }
         loadingRequest = nil
@@ -212,5 +345,9 @@ final class SearchState {
         _ sources: Set<CatalogSource>
     ) -> [CatalogSource] {
         CatalogSource.remoteSources.filter(sources.contains)
+    }
+
+    private static func normalized(_ value: String) -> String {
+        value.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
