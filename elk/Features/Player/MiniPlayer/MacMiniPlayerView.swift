@@ -5,7 +5,7 @@ struct MacMiniPlayerView: View {
     private static let horizontalMargin: CGFloat = 30
     private static let leftControlSpacing: CGFloat = 5
     private static let leftControlWidth: CGFloat = 132
-    private static let minimumWidth: CGFloat = 200
+    private static let minimumWidth: CGFloat = 400
     private static let maximumWidth: CGFloat = 700
 
     @Environment(PlayerController.self) private var player
@@ -112,6 +112,7 @@ struct MacMiniPlayerView: View {
             Color.clear.frame(height: 4).allowsHitTesting(false)
         }
         .frame(maxWidth: .infinity)
+        .frame(minWidth: Self.minimumWidth, maxWidth: Self.maximumWidth)
         .fixedSize(horizontal: false, vertical: true)
     }
 

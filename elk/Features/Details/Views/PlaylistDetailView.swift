@@ -175,41 +175,26 @@ struct PlaylistDetailView: View {
             }
             .navigationTitle(playlist.name)
             .toolbar {
-#if os(macOS)
-                ToolbarItem(placement: .principal) {
-                    Text("")
-                }
-                .hidden()
-#endif
-
-                ToolbarItemGroup(placement: .primaryAction) {
-                    downloadButton(hasTracks: !tracks.isEmpty)
-                    actionsMenu(
-                        playlist: playlist,
-                        tracks: visibleTracks,
-                        hasAnyTracks: !tracks.isEmpty
-                    )
-                }
-
-                ToolbarSpacer(.fixed, placement: .primaryAction)
-
                 ToolbarItem(placement: .primaryAction) {
-                    PlaylistSortMenu(
-                        field: $sortField,
-                        direction: $sortDirection
-                    )
-                }
-
-                ToolbarSpacer(.fixed, placement: .primaryAction)
-
-                ToolbarItem(placement: .primaryAction) {
-                    ToolbarSearchField(
-                        text: $playlistSearchText,
-                        prompt: "在播放列表中查找",
-                        clearAccessibilityLabel: "清除播放列表搜索"
-                    )
-                    .foregroundStyle(.primary)
-                    .tint(.primary)
+                    HStack(spacing: 10) {
+                        downloadButton(hasTracks: !tracks.isEmpty)
+                        actionsMenu(
+                            playlist: playlist,
+                            tracks: visibleTracks,
+                            hasAnyTracks: !tracks.isEmpty
+                        )
+                        PlaylistSortMenu(
+                            field: $sortField,
+                            direction: $sortDirection
+                        )
+                        ToolbarSearchField(
+                            text: $playlistSearchText,
+                            prompt: "在播放列表中查找",
+                            clearAccessibilityLabel: "清除播放列表搜索"
+                        )
+                        .foregroundStyle(.primary)
+                        .tint(.primary)
+                    }
                 }
                 .sharedBackgroundVisibility(.hidden)
             }

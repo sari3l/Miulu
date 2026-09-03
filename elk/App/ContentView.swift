@@ -5,8 +5,7 @@ import SwiftData
 private enum MacLibraryLayout {
     static let sidebarWidth: CGFloat = 200
     static let inspectorWidth: CGFloat = 260
-    static let minimumWindowWidth: CGFloat = 980
-    static let minimumWindowHeight: CGFloat = 550
+    static let minimumWindowHeight: CGFloat = 450
     static let miniPlayerBottomInset: CGFloat = 12
 }
 #endif
@@ -99,20 +98,7 @@ struct ContentView: View {
             }
         }
         .frame(
-            minWidth: MacLibraryLayout.minimumWindowWidth,
             minHeight: MacLibraryLayout.minimumWindowHeight
-        )
-    }
-
-    private var macInspectorPresentation: Binding<Bool> {
-        Binding(
-            get: {
-                player.isInspectorPresented && !player.showNowPlaying
-            },
-            set: { isPresented in
-                guard !player.showNowPlaying else { return }
-                player.isInspectorPresented = isPresented
-            }
         )
     }
 
@@ -130,7 +116,7 @@ struct ContentView: View {
             }
             .toolbar {
                 if showsSearchToolbar {
-                    ToolbarItem(placement: .principal) {
+                    ToolbarItem(placement: .primaryAction) {
                         MacSearchToolbar(searchFieldFrame: $macSearchFieldFrame)
                     }
                     .sharedBackgroundVisibility(.hidden)
@@ -148,38 +134,30 @@ struct ContentView: View {
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 MacMiniPlayerView()
-                    .frame(minWidth: 250, maxWidth: 750)
                     .padding(.bottom, MacLibraryLayout.miniPlayerBottomInset)
+            }
+            .inspector(isPresented: Bindable(player).isInspectorPresented) {
+                Group {
+                    switch player.inspector {
+                    case .lyrics:
+                        LyricsInspectorView()
+                    case .queue:
+                        QueueInspectorView()
+                    }
+                }
+                .inspectorColumnWidth(MacLibraryLayout.inspectorWidth)
+                .ignoresSafeArea()
+            }
+            .overlay(alignment: .top) {
+                if showsSearchToolbar {
+                    MacSearchSuggestionsOverlay(searchFieldFrame: macSearchFieldFrame)
+                }
             }
         }
         .onChange(of: selection) {
             if !macPath.isEmpty {
                 macPath.removeAll()
             }
-        }
-        .overlay(alignment: .top) {
-            if showsSearchToolbar {
-                MacSearchSuggestionsOverlay(searchFieldFrame: macSearchFieldFrame)
-            }
-        }
-        .inspector(isPresented: macInspectorPresentation) {
-            Group {
-                switch player.inspector {
-                case .lyrics:
-                    LyricsInspectorView()
-                case .queue:
-                    QueueInspectorView()
-                }
-            }
-            .inspectorColumnWidth(MacLibraryLayout.inspectorWidth)
-            .ignoresSafeArea()
-            .toolbar {
-                // BUG 必须要这么做，否则detailview的toolbar会入侵
-                ToolbarItem {
-                    Text("")
-                }
-            }
-            .toolbarItemHidden()
         }
     }
 #endif
