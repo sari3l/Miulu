@@ -110,7 +110,6 @@ struct MacMiniPlayerView: View {
             .padding(.horizontal, Self.horizontalMargin)
             Color.clear.frame(height: 4).allowsHitTesting(false)
         }
-        .frame(maxWidth: .infinity)
         .frame(maxWidth: Self.maximumWidth)
         .fixedSize(horizontal: false, vertical: true)
     }

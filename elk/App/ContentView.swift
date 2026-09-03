@@ -5,7 +5,7 @@ import SwiftData
 private enum MacLibraryLayout {
     static let sidebarWidth: CGFloat = 200
     static let inspectorWidth: CGFloat = 260
-    static let minimumWindowHeight: CGFloat = 450
+    static let minimumWindowHeight: CGFloat = 550
     static let miniPlayerBottomInset: CGFloat = 12
 }
 #endif
@@ -93,6 +93,7 @@ struct ContentView: View {
                         NowPlayingPrimaryActionToolbarItems()
                     }
                     .ignoresSafeArea(.container, edges: .top)
+                    .frame(minWidth: 980)
             } else {
                 splitShell
             }
@@ -137,22 +138,29 @@ struct ContentView: View {
                 MacMiniPlayerView()
                     .padding(.bottom, MacLibraryLayout.miniPlayerBottomInset)
             }
-            .inspector(isPresented: Bindable(player).isInspectorPresented) {
-                Group {
-                    switch player.inspector {
-                    case .lyrics:
-                        LyricsInspectorView()
-                    case .queue:
-                        QueueInspectorView()
-                    }
-                }
-                .inspectorColumnWidth(MacLibraryLayout.inspectorWidth)
-                .ignoresSafeArea()
-            }
+
             .overlay(alignment: .top) {
                 if showsSearchToolbar {
                     MacSearchSuggestionsOverlay(searchFieldFrame: macSearchFieldFrame)
                 }
+            }
+        }
+        .inspector(isPresented: Bindable(player).isInspectorPresented) {
+            Group {
+                switch player.inspector {
+                case .lyrics:
+                    LyricsInspectorView()
+                case .queue:
+                    QueueInspectorView()
+                }
+            }
+            .inspectorColumnWidth(MacLibraryLayout.inspectorWidth)
+            .ignoresSafeArea()
+            .toolbar {
+                ToolbarItem {
+                    Text("")
+                }
+                .hidden()
             }
         }
         .onChange(of: selection) {
