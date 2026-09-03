@@ -54,9 +54,10 @@ struct QueueInspectorView: View {
 
     @Environment(\.appTheme) private var appTheme
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.modelContext) private var modelContext
     @Environment(PlayerController.self) private var player
+    @Environment(MusicAccountStore.self) private var accounts
     @Query(sort: \Playlist.name) private var playlists: [Playlist]
-    @State private var selectedMode = QueuePanelMode.autoplay
 
     init(
         presentation: QueueInspectorPresentation = .inspector,
@@ -68,86 +69,157 @@ struct QueueInspectorView: View {
     }
 
     var body: some View {
-        ScrollView {
-            LazyVStack(spacing: 0) {
-                modeControls
-                modeDescription
+        VStack(spacing: 0) {
+            modeControls
 
-                Divider()
-                    .overlay(dividerColor)
+            Divider()
+                .overlay(dividerColor)
 
-                if player.sessionPlaybackHistory.isEmpty, player.upcoming.isEmpty {
-                    ContentUnavailableView(
-                        "自动连播队列为空",
-                        systemImage: "infinity",
-                        description: Text("播放歌曲后，相似歌曲会显示在这里。")
-                    )
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 28)
-                } else {
+            ScrollView {
+                LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
+                    if !hasVisibleSections {
+                        ContentUnavailableView(
+                            "播放队列为空",
+                            systemImage: "music.note.list",
+                            description: Text("从歌曲列表中选择一首歌曲开始播放。")
+                        )
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 28)
+                    }
+
                     if !player.sessionPlaybackHistory.isEmpty {
-                        sectionHeader("历史播放")
-
-                        ForEach(player.sessionPlaybackHistory.reversed()) { event in
-                            InspectorQueueRow(
-                                track: event.track,
-                                placement: .history,
-                                playlists: playlists
-                            )
-                            rowDivider
+                        Section {
+                            ForEach(player.sessionPlaybackHistory.reversed()) { event in
+                                queueRow(event.track, placement: .history)
+                            }
+                        } header: {
+                            sectionHeader("历史播放") {
+                                player.clearPlaybackHistory()
+                            }
                         }
                     }
 
                     if !player.upcoming.isEmpty {
-                        if !player.sessionPlaybackHistory.isEmpty {
-                            HStack(spacing: 8) {
-                                Text("继续播放")
-                                    .font(.headline)
-                                Spacer(minLength: 0)
-                                Button("清除", role: .destructive) {
-                                    player.clearUpcoming()
-                                }
-                                .buttonStyle(.plain)
-                                .foregroundStyle(appTheme.accentText(in: colorScheme))
+                        Section {
+                            ForEach(player.upcoming) { track in
+                                queueRow(track, placement: .upcoming)
                             }
-                            .padding(.horizontal, 16)
-                            .frame(height: 34)
-
-                            Divider()
-                                .overlay(dividerColor)
+                        } header: {
+                            sectionHeader(
+                                "继续播放",
+                                subtitle: "来自：\(player.queueOriginTitle)"
+                            ) {
+                                player.clearUpcoming()
+                            }
                         }
+                    }
 
-                        ForEach(player.upcoming) { track in
-                            InspectorQueueRow(
-                                track: track,
-                                placement: .upcoming,
-                                playlists: playlists
+                    if player.isAutoplayEnabled {
+                        Section {
+                            autoplayContent
+                        } header: {
+                            sectionHeader(
+                                QueuePanelMode.autoplay.title,
+                                subtitle: QueuePanelMode.autoplay.subtitle
                             )
-                            rowDivider
                         }
                     }
                 }
             }
+            .scrollIndicators(.hidden)
+            .contentMargins(.horizontal, 0, for: .scrollContent)
+            .contentMargins(.bottom, 16, for: .scrollContent)
         }
-        .scrollIndicators(.hidden)
-        .contentMargins(
-            .bottom,
-            16,
-            for: .scrollContent
-        )
         .background {
             panelBackground
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 
-    private func sectionHeader(_ title: String) -> some View {
-        Text(title)
-            .font(.headline)
-            .foregroundStyle(.secondary)
-            .frame(maxWidth: .infinity, alignment: .leading)
+    private var hasVisibleSections: Bool {
+        !player.sessionPlaybackHistory.isEmpty
+            || !player.upcoming.isEmpty
+            || player.isAutoplayEnabled
+    }
+
+    private func queueRow(
+        _ track: Track,
+        placement: InspectorQueuePlacement
+    ) -> some View {
+        VStack(spacing: 0) {
+            InspectorQueueRow(
+                track: track,
+                placement: placement,
+                playlists: playlists
+            )
+            rowDivider
+        }
+    }
+
+    @ViewBuilder
+    private var autoplayContent: some View {
+        if player.isLoadingAutoplay {
+            HStack(spacing: 8) {
+                ProgressView()
+                    .controlSize(.small)
+                Text("正在加载推荐歌曲…")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, minHeight: 64)
+        } else if player.autoplayQueue.isEmpty {
+            VStack(spacing: 8) {
+                Text(player.autoplayErrorMessage ?? "暂时没有可推荐的歌曲")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+
+                Button("重新加载") {
+                    player.retryAutoplay(context: modelContext, accounts: accounts)
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(appTheme.accentText(in: colorScheme))
+            }
+            .frame(maxWidth: .infinity, minHeight: 84)
             .padding(.horizontal, 16)
-            .frame(height: 34)
+        } else {
+            ForEach(player.autoplayQueue) { track in
+                queueRow(track, placement: .autoplay)
+            }
+        }
+    }
+
+    private func sectionHeader(
+        _ title: String,
+        subtitle: String? = nil,
+        clear: (() -> Void)? = nil
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 8) {
+                Text(title)
+                    .font(.headline)
+                    .foregroundStyle(.primary)
+                Spacer(minLength: 0)
+                if let clear {
+                    Button("清除", role: .destructive, action: clear)
+                        .buttonStyle(.plain)
+                        .foregroundStyle(appTheme.accentText(in: colorScheme))
+                }
+            }
+
+            if let subtitle {
+                Text(subtitle)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+        }
+        .textCase(nil)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 7)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background { panelBackground }
+        .zIndex(1)
     }
 
     private var rowDivider: some View {
@@ -168,9 +240,20 @@ struct QueueInspectorView: View {
     }
 
     private func modeButton(_ mode: QueuePanelMode) -> some View {
-        Button {
+        let isEnabled = isModeEnabled(mode)
+
+        return Button {
             withAnimation(.easeInOut(duration: 0.18)) {
-                selectedMode = mode
+                switch mode {
+                case .autoplay:
+                    player.setAutoplayEnabled(
+                        !isEnabled,
+                        context: modelContext,
+                        accounts: accounts
+                    )
+                case .automix:
+                    player.toggleAutomix()
+                }
             }
         } label: {
             HStack(spacing: 7) {
@@ -185,49 +268,47 @@ struct QueueInspectorView: View {
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .foregroundStyle(modeForegroundStyle)
-        .background(modeBackgroundStyle, in: Capsule())
+        .foregroundStyle(modeForegroundStyle(isEnabled: isEnabled))
+        .background(modeBackgroundStyle(isEnabled: isEnabled), in: Capsule())
         .overlay {
-            if selectedMode == mode {
+            if isEnabled {
                 Capsule()
                     .strokeBorder(modeSelectionStroke, lineWidth: 1)
                     .allowsHitTesting(false)
             }
         }
         .accessibilityLabel(mode.title)
-        .accessibilityValue(selectedMode == mode ? "已选择" : "未选择")
-        .accessibilityAddTraits(selectedMode == mode ? .isSelected : [])
+        .accessibilityValue(isEnabled ? "已开启" : "已关闭")
+        .accessibilityAddTraits(isEnabled ? .isSelected : [])
         .help(mode.title)
     }
 
-    private var modeDescription: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 7) {
-                QueuePanelModeIcon(mode: selectedMode)
-                Text(selectedMode.title)
+    private func isModeEnabled(_ mode: QueuePanelMode) -> Bool {
+        switch mode {
+        case .autoplay: player.isAutoplayEnabled
+        case .automix: player.isAutomixEnabled
+        }
+    }
+
+    private func modeBackgroundStyle(isEnabled: Bool) -> Color {
+        if isEnabled {
+            switch presentation {
+            case .inspector: appTheme.tint
+            case .nowPlaying: .white.opacity(0.88)
             }
-            .font(.title3.weight(.bold))
-            Text(selectedMode.subtitle)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 16)
-        .padding(.bottom, 12)
-        .animation(.easeInOut(duration: 0.18), value: selectedMode)
-    }
-
-    private var modeBackgroundStyle: Color {
-        switch presentation {
-        case .inspector:
-            appTheme.tint
-        case .nowPlaying:
-            .white.opacity(0.88)
+        } else {
+            switch presentation {
+            case .inspector: .primary.opacity(0.08)
+            case .nowPlaying: .white.opacity(0.12)
+            }
         }
     }
 
-    private var modeForegroundStyle: Color {
-        presentation == .inspector ? .white : .black.opacity(0.88)
+    private func modeForegroundStyle(isEnabled: Bool) -> Color {
+        if isEnabled {
+            return presentation == .inspector ? .white : .black.opacity(0.88)
+        }
+        return presentation == .inspector ? .primary : .white.opacity(0.78)
     }
 
     private var modeSelectionStroke: Color {
@@ -255,6 +336,7 @@ struct QueueInspectorView: View {
 private enum InspectorQueuePlacement {
     case history
     case upcoming
+    case autoplay
 }
 
 private struct InspectorQueueRow: View {
@@ -355,7 +437,7 @@ private struct InspectorQueueRow: View {
             Label("添加到", systemImage: "text.badge.plus")
         }
 
-        if placement == .upcoming {
+        if placement != .history {
             Divider()
             Button(role: .destructive, action: removeFromQueue) {
                 Label("从队列中移除", systemImage: "xmark")
@@ -385,6 +467,8 @@ private struct InspectorQueueRow: View {
             player.play(track, context: modelContext)
         case .upcoming:
             player.playFromCurrentQueue(track, context: modelContext)
+        case .autoplay:
+            player.playFromAutoplayQueue(track, context: modelContext)
         }
     }
 
@@ -413,7 +497,14 @@ private struct InspectorQueueRow: View {
     }
 
     private func removeFromQueue() {
-        player.removeFromQueue(track)
+        switch placement {
+        case .history:
+            break
+        case .upcoming:
+            player.removeFromQueue(track)
+        case .autoplay:
+            player.removeFromAutoplayQueue(track)
+        }
     }
 
     private func present(_ error: Error) {
@@ -421,4 +512,3 @@ private struct InspectorQueueRow: View {
         isShowingError = true
     }
 }
-
