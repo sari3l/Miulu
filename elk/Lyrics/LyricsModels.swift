@@ -128,6 +128,11 @@ private nonisolated struct ParsedEntry: Sendable {
     let sequence: Int
 }
 
+private nonisolated struct StructuredLyricEntry: Sendable {
+    let timestamp: Int
+    let text: String
+}
+
 private nonisolated struct ParsedTrack: Sendable {
     let entries: [ParsedEntry]
     let plainText: String?
@@ -149,6 +154,14 @@ private nonisolated struct ParsedTrack: Sendable {
         for rawLine in normalized.split(separator: "\n", omittingEmptySubsequences: false) {
             let line = String(rawLine).trimmingCharacters(in: .whitespacesAndNewlines)
             guard !line.isEmpty else { continue }
+
+            if let structuredEntries = parseStructuredLyricEntries(line) {
+                for entry in structuredEntries {
+                    pendingEntries.append((entry.timestamp, entry.text, sequence))
+                    sequence += 1
+                }
+                continue
+            }
 
             let scanned = scanLeadingTags(in: line)
             if scanned.tags.isEmpty {
@@ -174,7 +187,16 @@ private nonisolated struct ParsedTrack: Sendable {
             }
 
             if !timestamps.isEmpty {
-                let text = scanned.remainder.trimmingCharacters(in: .whitespacesAndNewlines)
+                let remainder = scanned.remainder.trimmingCharacters(
+                    in: .whitespacesAndNewlines
+                )
+                let text: String
+                if let structuredEntries = parseStructuredLyricEntries(remainder) {
+                    guard let structuredText = structuredEntries.first?.text else { continue }
+                    text = structuredText
+                } else {
+                    text = remainder
+                }
                 guard !text.isEmpty, !hasInvalidTag else { continue }
                 for timestamp in timestamps {
                     pendingEntries.append((timestamp, text, sequence))
@@ -214,6 +236,69 @@ private nonisolated struct ParsedTrack: Sendable {
             return $0.sequence < $1.sequence
         }
         return ParsedTrack(entries: entries, plainText: nil)
+    }
+
+    /// Some providers return one JSON object per line instead of LRC. Each
+    /// object carries a millisecond timestamp and an array of Unicode text
+    /// fragments, for example `{ "t": 1234, "c": [{ "tx": "…" }] }`.
+    /// Negative timestamps are credits/metadata and intentionally produce an
+    /// empty recognized result so their raw JSON never reaches the lyric UI.
+    private static func parseStructuredLyricEntries(
+        _ line: String
+    ) -> [StructuredLyricEntry]? {
+        guard let first = line.first, first == "{" || first == "[",
+              let data = line.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: data)
+        else {
+            return nil
+        }
+
+        let values: [[String: Any]]
+        if let value = object as? [String: Any] {
+            values = [value]
+        } else if let array = object as? [[String: Any]] {
+            values = array
+        } else {
+            return nil
+        }
+
+        var recognized = false
+        var entries: [StructuredLyricEntry] = []
+        for value in values {
+            guard value["t"] != nil, value["c"] != nil else { continue }
+            recognized = true
+            guard let timestamp = structuredTimestamp(value["t"]), timestamp >= 0,
+                  let chunks = value["c"] as? [[String: Any]]
+            else { continue }
+
+            let text = chunks.compactMap { chunk in
+                (chunk["tx"] as? String) ?? (chunk["text"] as? String)
+            }
+            .joined()
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { continue }
+            entries.append(StructuredLyricEntry(timestamp: timestamp, text: text))
+        }
+        return recognized ? entries : nil
+    }
+
+    private static func structuredTimestamp(_ value: Any?) -> Int? {
+        if let number = value as? NSNumber {
+            return integerTimestamp(number.doubleValue)
+        }
+        if let string = value as? String,
+           let number = Double(string) {
+            return integerTimestamp(number)
+        }
+        return nil
+    }
+
+    private static func integerTimestamp(_ value: Double) -> Int? {
+        guard value.isFinite,
+              value >= Double(Int.min),
+              value <= Double(Int.max)
+        else { return nil }
+        return Int(value.rounded(.down))
     }
 
     private static func scanLeadingTags(in line: String) -> (tags: [String], remainder: String) {

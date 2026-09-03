@@ -25,13 +25,16 @@ enum LyricsState: Equatable {
 struct PlaybackQueueOrigin: Equatable, Sendable {
     let playlistLocalID: UUID?
     let remotePlaylistID: String?
+    let title: String?
 
     init(
         playlistLocalID: UUID? = nil,
-        remotePlaylistID: String? = nil
+        remotePlaylistID: String? = nil,
+        title: String? = nil
     ) {
         self.playlistLocalID = playlistLocalID
         self.remotePlaylistID = remotePlaylistID
+        self.title = title?.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
 
@@ -98,6 +101,11 @@ final class PlayerController {
     var queueIndex: Int = 0
     var queueOrigin: PlaybackQueueOrigin?
     private(set) var sessionPlaybackHistory: [SessionPlaybackHistoryEvent] = []
+    var isAutoplayEnabled = false
+    var isAutomixEnabled = false
+    private(set) var autoplayQueue: [Track] = []
+    private(set) var isLoadingAutoplay = false
+    private(set) var autoplayErrorMessage: String?
     var isPlaying = false
     var currentTime: TimeInterval = 0
     var isShuffled = false
@@ -133,6 +141,7 @@ final class PlayerController {
     @ObservationIgnored private let catalog: MusicCatalogService
     @ObservationIgnored private let library: LibraryCollectionStore
     @ObservationIgnored private var modelContext: ModelContext?
+    @ObservationIgnored private weak var accountStore: MusicAccountStore?
     var routePlayer: AVPlayer { engine }
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
@@ -141,9 +150,11 @@ final class PlayerController {
     private var resolveTask: Task<Void, Never>?
     private var lyricsTask: Task<Void, Never>?
     private var qualitySwitchTask: Task<Void, Never>?
+    private var autoplayTask: Task<Void, Never>?
     private var qualitySwitchToken: UUID?
     private var resolveGeneration = 0
     private var lyricsGeneration = 0
+    private var autoplayGeneration = 0
     private var recentRecordedGeneration: Int?
     private var runtimeFallbackGeneration: Int?
     private var activeItemToken: UUID?
@@ -201,6 +212,13 @@ final class PlayerController {
         return Array(queue[next...])
     }
 
+    var queueOriginTitle: String {
+        guard let title = queueOrigin?.title, !title.isEmpty else {
+            return "当前播放列表"
+        }
+        return title
+    }
+
     var queueOriginPlaylistID: UUID? {
         queueOrigin?.playlistLocalID
     }
@@ -239,6 +257,7 @@ final class PlayerController {
         guard let currentTrack else {
             queue.removeAll()
             queueIndex = 0
+            queueOrigin = nil
             return
         }
 
@@ -247,9 +266,64 @@ final class PlayerController {
         else {
             queue = [currentTrack]
             queueIndex = 0
+            queueOrigin = nil
             return
         }
         queue.removeSubrange((queueIndex + 1)..<queue.endIndex)
+        queueOrigin = nil
+    }
+
+    func clearPlaybackHistory() {
+        sessionPlaybackHistory.removeAll()
+    }
+
+    func setAutoplayEnabled(
+        _ isEnabled: Bool,
+        context: ModelContext,
+        accounts: MusicAccountStore
+    ) {
+        guard isAutoplayEnabled != isEnabled else { return }
+        isAutoplayEnabled = isEnabled
+        modelContext = context
+        accountStore = accounts
+
+        if isEnabled {
+            refreshAutoplayQueue()
+        } else {
+            cancelAutoplayLoad(clearQueue: true)
+        }
+    }
+
+    func toggleAutomix() {
+        isAutomixEnabled.toggle()
+    }
+
+    func retryAutoplay(context: ModelContext, accounts: MusicAccountStore) {
+        guard isAutoplayEnabled else { return }
+        modelContext = context
+        accountStore = accounts
+        refreshAutoplayQueue()
+    }
+
+    func playFromAutoplayQueue(_ track: Track, context: ModelContext) {
+        modelContext = context
+        guard let selectedIndex = autoplayQueue.firstIndex(where: {
+            $0.localID == track.localID
+        }) else {
+            play(track, context: context, originTitle: "自动连播")
+            return
+        }
+
+        autoplayQueue = Array(autoplayQueue.dropFirst(selectedIndex + 1))
+        queue = [track]
+        queueIndex = 0
+        queueOrigin = PlaybackQueueOrigin(title: "自动连播")
+        transitionCurrentTrack(to: track)
+        startPlayback()
+    }
+
+    func removeFromAutoplayQueue(_ track: Track) {
+        autoplayQueue.removeAll { $0.localID == track.localID }
     }
 
     var duration: TimeInterval {
@@ -274,33 +348,40 @@ final class PlayerController {
         in queue: [Track] = [],
         context: ModelContext,
         originPlaylist: Playlist? = nil,
-        originRemotePlaylistID: String? = nil
+        originRemotePlaylistID: String? = nil,
+        originTitle: String? = nil
     ) {
         modelContext = context
         transitionCurrentTrack(to: track)
+
+        let resolvedOriginTitle = originTitle ?? originPlaylist?.name
 
         if queue.isEmpty {
             self.queue = [track]
             queueIndex = 0
             queueOrigin = PlaybackQueueOrigin(
-                remotePlaylistID: originRemotePlaylistID
+                remotePlaylistID: originRemotePlaylistID,
+                title: resolvedOriginTitle
             )
             startPlayback()
+            refreshAutoplayQueueIfEnabled()
             return
         }
 
-        self.queue = queue
-        if let selectedIndex = self.queue.firstIndex(where: { $0.localID == track.localID }) {
-            queueIndex = selectedIndex
+        if let selectedIndex = queue.firstIndex(where: { $0.localID == track.localID }) {
+            self.queue = Array(queue[selectedIndex...])
+            queueIndex = 0
         } else {
-            self.queue.insert(track, at: 0)
+            self.queue = [track] + queue.filter { $0.localID != track.localID }
             queueIndex = 0
         }
         queueOrigin = PlaybackQueueOrigin(
             playlistLocalID: originPlaylist?.localID,
-            remotePlaylistID: originRemotePlaylistID
+            remotePlaylistID: originRemotePlaylistID,
+            title: resolvedOriginTitle
         )
         startPlayback()
+        refreshAutoplayQueueIfEnabled()
     }
 
     func playFromCurrentQueue(_ track: Track, context: ModelContext) {
@@ -349,6 +430,9 @@ final class PlayerController {
         let upcomingStart = queueIndex + 1
         queue = Array(queue.prefix(upcomingStart))
             + queue.dropFirst(upcomingStart).filter { $0.localID != localID }
+        if upcoming.isEmpty {
+            queueOrigin = nil
+        }
     }
 
     /// Stores the pyncmd quality preference. If the active item already uses pyncmd,
@@ -450,7 +534,10 @@ final class PlayerController {
     }
 
     func next() {
-        guard !queue.isEmpty else { return }
+        guard !queue.isEmpty else {
+            _ = advanceToAutoplay()
+            return
+        }
         switch repeatMode {
         case .one:
             seek(0)
@@ -466,6 +553,8 @@ final class PlayerController {
                 queueIndex = 0
                 transitionCurrentTrack(to: queue[0])
                 startPlayback()
+            } else if advanceToAutoplay() {
+                return
             } else {
                 isPlaying = false
                 currentTime = duration
@@ -518,7 +607,10 @@ final class PlayerController {
         transitionCurrentTrack(to: track)
         queue = [track]
         queueIndex = 0
-        queueOrigin = PlaybackQueueOrigin(playlistLocalID: recent.localID)
+        queueOrigin = PlaybackQueueOrigin(
+            playlistLocalID: recent.localID,
+            title: recent.name
+        )
         currentTime = 0
         isPlaying = false
         beginLyricsLoad(for: track, context: context)
@@ -568,6 +660,197 @@ final class PlayerController {
         else { return }
         recentRecordedGeneration = generation
         _ = try? library.recordRecent(track, in: modelContext)
+    }
+
+    private func refreshAutoplayQueueIfEnabled() {
+        guard isAutoplayEnabled else { return }
+        refreshAutoplayQueue()
+    }
+
+    private func refreshAutoplayQueue() {
+        autoplayTask?.cancel()
+        autoplayGeneration &+= 1
+        let generation = autoplayGeneration
+        autoplayQueue = []
+        autoplayErrorMessage = nil
+
+        guard isAutoplayEnabled,
+              let seedTrack = currentTrack,
+              let modelContext
+        else {
+            isLoadingAutoplay = false
+            return
+        }
+
+        isLoadingAutoplay = true
+        let seedIdentity = seedTrack.sourceIdentity
+        let source = seedTrack.source
+        let query = seedTrack.artistName == "未知艺人"
+            ? seedTrack.name
+            : seedTrack.artistName
+        let excludedIdentities = Set(
+            queue.map(\.sourceIdentity)
+                + sessionPlaybackHistory.map { $0.track.sourceIdentity }
+                + [seedIdentity]
+        )
+
+        autoplayTask = Task { [weak self] in
+            guard let self else { return }
+
+            var snapshots: [MusicTrackSnapshot] = []
+            var providerErrorMessage: String?
+            if source != .mock,
+               let accountStore,
+               accountStore.account(for: source) != nil {
+                do {
+                    snapshots = try await accountStore
+                        .homeRecommendations(for: source)
+                        .tracks
+                } catch is CancellationError {
+                    return
+                } catch {
+                    providerErrorMessage = error.localizedDescription
+                }
+            }
+
+            if snapshots.isEmpty, source != .mock {
+                let results = await catalog.search(
+                    query,
+                    sources: [source],
+                    page: 1,
+                    limit: 24
+                )
+                snapshots = results.flatMap(\.tracks)
+                if providerErrorMessage == nil {
+                    providerErrorMessage = results.compactMap(\.errorMessage).first
+                }
+            }
+            guard !Task.isCancelled,
+                  generation == autoplayGeneration,
+                  isAutoplayEnabled,
+                  currentTrack?.sourceIdentity == seedIdentity
+            else { return }
+
+            do {
+                var seen = excludedIdentities
+                var recommendations: [Track] = []
+                for snapshot in snapshots {
+                    let identity = "\(snapshot.source.rawValue):\(snapshot.playbackID)"
+                    guard seen.insert(identity).inserted else { continue }
+                    recommendations.append(
+                        try CatalogSearchImporter.track(from: snapshot, in: modelContext)
+                    )
+                }
+
+                if recommendations.isEmpty {
+                    recommendations = try localAutoplayCandidates(
+                        for: seedTrack,
+                        excluding: seen,
+                        in: modelContext
+                    )
+                }
+
+                guard !Task.isCancelled,
+                      generation == autoplayGeneration,
+                      isAutoplayEnabled,
+                      currentTrack?.sourceIdentity == seedIdentity
+                else { return }
+
+                if modelContext.hasChanges {
+                    try modelContext.save()
+                }
+                autoplayQueue = Array(recommendations.prefix(24))
+                autoplayErrorMessage = autoplayQueue.isEmpty
+                    ? providerErrorMessage
+                    : nil
+                isLoadingAutoplay = false
+                autoplayTask = nil
+            } catch is CancellationError {
+                return
+            } catch {
+                guard generation == autoplayGeneration else { return }
+                autoplayQueue = []
+                autoplayErrorMessage = error.localizedDescription
+                isLoadingAutoplay = false
+                autoplayTask = nil
+            }
+        }
+    }
+
+    private func localAutoplayCandidates(
+        for seedTrack: Track,
+        excluding excludedIdentities: Set<String>,
+        in context: ModelContext
+    ) throws -> [Track] {
+        var descriptor = FetchDescriptor<Track>(
+            predicate: #Predicate { $0.isInLibrary == true },
+            sortBy: [SortDescriptor(\Track.addedAt, order: .reverse)]
+        )
+        descriptor.fetchLimit = 200
+        let seedArtists = Set(seedTrack.artistNames.map(normalizedRecommendationTerm))
+        let seedGenre = normalizedRecommendationTerm(seedTrack.genreName)
+
+        return try context.fetch(descriptor)
+            .filter { !excludedIdentities.contains($0.sourceIdentity) }
+            .sorted { lhs, rhs in
+                let lhsScore = recommendationScore(
+                    lhs,
+                    seedArtists: seedArtists,
+                    seedGenre: seedGenre
+                )
+                let rhsScore = recommendationScore(
+                    rhs,
+                    seedArtists: seedArtists,
+                    seedGenre: seedGenre
+                )
+                if lhsScore != rhsScore { return lhsScore > rhsScore }
+                return lhs.addedAt > rhs.addedAt
+            }
+    }
+
+    private func recommendationScore(
+        _ track: Track,
+        seedArtists: Set<String>,
+        seedGenre: String
+    ) -> Int {
+        let artists = Set(track.artistNames.map(normalizedRecommendationTerm))
+        let artistScore = seedArtists.isDisjoint(with: artists) ? 0 : 4
+        let genreScore = !seedGenre.isEmpty
+            && normalizedRecommendationTerm(track.genreName) == seedGenre ? 2 : 0
+        return artistScore + genreScore
+    }
+
+    private func normalizedRecommendationTerm(_ value: String) -> String {
+        value.folding(
+            options: [.caseInsensitive, .diacriticInsensitive],
+            locale: Locale(identifier: "en_US_POSIX")
+        )
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func cancelAutoplayLoad(clearQueue: Bool) {
+        autoplayTask?.cancel()
+        autoplayTask = nil
+        autoplayGeneration &+= 1
+        isLoadingAutoplay = false
+        autoplayErrorMessage = nil
+        if clearQueue {
+            autoplayQueue = []
+        }
+    }
+
+    @discardableResult
+    private func advanceToAutoplay() -> Bool {
+        guard isAutoplayEnabled, let nextTrack = autoplayQueue.first else {
+            return false
+        }
+        autoplayQueue.removeFirst()
+        queue = [nextTrack]
+        queueIndex = 0
+        queueOrigin = PlaybackQueueOrigin(title: "自动连播")
+        transitionCurrentTrack(to: nextTrack)
+        startPlayback()
+        return true
     }
 
     private func beginLyricsLoad(for track: Track, context: ModelContext?) {
