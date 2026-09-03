@@ -10,6 +10,7 @@ struct TrackRow: View {
     let track: Track
     var index: Int? = nil
     var playbackQueue: [Track] = []
+    var playbackQueueTitle: String? = nil
     var currentPlaylist: Playlist? = nil
     var playlistEntry: PlaylistEntry? = nil
     var showsSourceBadge = false
@@ -136,7 +137,10 @@ struct TrackRow: View {
         .focused($isActionsFocused)
         .opacity(showsActionsMenu ? 1 : 0)
         .allowsHitTesting(showsActionsMenu)
-        .animation(.easeInOut(duration: 0.14), value: showsActionsMenu)
+        .animation(
+            showsActionsMenu ? .easeInOut(duration: 0.14) : nil,
+            value: showsActionsMenu
+        )
         .help("更多歌曲操作")
         .accessibilityLabel("更多歌曲操作")
         .accessibilityValue(track.name)
@@ -158,7 +162,10 @@ struct TrackRow: View {
         .focused($isAddFocused)
         .opacity(showsCompactControls ? 1 : 0)
         .allowsHitTesting(showsCompactControls)
-        .animation(.easeInOut(duration: 0.14), value: showsCompactControls)
+        .animation(
+            showsCompactControls ? .easeInOut(duration: 0.14) : nil,
+            value: showsCompactControls
+        )
         .help("添加到歌单")
         .accessibilityLabel("添加到歌单")
         .accessibilityValue(track.name)
@@ -194,7 +201,7 @@ struct TrackRow: View {
     private var actionsTrailingPadding: CGFloat {
         if playlistLayout != nil {
             return PlaylistTrackColumnMetrics.outerHorizontalPadding
-                + PlaylistTrackColumnMetrics.contentHorizontalPadding
+                + PlaylistTrackColumnMetrics.contentTrailingPadding
         }
         return 8
     }
@@ -301,7 +308,8 @@ struct TrackRow: View {
             track,
             in: playbackQueue,
             context: modelContext,
-            originPlaylist: currentPlaylist
+            originPlaylist: currentPlaylist,
+            originTitle: playbackQueueTitle
         )
     }
 

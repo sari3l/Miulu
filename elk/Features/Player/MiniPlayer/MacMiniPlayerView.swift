@@ -3,8 +3,9 @@ import SwiftData
 
 struct MacMiniPlayerView: View {
     private static let horizontalMargin: CGFloat = 30
-    private static let leftControlSpacing: CGFloat = 5
+    private static let buttonSpacing: CGFloat = 5
     private static let leftControlWidth: CGFloat = 132
+    private static let mimumWidth: CGFloat = 450
     private static let maximumWidth: CGFloat = 700
 
     @Environment(PlayerController.self) private var player
@@ -16,7 +17,7 @@ struct MacMiniPlayerView: View {
         @Bindable var player = player
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                HStack(spacing: Self.leftControlSpacing) {
+                HStack(spacing: Self.buttonSpacing) {
                     iconButton("shuffle", active: player.isShuffled) {
                         player.isShuffled.toggle()
                     }
@@ -40,7 +41,7 @@ struct MacMiniPlayerView: View {
                 centerStage
                     .layoutPriority(1)
 
-                HStack(spacing: 5) {
+                HStack(spacing: Self.buttonSpacing) {
                     ZStack(alignment: .trailing) {
                         if isVolumeExpanded {
                             Slider(value: $player.volume, in: 0...1)
@@ -52,7 +53,7 @@ struct MacMiniPlayerView: View {
                                         .combined(with: .opacity)
                                 )
                         } else {
-                            HStack(spacing: 5) {
+                            HStack(spacing: Self.buttonSpacing) {
                                 iconButton(
                                     "quote.bubble",
                                     active: player.isInspectorPresented && player.inspector == .lyrics
@@ -110,7 +111,7 @@ struct MacMiniPlayerView: View {
             .padding(.horizontal, Self.horizontalMargin)
             Color.clear.frame(height: 4).allowsHitTesting(false)
         }
-        .frame(maxWidth: Self.maximumWidth)
+        .frame(minWidth: Self.mimumWidth, maxWidth: Self.maximumWidth)
         .fixedSize(horizontal: false, vertical: true)
     }
 

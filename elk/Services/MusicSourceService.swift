@@ -156,6 +156,7 @@ nonisolated enum MusicServiceError: LocalizedError, Sendable {
     case sourceUnavailable
     case streamUnavailable
     case playbackPermissionDenied
+    case playbackCredentialUnavailable
     case lyricsUnavailable
     case transientNetwork(String)
     case requestFailed(String)
@@ -174,6 +175,8 @@ nonisolated enum MusicServiceError: LocalizedError, Sendable {
             "该歌曲当前没有可用播放地址"
         case .playbackPermissionDenied:
             "当前 QQ 音乐账号没有这首歌的播放权限"
+        case .playbackCredentialUnavailable:
+            "QQ 音乐未能取得这首歌的播放凭据"
         case .lyricsUnavailable:
             "该歌曲当前没有可用歌词"
         case .transientNetwork(let message):

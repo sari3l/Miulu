@@ -67,9 +67,7 @@ struct TrackCollectionSummary: View {
             .padding(
                 .leading,
                 PlaylistTrackColumnMetrics.outerHorizontalPadding
-                    + PlaylistTrackColumnMetrics.favoriteWidth
-                    + PlaylistTrackColumnMetrics.favoriteContentSpacing
-                    + PlaylistTrackColumnMetrics.contentHorizontalPadding
+                    + PlaylistTrackColumnMetrics.contentLeadingPadding
             )
             .padding(
                 .trailing,
@@ -155,7 +153,13 @@ struct CatalogAlbumHeroHeader: View {
             }
             guard let first = queue.first else { return }
             try modelContext.save()
-            player.play(first, in: queue, context: modelContext)
+            player.play(
+                first,
+                in: queue,
+                context: modelContext,
+                originCatalogAlbumID: album.id,
+                originTitle: album.title
+            )
         } catch {
             modelContext.rollback()
             errorMessage = error.localizedDescription

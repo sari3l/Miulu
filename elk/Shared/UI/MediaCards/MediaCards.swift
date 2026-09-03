@@ -226,15 +226,7 @@ struct LibraryPlayableAlbumCard: View {
     }
 
     private var isCurrent: Bool {
-        guard let currentTrack = player.currentTrack else { return false }
-        if currentTrack.album?.localID == album.localID { return true }
-
-        let providerID = album.providerID.trimmingCharacters(
-            in: .whitespacesAndNewlines
-        )
-        guard !providerID.isEmpty else { return false }
-        return currentTrack.source == album.source
-            && currentTrack.albumID == providerID
+        player.queueOriginAlbumLocalID == album.localID
     }
 
     private func playbackAction() {
@@ -249,7 +241,12 @@ struct LibraryPlayableAlbumCard: View {
 
         let queue = album.orderedTracks
         guard let first = queue.first else { return }
-        player.play(first, in: queue, context: modelContext)
+        player.play(
+            first,
+            in: queue,
+            context: modelContext,
+            originAlbum: album
+        )
     }
 }
 
@@ -257,6 +254,7 @@ struct LibraryPlayableTrackCard: View {
     let track: Track
     let subtitle: String
     let playbackQueue: [Track]
+    let playbackQueueTitle: String
 
     @Environment(PlayerController.self) private var player
     @Environment(\.modelContext) private var modelContext
@@ -280,7 +278,8 @@ struct LibraryPlayableTrackCard: View {
     }
 
     private var isCurrent: Bool {
-        player.currentTrack?.localID == track.localID
+        !player.hasAlbumQueueOrigin
+            && player.currentTrack?.localID == track.localID
     }
 
     private func playbackAction() {
@@ -293,7 +292,12 @@ struct LibraryPlayableTrackCard: View {
             return
         }
 
-        player.play(track, in: playbackQueue, context: modelContext)
+        player.play(
+            track,
+            in: playbackQueue,
+            context: modelContext,
+            originTitle: playbackQueueTitle
+        )
     }
 }
 

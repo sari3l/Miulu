@@ -93,14 +93,11 @@ struct ContentView: View {
                         NowPlayingPrimaryActionToolbarItems()
                     }
                     .ignoresSafeArea(.container, edges: .top)
-                    .frame(minWidth: 980)
+                    .frame(minWidth: 980, minHeight: 550)
             } else {
                 splitShell
             }
         }
-        .frame(
-            minHeight: MacLibraryLayout.minimumWindowHeight
-        )
     }
 
 #endif
@@ -112,39 +109,41 @@ struct ContentView: View {
                 .navigationSplitViewColumnWidth(MacLibraryLayout.sidebarWidth)
         } detail: {
             NavigationStack(path: $macPath) {
-                detailRoot
-                    .withMusicDestinations()
-                    .frame(minWidth: 350)
-            }
-            .toolbar {
-                if showsSearchToolbar {
-                    ToolbarItem(placement: .primaryAction) {
-                        MacSearchToolbar(searchFieldFrame: $macSearchFieldFrame)
-                    }
-                    .sharedBackgroundVisibility(.hidden)
-
-                    if search.showsSourceSwitcher {
-                        ToolbarItem(placement: .primaryAction) {
-                            SearchSourceSwitcher(
-                                selection: Bindable(search).selectedSource,
-                                sources: search.availableSources
-                            )
+                VStack {
+                    detailRoot
+                        .withMusicDestinations()
+                }
+                .toolbar {
+                    if showsSearchToolbar {
+                        ToolbarItem(placement: .principal) {
+                            MacSearchToolbar(searchFieldFrame: $macSearchFieldFrame)
                         }
                         .sharedBackgroundVisibility(.hidden)
+
+                        if search.showsSourceSwitcher {
+                            ToolbarItem(placement: .primaryAction) {
+                                SearchSourceSwitcher(
+                                    selection: Bindable(search).selectedSource,
+                                    sources: search.availableSources
+                                )
+                            }
+                            .sharedBackgroundVisibility(.hidden)
+                        }
                     }
                 }
             }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
+            .overlay(alignment: .bottom, content: {
                 MacMiniPlayerView()
                     .padding(.bottom, MacLibraryLayout.miniPlayerBottomInset)
-            }
-
+            })
             .overlay(alignment: .top) {
                 if showsSearchToolbar {
                     MacSearchSuggestionsOverlay(searchFieldFrame: macSearchFieldFrame)
                 }
             }
+
         }
+        .frame(minWidth: 720, minHeight: 550)
         .inspector(isPresented: Bindable(player).isInspectorPresented) {
             Group {
                 switch player.inspector {

@@ -34,6 +34,7 @@ nonisolated enum MusicServiceError: LocalizedError, Sendable {
     case loginExpired
     case streamUnavailable
     case playbackPermissionDenied
+    case playbackCredentialUnavailable
     case transientNetwork(String)
     case requestFailed(String)
 
@@ -91,17 +92,32 @@ struct QQUnlockFallbackProbe {
             failedRoute: .official,
             error: MusicServiceError.playbackPermissionDenied
         ),
-        !QQPlaybackFallbackPolicy.shouldAdvanceToUnlock(
+        QQPlaybackFallbackPolicy.shouldAdvanceToUnlock(
             source: .qq,
             failedRoute: .official,
             error: MusicServiceError.loginExpired
+        ),
+        QQPlaybackFallbackPolicy.shouldAdvanceToUnlock(
+            source: .qq,
+            failedRoute: .official,
+            error: MusicServiceError.loginRequired
+        ),
+        QQPlaybackFallbackPolicy.shouldAdvanceToUnlock(
+            source: .qq,
+            failedRoute: .official,
+            error: MusicServiceError.streamUnavailable
+        ),
+        QQPlaybackFallbackPolicy.shouldAdvanceToUnlock(
+            source: .qq,
+            failedRoute: .official,
+            error: MusicServiceError.playbackCredentialUnavailable
         ),
         !QQPlaybackFallbackPolicy.shouldAdvanceToUnlock(
             source: .qq,
             failedRoute: .official,
             error: MusicServiceError.transientNetwork("offline")
         ),
-        !QQPlaybackFallbackPolicy.shouldAdvanceToUnlock(
+        QQPlaybackFallbackPolicy.shouldAdvanceToUnlock(
             source: .qq,
             failedRoute: .official,
             error: QQPlaybackFallbackPolicy.error(forResponseCode: 104004)
@@ -116,7 +132,7 @@ struct QQUnlockFallbackProbe {
             failedRoute: .official,
             error: QQPlaybackFallbackPolicy.error(forResponseCode: -1)
         ),
-        !QQPlaybackFallbackPolicy.shouldAdvanceToUnlock(
+        QQPlaybackFallbackPolicy.shouldAdvanceToUnlock(
             source: .qq,
             failedRoute: .official,
             error: QQPlaybackFallbackPolicy.errorForUnavailableResponseCodes([104003, 104004])
@@ -130,6 +146,11 @@ struct QQUnlockFallbackProbe {
             source: .qq,
             failedRoute: .official,
             error: QQPlaybackFallbackPolicy.errorForUnavailableResponseCodes([104003, 999999])
+        ),
+        !QQPlaybackFallbackPolicy.shouldAdvanceToUnlock(
+            source: .qq,
+            failedRoute: .official,
+            error: QQPlaybackFallbackPolicy.errorForUnavailableResponseCodes([104004, 999999])
         ),
         !QQPlaybackFallbackPolicy.shouldAdvanceToUnlock(
             source: .netease,

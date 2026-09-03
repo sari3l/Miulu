@@ -21,7 +21,8 @@ struct RecentlyAddedView: View {
                             LibraryPlayableTrackCard(
                                 track: track,
                                 subtitle: albumName(for: track),
-                                playbackQueue: sortedTracks
+                                playbackQueue: sortedTracks,
+                                playbackQueueTitle: "最近添加"
                             )
                         }
                     }

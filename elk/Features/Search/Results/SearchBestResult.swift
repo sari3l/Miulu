@@ -138,7 +138,6 @@ struct BestSearchResultCard: View {
             }
             .layoutPriority(1)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.trailing, 24)
         }
         .padding(12)
         .frame(maxWidth: .infinity, minHeight: 78, maxHeight: 78)
@@ -190,12 +189,6 @@ struct BestSearchResultCard: View {
             if isCurrent, !showsControls {
                 BestResultPlaybackIndicator(isPlaying: player.isPlaying)
                     .foregroundStyle(.white)
-                    .frame(
-                        maxWidth: .infinity,
-                        maxHeight: .infinity,
-                        alignment: .bottom
-                    )
-                    .padding(.bottom, 5)
             }
         }
         .animation(.easeInOut(duration: 0.14), value: showsControls)
@@ -334,11 +327,11 @@ struct BestSearchResultCard: View {
         case .artist:
             false
         case .track(let track):
-            player.currentTrack?.source == track.source
+            !player.hasAlbumQueueOrigin
+                && player.currentTrack?.source == track.source
                 && player.currentTrack?.playbackID == track.playbackID
         case .album(let album):
-            player.currentTrack?.source == album.source
-                && player.currentTrack?.albumID == album.providerID
+            player.queueOriginCatalogAlbumID == album.id
         }
     }
 
@@ -441,7 +434,13 @@ struct BestSearchResultCard: View {
             }
             guard let first = queue.first else { return }
             try modelContext.save()
-            player.play(first, in: queue, context: modelContext)
+            player.play(
+                first,
+                in: queue,
+                context: modelContext,
+                originCatalogAlbumID: album.id,
+                originTitle: album.title
+            )
         } catch {
             modelContext.rollback()
             present(error)

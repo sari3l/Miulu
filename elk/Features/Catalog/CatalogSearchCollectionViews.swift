@@ -41,7 +41,11 @@ struct CatalogSongResultsView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(tracks) { track in
-                        RemoteTrackRow(result: track, playbackQueue: tracks)
+                        RemoteTrackRow(
+                            result: track,
+                            playbackQueue: tracks,
+                            playbackQueueTitle: "“\(route.query)”的搜索结果"
+                        )
                         Divider()
                     }
 

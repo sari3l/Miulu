@@ -4,6 +4,7 @@ import SwiftUI
 struct RemoteTrackRow: View {
     let result: MusicTrackSnapshot
     let playbackQueue: [MusicTrackSnapshot]
+    let playbackQueueTitle: String?
     let presentation: TrackRowPresentation
     let showsBottomSeparator: Bool
 
@@ -21,11 +22,13 @@ struct RemoteTrackRow: View {
     init(
         result: MusicTrackSnapshot,
         playbackQueue: [MusicTrackSnapshot] = [],
+        playbackQueueTitle: String? = nil,
         presentation: TrackRowPresentation = .standard,
         showsBottomSeparator: Bool = false
     ) {
         self.result = result
         self.playbackQueue = playbackQueue
+        self.playbackQueueTitle = playbackQueueTitle
         self.presentation = presentation
         self.showsBottomSeparator = showsBottomSeparator
         let sourceRaw = result.source.rawValue
@@ -120,7 +123,10 @@ struct RemoteTrackRow: View {
         .focused($isActionsFocused)
         .opacity(showsControls ? 1 : 0)
         .allowsHitTesting(showsControls)
-        .animation(.easeInOut(duration: 0.14), value: showsControls)
+        .animation(
+            showsControls ? .easeInOut(duration: 0.14) : nil,
+            value: showsControls
+        )
         .help("更多歌曲操作")
         .accessibilityLabel("更多歌曲操作")
         .accessibilityValue(result.title)
@@ -142,7 +148,10 @@ struct RemoteTrackRow: View {
         .focused($isAddFocused)
         .opacity(showsControls ? 1 : 0)
         .allowsHitTesting(showsControls)
-        .animation(.easeInOut(duration: 0.14), value: showsControls)
+        .animation(
+            showsControls ? .easeInOut(duration: 0.14) : nil,
+            value: showsControls
+        )
         .help("添加到歌单")
         .accessibilityLabel("添加到歌单")
         .accessibilityValue(result.title)
@@ -240,7 +249,12 @@ struct RemoteTrackRow: View {
                 $0.source == result.source && $0.playbackID == result.playbackID
             }) else { return }
             try modelContext.save()
-            player.play(track, in: queue, context: modelContext)
+            player.play(
+                track,
+                in: queue,
+                context: modelContext,
+                originTitle: playbackQueueTitle
+            )
         } catch {
             modelContext.rollback()
             present(error)

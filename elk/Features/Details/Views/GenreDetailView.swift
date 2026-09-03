@@ -39,18 +39,32 @@ struct GenreDetailView: View {
 
                 PlayShuffleButtons {
                     if let first = queue.first {
-                        player.play(first, in: queue, context: modelContext)
+                        player.play(
+                            first,
+                            in: queue,
+                            context: modelContext,
+                            originTitle: genre.name
+                        )
                     }
                 } shuffle: {
                     let shuffled = queue.shuffled()
                     if let first = shuffled.first {
-                        player.play(first, in: shuffled, context: modelContext)
+                        player.play(
+                            first,
+                            in: shuffled,
+                            context: modelContext,
+                            originTitle: genre.name
+                        )
                     }
                 }
                 .listRowSeparator(.hidden)
 
                 ForEach(queue.prefix(30)) { track in
-                    TrackRow(track: track, playbackQueue: queue)
+                    TrackRow(
+                        track: track,
+                        playbackQueue: queue,
+                        playbackQueueTitle: genre.name
+                    )
                 }
             }
             .listStyle(.plain)
