@@ -95,38 +95,55 @@ struct PlaylistsView: View {
         }
         .navigationTitle("播放列表")
         .toolbar {
+#if os(macOS)
+            ToolbarItem(placement: .principal) {
+                Text("")
+            }
+            .hidden()
+#endif
+
             ToolbarItem(placement: .primaryAction) {
-                HStack(spacing: 10) {
-                    if !accounts.activeAccounts.isEmpty {
-                        Button {
-                            syncAccounts()
-                        } label: {
-                            if isSyncingAccounts {
-                                ProgressView()
-                                    .controlSize(.small)
-                            } else {
-                                Label("刷新账号播放列表", systemImage: "arrow.clockwise")
-                            }
-                        }
-                        .disabled(isSyncingAccounts)
-                    }
-
+                if !accounts.activeAccounts.isEmpty {
                     Button {
-                        isCreatingPlaylist = true
+                        syncAccounts()
                     } label: {
-                        Label("新建播放列表", systemImage: "plus")
+                        if isSyncingAccounts {
+                            ProgressView()
+                                .controlSize(.small)
+                        } else {
+                            Label("刷新账号播放列表", systemImage: "arrow.clockwise")
+                        }
                     }
-
-                    PlaylistsFilterMenu(filter: $filter)
-
-                    ToolbarSearchField(
-                        text: $searchText,
-                        prompt: "在所有播放列表中查找",
-                        clearAccessibilityLabel: "清除播放列表搜索"
-                    )
-                    .foregroundStyle(.primary)
-                    .tint(.primary)
+                    .disabled(isSyncingAccounts)
                 }
+            }
+
+            ToolbarSpacer(.fixed, placement: .primaryAction)
+
+            ToolbarItem(placement: .primaryAction) {
+                Button {
+                    isCreatingPlaylist = true
+                } label: {
+                    Label("新建播放列表", systemImage: "plus")
+                }
+            }
+
+            ToolbarSpacer(.fixed, placement: .primaryAction)
+
+            ToolbarItem(placement: .primaryAction) {
+                PlaylistsFilterMenu(filter: $filter)
+            }
+
+            ToolbarSpacer(.fixed, placement: .primaryAction)
+
+            ToolbarItem(placement: .primaryAction) {
+                ToolbarSearchField(
+                    text: $searchText,
+                    prompt: "在所有播放列表中查找",
+                    clearAccessibilityLabel: "清除播放列表搜索"
+                )
+                .foregroundStyle(.primary)
+                .tint(.primary)
             }
             .sharedBackgroundVisibility(.hidden)
         }
