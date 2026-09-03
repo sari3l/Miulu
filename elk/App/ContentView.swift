@@ -28,6 +28,9 @@ struct ContentView: View {
     @State private var collectionErrorMessage = ""
     @State private var isShowingCollectionError = false
     @State private var trackRowHoverState = TrackRowHoverState()
+#if os(macOS)
+    @State private var macSearchFieldFrame = CGRect.zero
+#endif
 
     var body: some View {
         Group {
@@ -128,11 +131,7 @@ struct ContentView: View {
             .toolbar {
                 if showsSearchToolbar {
                     ToolbarItem(placement: .principal) {
-                        ToolbarSearchField(
-                            text: Bindable(search).text,
-                            prompt: "搜索",
-                            onSubmit: search.retryRemoteResults
-                        )
+                        MacSearchToolbar(searchFieldFrame: $macSearchFieldFrame)
                     }
                     .sharedBackgroundVisibility(.hidden)
 
@@ -156,6 +155,11 @@ struct ContentView: View {
         .onChange(of: selection) {
             if !macPath.isEmpty {
                 macPath.removeAll()
+            }
+        }
+        .overlay(alignment: .top) {
+            if showsSearchToolbar {
+                MacSearchSuggestionsOverlay(searchFieldFrame: macSearchFieldFrame)
             }
         }
         .inspector(isPresented: macInspectorPresentation) {
@@ -217,10 +221,6 @@ struct ContentView: View {
                         .withMusicDestinations()
                 }
             }
-        }
-        .searchable(text: Bindable(search).text, prompt: "歌曲、艺人、歌词")
-        .onSubmit(of: .search) {
-            search.retryRemoteResults()
         }
         .tabBarMinimizeBehavior(.onScrollDown)
         .tabViewBottomAccessory {

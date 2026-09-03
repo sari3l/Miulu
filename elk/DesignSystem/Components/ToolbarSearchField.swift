@@ -5,17 +5,23 @@ struct ToolbarSearchField: View {
 
     private let prompt: LocalizedStringKey
     private let clearAccessibilityLabel: LocalizedStringKey?
+    private let width: CGFloat
+    private let height: CGFloat
     private let onSubmit: (() -> Void)?
 
     init(
         text: Binding<String>,
         prompt: LocalizedStringKey,
         clearAccessibilityLabel: LocalizedStringKey? = nil,
+        width: CGFloat = 220,
+        height: CGFloat = 28,
         onSubmit: (() -> Void)? = nil
     ) {
         _text = text
         self.prompt = prompt
         self.clearAccessibilityLabel = clearAccessibilityLabel
+        self.width = width
+        self.height = height
         self.onSubmit = onSubmit
     }
 
@@ -44,7 +50,7 @@ struct ToolbarSearchField: View {
             }
         }
         .padding(.horizontal, 9)
-        .frame(width: 220, height: 28)
+        .frame(width: width, height: height)
         .background(.regularMaterial, in: Capsule())
     }
 

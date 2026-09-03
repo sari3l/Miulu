@@ -63,6 +63,19 @@ actor JooxCatalogClient {
         )
     }
 
+    func searchSuggestions(_ query: String) async throws -> [JooxSearchHintItem] {
+        let response: SearchHintResponse = try await get(
+            path: "/openjoox/v3/search_hint",
+            queryItems: [
+                URLQueryItem(name: "country", value: Self.country),
+                URLQueryItem(name: "lang", value: Self.language),
+                URLQueryItem(name: "keyword", value: query),
+            ]
+        )
+        try response.validate()
+        return response.items
+    }
+
     private func searchResponse<Response: Decodable>(
         _ query: String,
         type: Int
@@ -220,6 +233,24 @@ nonisolated struct JooxAlbumSearchPage: Sendable {
 nonisolated struct JooxArtistSearchPage: Sendable {
     let artists: [JooxCatalogArtist]
     let hasMore: Bool
+}
+
+nonisolated struct JooxSearchHintItem: Decodable, Sendable {
+    let type: Int
+    let singer: JooxCatalogArtist?
+    let prompt: JooxSearchPrompt?
+    let isBestMatch: Bool
+
+    private enum CodingKeys: String, CodingKey {
+        case type, singer
+        case prompt = "prompt_info"
+        case isBestMatch = "is_bestmatch"
+    }
+}
+
+nonisolated struct JooxSearchPrompt: Decodable, Sendable {
+    let id: String
+    let name: String
 }
 
 nonisolated struct JooxTrackPage: Sendable {
@@ -395,6 +426,28 @@ nonisolated private struct ArtistSearchResponse: Decodable {
         case errorCode = "error_code"
         case hasMore = "has_more"
         case artists
+    }
+}
+
+nonisolated private struct SearchHintResponse: Decodable {
+    let error: String?
+    let errorCode: Int?
+    let items: [JooxSearchHintItem]
+
+    func validate() throws {
+        guard errorCode == nil || errorCode == 0 else {
+            let message = error?.trimmingCharacters(in: .whitespacesAndNewlines)
+            throw MusicServiceError.requestFailed(
+                message.flatMap { $0.isEmpty ? nil : $0 }
+                    ?? "JOOX 搜索建议失败（代码 \(errorCode ?? -1)）"
+            )
+        }
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case error
+        case errorCode = "error_code"
+        case items = "item_list"
     }
 }
 

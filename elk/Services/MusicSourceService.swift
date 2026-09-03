@@ -225,6 +225,65 @@ nonisolated extension MusicCatalogSourceService {
     }
 }
 
+/// A lightweight provider-owned suggestion returned while the user is still
+/// composing a search. Selecting one commits its `query` to the full catalog
+/// search; it is not itself a complete search result.
+nonisolated struct MusicSearchSuggestion: Identifiable, Hashable, Sendable {
+    enum Kind: String, Hashable, Sendable {
+        case keyword
+        case track
+        case artist
+        case album
+        case musicVideo
+        case playlist
+    }
+
+    let source: CatalogSource
+    let providerID: String
+    let query: String
+    let detail: String?
+    let kind: Kind
+    let artworkReference: String?
+    let artworkSeed: String?
+
+    var id: String {
+        "\(source.rawValue):suggestion:\(kind.rawValue):\(providerID)"
+    }
+
+    static func limited(
+        _ values: [MusicSearchSuggestion],
+        to limit: Int
+    ) -> [MusicSearchSuggestion] {
+        var seen: Set<String> = []
+        var result: [MusicSearchSuggestion] = []
+        for value in values {
+            let normalizedQuery = value.query
+                .folding(
+                    options: [.caseInsensitive, .diacriticInsensitive],
+                    locale: Locale(identifier: "en_US_POSIX")
+                )
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+            let key = value.kind == .keyword
+                ? "keyword:\(normalizedQuery)"
+                : "\(value.kind.rawValue):\(value.providerID)"
+            guard !normalizedQuery.isEmpty, seen.insert(key).inserted else { continue }
+            result.append(value)
+            if result.count == max(limit, 1) { break }
+        }
+        return result
+    }
+}
+
+/// Optional capability for sources that expose a low-cost autocomplete or
+/// search-hint endpoint separate from their full catalog search.
+nonisolated protocol MusicSearchSuggestionSourceService: MusicCatalogSourceService {
+    func searchSuggestions(
+        _ query: String,
+        limit: Int
+    ) async throws -> [MusicSearchSuggestion]
+}
+
 /// Provider-ranked category results for the unified search surface. Each
 /// array preserves the ordering returned by its corresponding upstream
 /// category endpoint.
@@ -412,6 +471,12 @@ nonisolated struct MusicSourceRegistry: Sendable {
         for source: CatalogSource
     ) -> (any MusicCatalogDetailService)? {
         catalogService(for: source) as? any MusicCatalogDetailService
+    }
+
+    func searchSuggestionService(
+        for source: CatalogSource
+    ) -> (any MusicSearchSuggestionSourceService)? {
+        catalogService(for: source) as? any MusicSearchSuggestionSourceService
     }
 
     func accountService(for source: CatalogSource) -> (any MusicAccountService)? {

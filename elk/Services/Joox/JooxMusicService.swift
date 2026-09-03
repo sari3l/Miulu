@@ -2,7 +2,9 @@ import Foundation
 
 /// Catalog-only Joox integration. It intentionally has no account, Keychain,
 /// login, or official playback capability.
-actor JooxMusicService: MusicCatalogDetailService, MusicCategorizedSearchSourceService {
+actor JooxMusicService: MusicCatalogDetailService, MusicCategorizedSearchSourceService,
+    MusicSearchSuggestionSourceService
+{
     static let shared = JooxMusicService()
 
     nonisolated let source: CatalogSource = .joox
@@ -34,6 +36,46 @@ actor JooxMusicService: MusicCatalogDetailService, MusicCategorizedSearchSourceS
             tracks: tracks
         )
         return tracks
+    }
+
+    func searchSuggestions(
+        _ query: String,
+        limit: Int
+    ) async throws -> [MusicSearchSuggestion] {
+        try Task.checkCancellation()
+        let keyword = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !keyword.isEmpty else { return [] }
+        let hints = try await catalogClient.searchSuggestions(keyword)
+        let suggestions = hints.compactMap { hint -> MusicSearchSuggestion? in
+            if let singer = hint.singer {
+                let name = singer.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !name.isEmpty else { return nil }
+                return MusicSearchSuggestion(
+                    source: .joox,
+                    providerID: singer.id,
+                    query: name,
+                    detail: nil,
+                    kind: .artist,
+                    artworkReference: singer.artworkURL,
+                    artworkSeed: singer.id
+                )
+            }
+            if let prompt = hint.prompt {
+                let name = prompt.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !name.isEmpty else { return nil }
+                return MusicSearchSuggestion(
+                    source: .joox,
+                    providerID: prompt.id,
+                    query: name,
+                    detail: nil,
+                    kind: .keyword,
+                    artworkReference: nil,
+                    artworkSeed: nil
+                )
+            }
+            return nil
+        }
+        return MusicSearchSuggestion.limited(suggestions, to: limit)
     }
 
     func categorizedSearch(
