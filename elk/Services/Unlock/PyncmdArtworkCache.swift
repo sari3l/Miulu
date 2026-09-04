@@ -161,7 +161,10 @@ actor PyncmdArtworkCache {
         memory.totalCostLimit = 80 * 1_024 * 1_024
     }
 
-    func data(for request: PyncmdArtworkRequest) async throws -> Data {
+    func data(
+        for request: PyncmdArtworkRequest,
+        retryFailedRequest: Bool = false
+    ) async throws -> Data {
         try Task.checkCancellation()
         guard request.isValid else {
             throw PyncmdArtworkCacheError.invalidRequest
@@ -178,6 +181,9 @@ actor PyncmdArtworkCache {
             return cached
         }
 
+        if retryFailedRequest {
+            failedUntil[request] = nil
+        }
         if let expiration = failedUntil[request] {
             guard expiration <= Date() else {
                 throw PyncmdArtworkCacheError.temporarilyUnavailable

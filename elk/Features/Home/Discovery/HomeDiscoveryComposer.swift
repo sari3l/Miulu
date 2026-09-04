@@ -4,11 +4,106 @@ import OSLog
 #endif
 
 enum HomeDiscoveryComposer {
-    private static let featuredLimit = 10
+    private static let featuredLimit = 12
+    private static let recommendationLimitPerSource = 6
     private static let sourceSectionLimit = 12
     private static let visibleSources: [CatalogSource] = [.netease, .qq, .joox, .mock]
 
     static func featuredRecommendations(
+        playlists: [Playlist],
+        recentTracks: [Track],
+        albums: [Album],
+        tracks: [Track],
+        recommendationStates: [CatalogSource: HomeSourceRecommendationState],
+        loggedInSources: [CatalogSource]
+    ) -> [HomeFeaturedRecommendation] {
+        let sources = loggedInSources.reduce(into: [CatalogSource]()) { result, source in
+            guard !result.contains(source) else { return }
+            result.append(source)
+        }
+        let syncedPlaylistKeys = Set(
+            playlists
+                .filter { $0.ownership == .account }
+                .compactMap {
+                    HomeFeaturedRecommendation(item: HomeDiscoveryItem(playlist: $0))
+                        .catalogDeduplicationKey
+                }
+        )
+
+        var queuedTrackKeys = Set<String>()
+        var candidatesBySource: [CatalogSource: [HomeFeaturedRecommendation]] = [:]
+        for source in sources {
+            let state = recommendationStates[source] ?? HomeSourceRecommendationState()
+            let queueTracks = uniqueRecommendationTracks(state.tracks)
+            var candidates: [HomeFeaturedRecommendation] = []
+            var seenIDs = Set<String>()
+            var seenCatalogKeys = Set<String>()
+
+            if !queueTracks.isEmpty {
+                queueTracks.compactMap {
+                    HomeFeaturedRecommendation.trackDeduplicationKey($0)
+                }
+                    .forEach { queuedTrackKeys.insert($0) }
+                append(
+                    HomeFeaturedRecommendation(trackQueue: queueTracks, source: source),
+                    to: &candidates,
+                    seenIDs: &seenIDs,
+                    seenCatalogKeys: &seenCatalogKeys
+                )
+            }
+
+            for playlist in state.playlists where candidates.count < recommendationLimitPerSource {
+                let item = HomeFeaturedRecommendation(remotePlaylist: playlist.snapshot)
+                guard item.catalogDeduplicationKey.map({ !syncedPlaylistKeys.contains($0) }) ?? true
+                else { continue }
+                append(
+                    item,
+                    to: &candidates,
+                    seenIDs: &seenIDs,
+                    seenCatalogKeys: &seenCatalogKeys
+                )
+            }
+            candidatesBySource[source] = candidates
+        }
+
+        var result: [HomeFeaturedRecommendation] = []
+        var seenIDs = Set<String>()
+        var seenCatalogKeys = Set<String>()
+        let maximumSourceItemCount = candidatesBySource.values.map(\.count).max() ?? 0
+        for offset in 0..<maximumSourceItemCount {
+            for source in sources where result.count < featuredLimit {
+                guard let candidates = candidatesBySource[source], candidates.indices.contains(offset)
+                else { continue }
+                append(
+                    candidates[offset],
+                    to: &result,
+                    seenIDs: &seenIDs,
+                    seenCatalogKeys: &seenCatalogKeys
+                )
+            }
+        }
+
+        let localItems = localFeaturedRecommendations(
+            playlists: playlists,
+            recentTracks: recentTracks,
+            albums: albums,
+            tracks: tracks
+        ).map { HomeFeaturedRecommendation(item: $0) }
+        for item in localItems where result.count < featuredLimit {
+            if let key = item.catalogDeduplicationKey, queuedTrackKeys.contains(key) {
+                continue
+            }
+            append(
+                item,
+                to: &result,
+                seenIDs: &seenIDs,
+                seenCatalogKeys: &seenCatalogKeys
+            )
+        }
+        return result
+    }
+
+    private static func localFeaturedRecommendations(
         playlists: [Playlist],
         recentTracks: [Track],
         albums: [Album],
@@ -58,6 +153,32 @@ enum HomeDiscoveryComposer {
             append(item, to: &result, seen: &seen)
         }
         return result
+    }
+
+    private static func uniqueRecommendationTracks(_ tracks: [Track]) -> [Track] {
+        var result: [Track] = []
+        var seen = Set<String>()
+        for track in tracks {
+            let key = HomeFeaturedRecommendation.trackDeduplicationKey(track)
+                ?? track.sourceIdentity
+            guard seen.insert(key).inserted else { continue }
+            result.append(track)
+        }
+        return result
+    }
+
+    private static func append(
+        _ item: HomeFeaturedRecommendation,
+        to items: inout [HomeFeaturedRecommendation],
+        seenIDs: inout Set<String>,
+        seenCatalogKeys: inout Set<String>
+    ) {
+        guard seenIDs.insert(item.id).inserted else { return }
+        if let key = item.catalogDeduplicationKey,
+           !seenCatalogKeys.insert(key).inserted {
+            return
+        }
+        items.append(item)
     }
 
     static func musicServiceCollections(

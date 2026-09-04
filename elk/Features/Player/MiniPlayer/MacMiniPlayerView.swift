@@ -104,8 +104,7 @@ struct MacMiniPlayerView: View {
                 )
             }
             .padding(.horizontal, 12)
-            .padding(.top, 4)
-            .padding(.bottom, 1)
+            .padding(.vertical, 4)
             .elkGlass()
             .contentShape(.interaction, Capsule())
             .padding(.horizontal, Self.horizontalMargin)
@@ -174,14 +173,23 @@ struct MacMiniPlayerView: View {
     }
 }
 
+private enum MacMiniPlayerTrackMetrics {
+    static let detailsHeight: CGFloat = 38
+    static let stageHeight: CGFloat = 48
+    static let progressHoverTargetHeight: CGFloat = 16
+    static let collapsedProgressHitTargetHeight: CGFloat = 6
+}
+
 private struct MacMiniPlayerTrackStage: View {
     private static let secondaryActionsMinimumWidth: CGFloat = 260
+    private static let progressHoverExpansionDelay: Duration = .milliseconds(500)
 
     @Environment(PlayerController.self) private var player
     @Environment(LibraryCollectionStore.self) private var library
     @Environment(\.modelContext) private var modelContext
     @Environment(\.appTheme) private var appTheme
     @State private var isHovering = false
+    @State private var isProgressHovering = false
     @State private var isArtworkHovering = false
     @State private var isProgressExpanded = false
     @State private var progressPreviewTime: TimeInterval?
@@ -192,39 +200,56 @@ private struct MacMiniPlayerTrackStage: View {
 
     var body: some View {
         GeometryReader { geometry in
-            ZStack(alignment: .bottom) {
-                ZStack {
-                    trackDetailsView(
-                        showsSecondaryActions:
-                            geometry.size.width >= Self.secondaryActionsMinimumWidth
-                    )
-                    .blur(radius: isProgressExpanded ? 3.5 : 0)
-                    .opacity(isProgressExpanded ? 0.16 : 1)
-                    .allowsHitTesting(!isProgressExpanded)
-                    .accessibilityHidden(isProgressExpanded)
+            ZStack {
+                trackDetailsView(
+                    showsSecondaryActions:
+                        geometry.size.width >= Self.secondaryActionsMinimumWidth
+                )
+                .blur(radius: isProgressExpanded ? 3.5 : 0)
+                .opacity(isProgressExpanded ? 0.16 : 1)
+                .allowsHitTesting(!isProgressExpanded)
+                .accessibilityHidden(isProgressExpanded)
 
-                    progressTimingView
-                        .opacity(isProgressExpanded ? 1 : 0)
-                        .allowsHitTesting(false)
-                }
-                .frame(height: 38)
-                .frame(maxHeight: .infinity, alignment: .top)
-
+                MacMiniPlayerProgressTimingView(previewTime: $progressPreviewTime)
+                    .opacity(isProgressExpanded ? 1 : 0)
+                    .allowsHitTesting(false)
+            }
+            .frame(height: MacMiniPlayerTrackMetrics.detailsHeight)
+            .frame(maxWidth: .infinity)
+            .frame(maxHeight: .infinity, alignment: .center)
+            .overlay(alignment: .bottom) {
                 MacPlaybackProgressView(
                     isExpanded: $isProgressExpanded,
                     previewTime: $progressPreviewTime
                 )
             }
         }
-        .frame(height: 44)
+        .frame(height: MacMiniPlayerTrackMetrics.stageHeight)
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
-        .onHover { hovering in
-            isHovering = hovering
-            if !hovering, isProgressExpanded {
+        .onContinuousHover { phase in
+            switch phase {
+            case .active(let location):
+                isHovering = true
+                isProgressHovering = location.y >= (
+                    MacMiniPlayerTrackMetrics.stageHeight
+                        - MacMiniPlayerTrackMetrics.progressHoverTargetHeight
+                )
+            case .ended:
+                isHovering = false
+                isProgressHovering = false
+                guard isProgressExpanded else { return }
                 isProgressExpanded = false
                 progressPreviewTime = nil
             }
+        }
+        .task(id: isProgressHovering) {
+            guard isProgressHovering, !isProgressExpanded else { return }
+            try? await Task.sleep(for: Self.progressHoverExpansionDelay)
+            guard !Task.isCancelled, isProgressHovering, !isProgressExpanded else {
+                return
+            }
+            isProgressExpanded = true
         }
         .animation(
             .smooth(duration: 0.18, extraBounce: 0),
@@ -314,29 +339,8 @@ private struct MacMiniPlayerTrackStage: View {
         }
     }
 
-    private var progressTimingView: some View {
-        HStack(spacing: 8) {
-            Text(displayedTime.mmss)
-            Spacer(minLength: 0)
-            Text("−\(remainingTime.mmss)")
-        }
-        .font(.callout.weight(.semibold).monospacedDigit())
-        .foregroundStyle(.primary)
-        .frame(maxWidth: .infinity)
-        .offset(y: 3)
-        .accessibilityHidden(true)
-    }
-
     private var isFavoriteToggleVisible: Bool {
         track.isFavorite || isHovering
-    }
-
-    private var displayedTime: TimeInterval {
-        progressPreviewTime ?? player.currentTime
-    }
-
-    private var remainingTime: TimeInterval {
-        max(player.duration - displayedTime, 0)
     }
 
     private var subtitle: String {
@@ -355,13 +359,35 @@ private struct MacMiniPlayerTrackStage: View {
     }
 }
 
-private struct MacPlaybackProgressView: View {
-    private static let hoverExpansionDelay: Duration = .seconds(1)
+private struct MacMiniPlayerProgressTimingView: View {
+    @Environment(PlayerController.self) private var player
+    @Binding var previewTime: TimeInterval?
 
+    private var displayedTime: TimeInterval {
+        previewTime ?? player.currentTime
+    }
+
+    private var remainingTime: TimeInterval {
+        max(player.duration - displayedTime, 0)
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(displayedTime.mmss)
+            Spacer(minLength: 0)
+            Text("−\(remainingTime.mmss)")
+        }
+        .font(.callout.weight(.semibold).monospacedDigit())
+        .foregroundStyle(.primary)
+        .frame(maxWidth: .infinity)
+        .accessibilityHidden(true)
+    }
+}
+
+private struct MacPlaybackProgressView: View {
     @Environment(PlayerController.self) private var player
     @Binding var isExpanded: Bool
     @Binding var previewTime: TimeInterval?
-    @State private var isHovering = false
 
     private var displayedTime: TimeInterval {
         previewTime ?? player.currentTime
@@ -391,17 +417,12 @@ private struct MacPlaybackProgressView: View {
             .contentShape(Rectangle())
             .gesture(seekGesture(width: geometry.size.width))
         }
-        .frame(height: 9)
+        .frame(
+            height: isExpanded
+                ? MacMiniPlayerTrackMetrics.progressHoverTargetHeight
+                : MacMiniPlayerTrackMetrics.collapsedProgressHitTargetHeight
+        )
         .contentShape(Rectangle())
-        .onHover { hovering in
-            isHovering = hovering
-        }
-        .task(id: isHovering) {
-            guard isHovering, !isExpanded else { return }
-            try? await Task.sleep(for: Self.hoverExpansionDelay)
-            guard !Task.isCancelled, isHovering, !isExpanded else { return }
-            isExpanded = true
-        }
         .animation(.smooth(duration: 0.18, extraBounce: 0), value: isExpanded)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("播放进度")

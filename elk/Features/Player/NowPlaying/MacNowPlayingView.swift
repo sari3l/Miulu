@@ -138,31 +138,7 @@ struct MacNowPlayingView: View {
                     }
                 }
             }
-            VStack(spacing: 6) {
-                Slider(
-                    value: Binding(
-                        get: { player.currentTime },
-                        set: { player.seek($0) }
-                    ),
-                    in: 0...max(player.duration, 1)
-                )
-                .tint(.white.opacity(0.85))
-                ZStack {
-                    HStack {
-                        Text(player.currentTrack == nil ? "--:--" : player.currentTime.mmss)
-                        Spacer()
-                        Text(player.currentTrack == nil ? "--:--" : player.duration.mmss)
-                    }
-
-                    PlaybackQualityMenu()
-                        .opacity(player.currentTrack == nil ? 0 : 1)
-                        .allowsHitTesting(player.currentTrack != nil)
-                        .accessibilityHidden(player.currentTrack == nil)
-                }
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(.white.opacity(0.5))
-            }
-            .disabled(player.currentTrack == nil)
+            MacNowPlayingProgressControls(hasTrack: player.currentTrack != nil)
 
             HStack(spacing: 0) {
                 transportButton("shuffle", active: player.isShuffled) {
@@ -292,5 +268,54 @@ struct MacNowPlayingView: View {
         .buttonStyle(.plain)
     }
 }
-#endif
 
+private struct MacNowPlayingProgressControls: View {
+    let hasTrack: Bool
+
+    var body: some View {
+        VStack(spacing: 6) {
+            MacNowPlayingProgressSlider()
+            ZStack {
+                MacNowPlayingProgressTiming(hasTrack: hasTrack)
+
+                PlaybackQualityMenu()
+                    .opacity(hasTrack ? 1 : 0)
+                    .allowsHitTesting(hasTrack)
+                    .accessibilityHidden(!hasTrack)
+            }
+            .font(.caption.monospacedDigit())
+            .foregroundStyle(.white.opacity(0.5))
+        }
+        .disabled(!hasTrack)
+    }
+}
+
+private struct MacNowPlayingProgressSlider: View {
+    @Environment(PlayerController.self) private var player
+
+    var body: some View {
+        Slider(
+            value: Binding(
+                get: { player.currentTime },
+                set: { player.seek($0) }
+            ),
+            in: 0...max(player.duration, 1)
+        )
+        .tint(.white.opacity(0.85))
+    }
+}
+
+private struct MacNowPlayingProgressTiming: View {
+    @Environment(PlayerController.self) private var player
+
+    let hasTrack: Bool
+
+    var body: some View {
+        HStack {
+            Text(hasTrack ? player.currentTime.mmss : "--:--")
+            Spacer()
+            Text(hasTrack ? player.duration.mmss : "--:--")
+        }
+    }
+}
+#endif

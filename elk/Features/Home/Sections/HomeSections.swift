@@ -1,4 +1,5 @@
 import SwiftUI
+import SwiftData
 
 struct HomeHeader: View {
     var body: some View {
@@ -15,42 +16,59 @@ struct HomeHeader: View {
 }
 
 struct HomeFeaturedSection: View {
-    let items: [HomeDiscoveryItem]
+    let items: [HomeFeaturedRecommendation]
+    let loggedInSources: [CatalogSource]
+    let recommendationStates: [CatalogSource: HomeSourceRecommendationState]
+    let retryRecommendations: (CatalogSource) -> Void
     let playPlaylist: (Playlist) -> Void
     let playTrack: (Track) -> Void
     let playAlbum: (Album) -> Void
+    let playRemotePlaylist: (MusicPlaylistSnapshot) async throws -> Void
+    let playTrackQueue: (CatalogSource, [Track]) -> Void
 
     var body: some View {
-        if !items.isEmpty {
+        if !items.isEmpty || !loggedInSources.isEmpty {
             VStack(alignment: .leading, spacing: 12) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("专属精选推荐")
                         .font(.title2.weight(.bold))
-                    Text("基于你的资料库、账号歌单与最近播放")
+                    Text("基于你的音乐账号、资料库与最近播放")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
                 .padding(.horizontal, 20)
 
-                ScrollView(.horizontal, showsIndicators: false) {
-                    LazyHStack(alignment: .top, spacing: 18) {
-                        ForEach(items) { item in
-                            HomeFeaturedItemLink(
-                                item: item,
-                                playPlaylist: playPlaylist,
-                                playTrack: playTrack,
-                                playAlbum: playAlbum
-                            )
-                                .containerRelativeFrame(
-                                    .horizontal,
-                                    count: visibleCardCount,
-                                    span: 1,
-                                    spacing: 18
+                ForEach(loggedInSources, id: \.self) { source in
+                    HomeFeaturedRecommendationStatus(
+                        source: source,
+                        state: recommendationStates[source] ?? HomeSourceRecommendationState(),
+                        retry: { retryRecommendations(source) }
+                    )
+                }
+
+                if !items.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        LazyHStack(alignment: .top, spacing: 18) {
+                            ForEach(items) { item in
+                                HomeFeaturedItemLink(
+                                    item: item,
+                                    playPlaylist: playPlaylist,
+                                    playTrack: playTrack,
+                                    playAlbum: playAlbum,
+                                    playRemotePlaylist: playRemotePlaylist,
+                                    playTrackQueue: playTrackQueue
                                 )
+                                    .containerRelativeFrame(
+                                        .horizontal,
+                                        count: visibleCardCount,
+                                        span: 1,
+                                        spacing: 18
+                                    )
+                            }
                         }
+                        .padding(.horizontal, 20)
+                        .padding(.bottom, 8)
                     }
-                    .padding(.horizontal, 20)
-                    .padding(.bottom, 8)
                 }
             }
         }
@@ -65,24 +83,353 @@ struct HomeFeaturedSection: View {
     }
 }
 
-struct HomeRecentlyPlayedSection: View {
-    let tracks: [Track]
+private struct HomeRecentlyPlayedSection: View {
+    let items: [HomeRecentlyPlayedItem]
     let playlistID: UUID?
-    let playTrack: (Track) -> Void
+    let playItem: (HomeRecentlyPlayedItem) -> Void
 
     var body: some View {
         Shelf(
             title: "最近播放",
-            items: Array(tracks.prefix(12)),
+            items: items,
             showsTitleChevron: playlistID != nil,
             titleRoute: playlistID.map(Route.playlist)
-        ) { track in
-            HomePlayableMediaCard(
-                item: HomeDiscoveryItem(track: track),
-                route: nil,
-                play: { playTrack(track) }
+        ) { item in
+            HomeRecentlyPlayedCard(
+                item: item,
+                play: { playItem(item) }
             )
         }
+    }
+}
+
+private struct HomeRecentlyPlayedCard: View {
+    let item: HomeRecentlyPlayedItem
+    let play: () -> Void
+
+    @Environment(PlayerController.self) private var player
+
+    var body: some View {
+        PlayableMediaCard<Route>(
+            title: item.title,
+            subtitle: item.subtitle,
+            seed: item.artworkSeed,
+            url: item.artworkURL,
+            navigationValue: nil,
+            playbackState: playbackState,
+            playbackAction: playbackAction
+        )
+    }
+
+    private var playbackState: MediaCardPlaybackState {
+        guard item.isCurrent(in: player) else { return .idle }
+        if player.isResolving { return .loading }
+        return player.isPlaying ? .playing : .paused
+    }
+
+    private func playbackAction() {
+        guard item.isCurrent(in: player) else {
+            play()
+            return
+        }
+        if !player.isPlaying, player.progress >= 0.999 {
+            player.restartCurrentTrack()
+        } else {
+            player.toggle()
+        }
+    }
+}
+
+struct HomeRecentlyPlayedContainer: View {
+    @Environment(PlayerController.self) private var player
+    @Environment(\.modelContext) private var modelContext
+    @Query private var playlists: [Playlist]
+    @Query private var playlistEntries: [PlaylistEntry]
+
+    init() {
+        let playlistPredicate = #Predicate<Playlist> {
+            $0.ownershipRaw == "local"
+                && $0.sourceRaw == "mock"
+                && $0.kindRaw == "recentlyPlayed"
+        }
+        let entryPredicate = #Predicate<PlaylistEntry> {
+            $0.playlist?.kindRaw == "recentlyPlayed"
+        }
+        _playlists = Query(filter: playlistPredicate, sort: \Playlist.createdAt)
+        _playlistEntries = Query(filter: entryPredicate)
+    }
+
+    var body: some View {
+        HomeRecentlyPlayedSection(
+            items: recentItems,
+            playlistID: recentPlaylist?.localID,
+            playItem: play
+        )
+    }
+
+    private var recentPlaylist: Playlist? {
+        playlists.first
+    }
+
+    private var recentEntries: [PlaylistEntry] {
+        guard let playlistID = recentPlaylist?.localID else { return [] }
+        return playlistEntries
+            .filter { $0.playlist?.localID == playlistID }
+            .sorted { lhs, rhs in
+                let lhsDate = lhs.lastPlayedAt ?? lhs.addedAt
+                let rhsDate = rhs.lastPlayedAt ?? rhs.addedAt
+                if lhsDate != rhsDate { return lhsDate > rhsDate }
+                return lhs.position < rhs.position
+            }
+    }
+
+    private var recentItems: [HomeRecentlyPlayedItem] {
+        var builders: [HomeRecentlyPlayedItemBuilder] = []
+        var builderIndexByIdentity: [HomeRecentlyPlayedIdentity: Int] = [:]
+
+        for entry in recentEntries {
+            guard let track = entry.track else { continue }
+            let identity = HomeRecentlyPlayedIdentity(track: track)
+
+            if let index = builderIndexByIdentity[identity] {
+                builders[index].append(track)
+            } else if builders.count < 12 {
+                builderIndexByIdentity[identity] = builders.count
+                builders.append(
+                    HomeRecentlyPlayedItemBuilder(identity: identity, track: track)
+                )
+            }
+        }
+
+        return builders.map { builder in
+            HomeRecentlyPlayedItem(builder)
+        }
+    }
+
+    private func play(_ item: HomeRecentlyPlayedItem) {
+        let queue = item.tracks
+        guard let track = queue.first else { return }
+        player.play(
+            track,
+            in: queue,
+            context: modelContext,
+            originPlaylist: queue.count > 1 ? recentPlaylist : nil,
+            originAlbum: item.album,
+            originCatalogAlbumID: item.catalogAlbumID,
+            originTitle: item.isAlbum ? item.title : nil
+        )
+    }
+}
+
+private struct HomeRecentlyPlayedItem: Identifiable {
+    let id: HomeRecentlyPlayedIdentity
+    let representativeTrack: Track
+    let tracks: [Track]
+    let album: Album?
+    let catalogAlbumID: CatalogEntityID?
+    let title: String
+    let subtitle: String
+    let artworkSeed: String
+    let artworkURL: String?
+
+    var isAlbum: Bool { id.isAlbum }
+
+    init(_ builder: HomeRecentlyPlayedItemBuilder) {
+        let representativeTrack = builder.tracks[0]
+        let album = builder.tracks.lazy.compactMap(\.album).first
+        let albumTitle = builder.tracks.lazy
+            .compactMap { track in
+                HomeRecentlyPlayedIdentity.albumTitle(track)
+            }
+            .first
+
+        id = builder.identity
+        self.representativeTrack = representativeTrack
+        tracks = builder.tracks
+        self.album = album
+        catalogAlbumID = builder.identity.albumProviderID.map {
+            CatalogEntityID(
+                source: representativeTrack.source,
+                kind: .album,
+                providerID: $0
+            )
+        }
+
+        if let albumTitle, builder.identity.isAlbum {
+            title = albumTitle
+            subtitle = "专辑 · \(representativeTrack.artistName) · \(representativeTrack.source.displayName)"
+            artworkSeed = album.map(albumArtworkSeed)
+                ?? "\(representativeTrack.sourceRaw):album:\(builder.identity.seed)"
+            artworkURL = Self.firstArtworkURL(
+                [album?.pictureID] + builder.tracks.map(\.coverURL)
+            )
+        } else {
+            title = representativeTrack.name
+            subtitle = "\(representativeTrack.artistName) · \(representativeTrack.source.displayName)"
+            artworkSeed = representativeTrack.sourceIdentity
+            artworkURL = representativeTrack.coverURL
+        }
+    }
+
+    func isCurrent(in player: PlayerController) -> Bool {
+        guard let currentTrack = player.currentTrack,
+              currentTrack.source == representativeTrack.source
+        else {
+            return false
+        }
+
+        switch id.kind {
+        case .albumProvider, .albumLocal:
+            if let album, player.queueOriginAlbumLocalID == album.localID {
+                return true
+            }
+            if let catalogAlbumID,
+               player.queueOriginCatalogAlbumID == catalogAlbumID {
+                return true
+            }
+            return false
+        case .albumName:
+            return player.queueOriginTitle == title
+                && HomeRecentlyPlayedIdentity(track: currentTrack) == id
+        case .track:
+            return !player.hasAlbumQueueOrigin
+                && currentTrack.playbackID == representativeTrack.playbackID
+        }
+    }
+
+    private static func firstArtworkURL(_ candidates: [String?]) -> String? {
+        candidates.lazy.compactMap { candidate in
+            guard let candidate else { return nil }
+            let trimmed = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        }.first
+    }
+}
+
+private struct HomeRecentlyPlayedItemBuilder {
+    let identity: HomeRecentlyPlayedIdentity
+    private(set) var tracks: [Track]
+
+    init(identity: HomeRecentlyPlayedIdentity, track: Track) {
+        self.identity = identity
+        tracks = [track]
+    }
+
+    mutating func append(_ track: Track) {
+        guard !tracks.contains(where: { $0.localID == track.localID }) else { return }
+        tracks.append(track)
+    }
+}
+
+private struct HomeRecentlyPlayedIdentity: Hashable {
+    enum Kind: Hashable {
+        case albumProvider(String)
+        case albumLocal(UUID)
+        case albumName(name: String, artist: String)
+        case track(String)
+    }
+
+    let sourceRaw: String
+    let kind: Kind
+
+    init(track: Track) {
+        sourceRaw = track.sourceRaw
+
+        if let albumTitle = Self.albumTitle(track) {
+            if let providerID = Self.normalizedIdentifier(track.album?.providerID)
+                ?? Self.normalizedIdentifier(track.albumID) {
+                kind = .albumProvider(providerID)
+                return
+            }
+            if let album = track.album {
+                kind = .albumLocal(album.localID)
+                return
+            }
+            if let albumName = Self.normalizedAlbumName(albumTitle),
+               let artistName = Self.normalizedArtistName(track.artistName) {
+                kind = .albumName(name: albumName, artist: artistName)
+                return
+            }
+        }
+
+        let trackID = Self.normalizedIdentifier(track.providerID)
+            ?? Self.normalizedIdentifier(track.playbackID)
+            ?? track.localID.uuidString
+        kind = .track(trackID)
+    }
+
+    var isAlbum: Bool {
+        switch kind {
+        case .albumProvider, .albumLocal, .albumName: true
+        case .track: false
+        }
+    }
+
+    var albumProviderID: String? {
+        guard case .albumProvider(let providerID) = kind else { return nil }
+        return providerID
+    }
+
+    var seed: String {
+        switch kind {
+        case .albumProvider(let value), .track(let value):
+            value
+        case .albumLocal(let value):
+            value.uuidString
+        case .albumName(let name, let artist):
+            "\(name):\(artist)"
+        }
+    }
+
+    static func albumTitle(_ track: Track) -> String? {
+        let candidates = [track.album?.name, track.albumName]
+        return candidates.lazy.compactMap { candidate in
+            guard let candidate else { return nil }
+            let collapsed = candidate
+                .split(whereSeparator: { $0.isWhitespace })
+                .joined(separator: " ")
+            guard normalizedAlbumName(collapsed) != nil else { return nil }
+            return collapsed
+        }.first
+    }
+
+    private static func normalizedIdentifier(_ value: String?) -> String? {
+        guard let value else { return nil }
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    private static func normalizedAlbumName(_ value: String) -> String? {
+        let normalized = normalizedText(value)
+
+        guard !normalized.isEmpty,
+              !["未知专辑", "unknown", "unknown album", "null"].contains(normalized)
+        else {
+            return nil
+        }
+        return normalized
+    }
+
+    private static func normalizedArtistName(_ value: String) -> String? {
+        let normalized = normalizedText(value)
+
+        guard !normalized.isEmpty,
+              !["未知艺人", "unknown", "unknown artist", "null"].contains(normalized)
+        else {
+            return nil
+        }
+        return normalized
+    }
+
+    private static func normalizedText(_ value: String) -> String {
+        value
+            .folding(
+                options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive],
+                locale: Locale(identifier: "en_US_POSIX")
+            )
+            .split(whereSeparator: { $0.isWhitespace })
+            .joined(separator: " ")
+            .lowercased()
     }
 }
 
@@ -154,60 +501,25 @@ struct HomeAlbumsSection: View {
     }
 }
 
-struct HomeSourceRecommendationsSection: View {
+private struct HomeFeaturedRecommendationStatus: View {
     let source: CatalogSource
-    let isLoggedIn: Bool
     let state: HomeSourceRecommendationState
     let retry: () -> Void
-    let playPlaylist: (MusicPlaylistSnapshot) async throws -> Void
-    let playTrack: (Track) -> Void
 
     var body: some View {
-        if isLoggedIn {
-            LazyVStack(alignment: .leading, spacing: 24) {
-                status
-
-                if !state.playlists.isEmpty {
-                    Shelf(title: playlistTitle, items: state.playlists) { item in
-                        RemotePlaylistPlayableCard(
-                            playlist: item.snapshot,
-                            playPlaylist: playPlaylist
-                        )
-                    }
-                }
-
-                if !state.tracks.isEmpty {
-                    Shelf(title: trackTitle, items: state.tracks) { track in
-                        HomePlayableMediaCard(
-                            item: HomeDiscoveryItem(track: track),
-                            route: nil,
-                            play: { playTrack(track) }
-                        )
-                    }
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var status: some View {
         switch state.phase {
         case .idle:
             EmptyView()
         case .loading:
-            if state.playlists.isEmpty && state.tracks.isEmpty {
-                HomeRecommendationLoadingSkeleton(
-                    accessibilityLabel: "正在加载\(recommendationName)"
-                )
-            } else {
-                HomeRecommendationStatusRow(
-                    systemImage: nil,
-                    title: "正在更新\(recommendationName)…",
-                    message: nil,
-                    showsProgress: true,
-                    retry: nil
-                )
-            }
+            HomeRecommendationStatusRow(
+                systemImage: nil,
+                title: state.playlists.isEmpty && state.tracks.isEmpty
+                    ? "正在加载\(recommendationName)…"
+                    : "正在更新\(recommendationName)…",
+                message: nil,
+                showsProgress: true,
+                retry: nil
+            )
         case .loaded:
             EmptyView()
         case .empty:
@@ -237,14 +549,6 @@ struct HomeSourceRecommendationsSection: View {
         }
     }
 
-    private var trackTitle: String {
-        switch source {
-        case .netease: "每日推荐 · 30 首"
-        case .qq: "QQ 音乐新歌"
-        default: "\(source.displayName)新歌"
-        }
-    }
-
     private var recommendationName: String {
         playlistTitle
     }
@@ -254,34 +558,6 @@ struct HomeSourceRecommendationsSection: View {
         case .netease: "网易云音乐暂时没有返回推荐内容。"
         default: "\(source.displayName)暂时没有返回推荐内容。"
         }
-    }
-}
-
-private struct HomeRecommendationLoadingSkeleton: View {
-    let accessibilityLabel: String
-
-    var body: some View {
-        SkeletonLoadingGroup {
-            VStack(alignment: .leading, spacing: 12) {
-                SkeletonBlock(cornerRadius: 5, isAnimated: false)
-                    .frame(width: 150, height: 24)
-                    .padding(.horizontal, 20)
-
-                ScrollView(.horizontal, showsIndicators: false) {
-                    LazyHStack(alignment: .top, spacing: 16) {
-                        ForEach(0..<5, id: \.self) { _ in
-                            MediaCardSkeleton()
-                                .frame(width: 160, alignment: .topLeading)
-                        }
-                    }
-                    .padding(.horizontal, 20)
-                    .padding(.bottom, 8)
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(accessibilityLabel)
     }
 }
 

@@ -123,7 +123,7 @@ struct NowPlayingView: View {
             .animation(.spring(duration: 0.45), value: player.isPlaying)
 
             trackDetails
-            progressControls
+            NowPlayingProgressControls()
             transportControls
             playbackModeControls
         }
@@ -144,27 +144,6 @@ struct NowPlayingView: View {
             }
         }
         .foregroundStyle(.white)
-    }
-
-    private var progressControls: some View {
-        VStack(spacing: 6) {
-            Slider(
-                value: Binding(
-                    get: { player.currentTime },
-                    set: { player.seek($0) }
-                ),
-                in: 0...max(player.duration, 1)
-            )
-            .tint(.white)
-            HStack {
-                Text(player.currentTime.mmss)
-                Spacer()
-                Text(player.duration.mmss)
-            }
-            .font(.caption.monospacedDigit())
-            .foregroundStyle(.white.opacity(0.75))
-        }
-        .padding(.horizontal, 8)
     }
 
     private var transportControls: some View {
@@ -241,3 +220,27 @@ struct NowPlayingView: View {
     }
 }
 
+private struct NowPlayingProgressControls: View {
+    @Environment(PlayerController.self) private var player
+
+    var body: some View {
+        VStack(spacing: 6) {
+            Slider(
+                value: Binding(
+                    get: { player.currentTime },
+                    set: { player.seek($0) }
+                ),
+                in: 0...max(player.duration, 1)
+            )
+            .tint(.white)
+            HStack {
+                Text(player.currentTime.mmss)
+                Spacer()
+                Text(player.duration.mmss)
+            }
+            .font(.caption.monospacedDigit())
+            .foregroundStyle(.white.opacity(0.75))
+        }
+        .padding(.horizontal, 8)
+    }
+}

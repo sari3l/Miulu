@@ -92,7 +92,7 @@ nonisolated struct SourceLyrics: Equatable, Sendable {
     let provenance: SourceLyricsProvenance
 }
 
-nonisolated struct MusicPlaylistSnapshot: Identifiable, Equatable, Sendable {
+nonisolated struct MusicPlaylistSnapshot: Identifiable, Equatable, Hashable, Sendable {
     let source: CatalogSource
     let externalID: String
     /// Provider-specific identifier used for playlist mutations. QQ Music,
@@ -134,6 +134,10 @@ nonisolated struct MusicPlaylistSnapshot: Identifiable, Equatable, Sendable {
         self.kind = kind
         self.isEditable = isEditable
     }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(id)
+    }
 }
 
 nonisolated struct MusicHomeRecommendations: Equatable, Sendable {
@@ -147,6 +151,30 @@ nonisolated struct MusicHomeRecommendations: Equatable, Sendable {
         self.playlists = playlists
         self.tracks = tracks
     }
+}
+
+/// A provider-owned radio or podcast channel. `externalID` is the identifier
+/// accepted by that provider's station-detail endpoint.
+nonisolated struct MusicRadioStationSnapshot: Identifiable, Equatable, Sendable {
+    let source: CatalogSource
+    let externalID: String
+    let title: String
+    let subtitle: String
+    let artworkURL: String?
+    let episodeCount: Int
+
+    var id: String { "\(source.rawValue):radio:\(externalID)" }
+}
+
+/// A provider-ranked group of radio stations. The order of both sections and
+/// their radios is preserved from the upstream radio catalogue.
+nonisolated struct MusicRadioSectionSnapshot: Identifiable, Equatable, Sendable {
+    let source: CatalogSource
+    let externalID: String
+    let title: String
+    let radios: [MusicRadioStationSnapshot]
+
+    var id: String { "\(source.rawValue):radio-section:\(externalID)" }
 }
 
 nonisolated enum MusicServiceError: LocalizedError, Sendable {
@@ -434,6 +462,22 @@ nonisolated protocol MusicHomeRecommendationService: Sendable {
     ) async throws -> MusicHomeRecommendations
 }
 
+/// Optional radio/podcast capability. Accounts are optional because both
+/// providers expose public stations while still accepting credentials for
+/// stations whose availability is account-dependent.
+nonisolated protocol MusicRadioService: Sendable {
+    var source: CatalogSource { get }
+
+    func radioSections(
+        for account: MusicSourceAccount?
+    ) async throws -> [MusicRadioSectionSnapshot]
+
+    func radioTracks(
+        for station: MusicRadioStationSnapshot,
+        account: MusicSourceAccount?
+    ) async throws -> [MusicTrackSnapshot]
+}
+
 /// Full source service used by NetEase and QQ Music.
 nonisolated protocol MusicSourceService:
     MusicCatalogSourceService,
@@ -506,6 +550,14 @@ nonisolated struct MusicSourceRegistry: Sendable {
         switch source {
         case .netease: netease as? any MusicHomeRecommendationService
         case .qq: qq as? any MusicHomeRecommendationService
+        case .mock, .joox, .spotify: nil
+        }
+    }
+
+    func radioService(for source: CatalogSource) -> (any MusicRadioService)? {
+        switch source {
+        case .netease: netease as? any MusicRadioService
+        case .qq: qq as? any MusicRadioService
         case .mock, .joox, .spotify: nil
         }
     }

@@ -70,7 +70,10 @@ actor RemoteArtworkCache {
         memory.totalCostLimit = 160 * 1_024 * 1_024
     }
 
-    func data(for url: URL) async throws -> Data {
+    func data(
+        for url: URL,
+        retryFailedRequest: Bool = false
+    ) async throws -> Data {
         try Task.checkCancellation()
         guard Self.isAllowed(url) else {
             throw RemoteArtworkCacheError.insecureURL
@@ -87,6 +90,9 @@ actor RemoteArtworkCache {
             return cached
         }
 
+        if retryFailedRequest {
+            failedUntil[url] = nil
+        }
         if let expiration = failedUntil[url] {
             guard expiration <= .now else {
                 throw RemoteArtworkCacheError.temporarilyUnavailable

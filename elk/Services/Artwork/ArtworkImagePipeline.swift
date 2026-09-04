@@ -13,6 +13,7 @@ nonisolated struct ArtworkImageRequest: Hashable, Sendable {
     let maximumPixelSize: Int
 
     init?(reference: String, targetSize: CGFloat, displayScale: CGFloat) {
+        let reference = reference.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !reference.isEmpty else { return nil }
 
         let normalizedReference: String
@@ -21,7 +22,13 @@ nonisolated struct ArtworkImageRequest: Hashable, Sendable {
             normalizedReference = request.reference
             sourceLimit = request.size
         } else {
-            guard let url = URL(string: reference) else { return nil }
+            guard let components = URLComponents(string: reference),
+                  components.scheme?.lowercased() == "https",
+                  components.host?.isEmpty == false,
+                  components.user == nil,
+                  components.password == nil,
+                  let url = components.url
+            else { return nil }
             normalizedReference = url.absoluteString
             sourceLimit = 1_200
         }

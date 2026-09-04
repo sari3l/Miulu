@@ -7,7 +7,7 @@ import Foundation
 /// exchange. The source-specific Keychain item contains only the final QQ
 /// Music credential returned by QQ Music's QQ/WeChat login exchange.
 actor QQMusicService: MusicSourceService, MusicCategorizedSearchSourceService,
-    MusicSearchSuggestionSourceService
+    MusicSearchSuggestionSourceService, MusicRadioService
 {
     static let shared = QQMusicService()
 
@@ -1186,6 +1186,161 @@ actor QQMusicService: MusicSourceService, MusicCategorizedSearchSourceService,
         return MusicHomeRecommendations(
             playlists: mapRecommendedPlaylists(rawPlaylists, account: account),
             tracks: mapSearchTracks(rawTracks)
+        )
+    }
+
+    func radioSections(
+        for account: MusicSourceAccount?
+    ) async throws -> [MusicRadioSectionSnapshot] {
+        try Task.checkCancellation()
+        guard account?.source == .qq || account == nil else {
+            throw MusicServiceError.sourceUnavailable
+        }
+        let snapshot = try await optionalCredentialSnapshot()
+        let current = snapshot.credential
+        if let account, let current,
+           normalizedMusicID(current.musicID) != normalizedMusicID(account.userID) {
+            throw MusicServiceError.loginRequired
+        }
+
+        let envelope = try await postMusicU(
+            requestKey: "radioList",
+            module: "pf.radiosvr",
+            method: "GetRadiolist",
+            parameter: ["ct": "24"],
+            credential: current,
+            common: webCommon(credential: current),
+            credentialRevision: snapshot.authenticatedRevision
+        )
+        guard snapshot.revision == credentialRevision else { throw CancellationError() }
+        let payload = dictionary(envelope["data"]) ?? envelope
+        guard let groups = array(payload["radio_list"])
+            ?? array(payload["radioList"]) else {
+            throw MusicServiceError.invalidResponse
+        }
+        let sections = groups.compactMap(radioSection(from:))
+        if !groups.isEmpty, sections.isEmpty {
+            throw MusicServiceError.invalidResponse
+        }
+        return sections
+    }
+
+    func radioTracks(
+        for station: MusicRadioStationSnapshot,
+        account: MusicSourceAccount?
+    ) async throws -> [MusicTrackSnapshot] {
+        try Task.checkCancellation()
+        guard station.source == .qq,
+              !station.externalID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              account?.source == .qq || account == nil else {
+            throw MusicServiceError.sourceUnavailable
+        }
+        let snapshot = try await optionalCredentialSnapshot()
+        let current = snapshot.credential
+        if let account, let current,
+           normalizedMusicID(current.musicID) != normalizedMusicID(account.userID) {
+            throw MusicServiceError.loginRequired
+        }
+        let radioID: Any
+        if let numericID = Int64(station.externalID) {
+            radioID = numericID
+        } else {
+            radioID = station.externalID
+        }
+
+        let envelope = try await postMusicU(
+            requestKey: "radio",
+            module: "music.radioProxy.MbTrackRadioSvr",
+            method: "get_radio_track",
+            parameter: [
+                "id": radioID,
+                "firstplay": 1,
+                "num": 15,
+            ],
+            credential: current,
+            common: webCommon(credential: current),
+            credentialRevision: snapshot.authenticatedRevision
+        )
+        guard snapshot.revision == credentialRevision else { throw CancellationError() }
+        let payload = dictionary(envelope["data"]) ?? envelope
+        guard let rawTracks = array(payload["tracks"])
+            ?? array(payload["track"])
+            ?? array(payload["songList"])
+            ?? array(payload["vec_song"]) else {
+            throw MusicServiceError.invalidResponse
+        }
+        let tracks = mapSearchTracks(rawTracks)
+        if !rawTracks.isEmpty, tracks.isEmpty {
+            throw MusicServiceError.invalidResponse
+        }
+        return tracks
+    }
+
+    private func radioSection(from value: Any) -> MusicRadioSectionSnapshot? {
+        guard let group = dictionary(value) else { return nil }
+        let title = cleanText(
+            string(group["title"])
+                ?? string(group["name"])
+                ?? ""
+        )
+        let externalID = firstNonEmptyString(
+            group["id"],
+            group["group_id"],
+            group["group_type"],
+            group["groupId"]
+        ) ?? displayFallbackProviderID(title)
+        let rawRadios = array(group["list"])
+            ?? array(group["radio_list"])
+            ?? array(group["radioList"])
+            ?? []
+        let radios = rawRadios.compactMap(radioStation(from:))
+        guard !title.isEmpty, !radios.isEmpty else { return nil }
+        return MusicRadioSectionSnapshot(
+            source: .qq,
+            externalID: externalID,
+            title: title,
+            radios: radios
+        )
+    }
+
+    private func radioStation(from value: Any) -> MusicRadioStationSnapshot? {
+        guard let radio = dictionary(value),
+              let externalID = firstNonEmptyString(
+                radio["id"],
+                radio["radio_id"],
+                radio["radioId"]
+              )
+        else { return nil }
+        let title = cleanText(
+            string(radio["title"])
+                ?? string(radio["radio_name"])
+                ?? string(radio["radioName"])
+                ?? string(radio["name"])
+                ?? ""
+        )
+        guard !title.isEmpty else { return nil }
+        let listenDescription = cleanText(string(radio["listenDesc"]) ?? "")
+        let subtitle: String
+        if !listenDescription.isEmpty {
+            subtitle = listenDescription
+        } else if let listenCount = int(radio["listenNum"]), listenCount > 0 {
+            subtitle = "\(listenCount) 人收听"
+        } else {
+            subtitle = ""
+        }
+        return MusicRadioStationSnapshot(
+            source: .qq,
+            externalID: externalID,
+            title: title,
+            subtitle: subtitle,
+            artworkURL: secureURLString(
+                firstNonEmptyString(
+                    radio["pic_url"],
+                    radio["subscript_picurl"],
+                    radio["radioImg"]
+                )
+            ),
+            episodeCount: 0
         )
     }
 

@@ -299,6 +299,8 @@ private struct MusicSourceAccountPopover: View {
     private enum Metrics {
         static let width: CGFloat = 200
         static let logoSize: CGFloat = 28
+        static let actionButtonSize: CGFloat = 32
+        static let actionIconFont = Font.system(size: 14, weight: .medium)
     }
 
     private var account: MusicSourceAccount? {
@@ -327,10 +329,13 @@ private struct MusicSourceAccountPopover: View {
                                     .controlSize(.small)
                             } else {
                                 Image(systemName: "rectangle.portrait.and.arrow.right")
-                                    .font(.system(size: 14, weight: .medium))
                             }
                         }
-                        .frame(width: 28, height: 28)
+                        .font(Metrics.actionIconFont)
+                        .frame(
+                            width: Metrics.actionButtonSize,
+                            height: Metrics.actionButtonSize
+                        )
                         .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
@@ -356,23 +361,27 @@ private struct MusicSourceAccountPopover: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
-                }
-                .padding(14)
 
-                Divider()
+                    Spacer(minLength: 8)
 
-                VStack(spacing: 4) {
                     Button {
                         accounts.requestLogin(for: source)
                         dismiss()
                     } label: {
-                        Label("登录…", systemImage: "person.badge.plus")
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Image(systemName: "person.badge.plus")
+                            .font(Metrics.actionIconFont)
+                            .frame(
+                                width: Metrics.actionButtonSize,
+                                height: Metrics.actionButtonSize
+                            )
+                            .contentShape(Circle())
                     }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                    .help("登录\(source.displayName)")
                     .accessibilityLabel("登录\(source.displayName)")
                 }
-                .buttonStyle(.plain)
-                .padding(8)
+                .padding(14)
             }
         }
         .frame(width: Metrics.width)

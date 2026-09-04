@@ -1,6 +1,11 @@
 import SwiftUI
 
 struct ArtworkView: View {
+    private static let retryDelays: [Duration] = [
+        .milliseconds(750),
+        .seconds(2),
+    ]
+
     var seed: String
     var url: String? = nil
     var hexColors: [ColorHex] = []
@@ -116,42 +121,76 @@ struct ArtworkView: View {
             return
         }
 
-        do {
-            let data: Data
-            if let pyncmdRequest = PyncmdArtworkRequest(reference: request.reference) {
-                data = try await PyncmdArtworkCache.shared.data(for: pyncmdRequest)
-            } else {
-                guard let remoteURL = URL(string: request.reference) else {
-                    if canCommit(request) {
-                        loadPhase = .failed(request.cacheKey)
-                    }
+        for attempt in 0...Self.retryDelays.count {
+            do {
+                try Task.checkCancellation()
+                let data = try await artworkData(
+                    for: request,
+                    retryFailedRequest: attempt > 0
+                )
+                try Task.checkCancellation()
+                guard let image = await ArtworkImagePipeline.shared.image(
+                    data: data,
+                    for: request
+                ) else {
+                    markFailed(request)
                     return
                 }
-                data = try await RemoteArtworkCache.shared.data(for: remoteURL)
-            }
-            try Task.checkCancellation()
-            guard let image = await ArtworkImagePipeline.shared.image(
-                data: data,
-                for: request
-            ) else {
-                if canCommit(request) {
-                    loadPhase = .failed(request.cacheKey)
-                }
+                try Task.checkCancellation()
+                guard canCommit(request) else { return }
+                loadedArtwork = LoadedArtwork(
+                    cacheKey: request.cacheKey,
+                    image: image
+                )
+                loadPhase = .idle
                 return
+            } catch is CancellationError {
+                return
+            } catch {
+                guard canCommit(request),
+                      attempt < Self.retryDelays.count,
+                      isRetriableArtworkError(error)
+                else {
+                    markFailed(request)
+                    return
+                }
+
+                do {
+                    try await Task.sleep(for: Self.retryDelays[attempt])
+                } catch {
+                    return
+                }
             }
-            try Task.checkCancellation()
-            guard canCommit(request) else { return }
-            loadedArtwork = LoadedArtwork(
-                cacheKey: request.cacheKey,
-                image: image
-            )
-            loadPhase = .idle
-        } catch is CancellationError {
-            return
-        } catch {
-            guard canCommit(request) else { return }
-            loadPhase = .failed(request.cacheKey)
         }
+    }
+
+    private func artworkData(
+        for request: ArtworkImageRequest,
+        retryFailedRequest: Bool
+    ) async throws -> Data {
+        if let pyncmdRequest = PyncmdArtworkRequest(reference: request.reference) {
+            return try await cancellationAwareArtworkData {
+                try await PyncmdArtworkCache.shared.data(
+                    for: pyncmdRequest,
+                    retryFailedRequest: retryFailedRequest
+                )
+            }
+        }
+
+        guard let remoteURL = URL(string: request.reference) else {
+            throw RemoteArtworkCacheError.insecureURL
+        }
+        return try await cancellationAwareArtworkData {
+            try await RemoteArtworkCache.shared.data(
+                for: remoteURL,
+                retryFailedRequest: retryFailedRequest
+            )
+        }
+    }
+
+    private func markFailed(_ request: ArtworkImageRequest) {
+        guard canCommit(request) else { return }
+        loadPhase = .failed(request.cacheKey)
     }
 
     private func canCommit(_ request: ArtworkImageRequest) -> Bool {
@@ -195,7 +234,88 @@ private struct LoadedArtwork {
     let image: CGImage
 }
 
+/// Stops this view's load immediately when SwiftUI cancels its task. The
+/// shared cache request is still allowed to finish for another visible view
+/// and populate the cache, so cancellation cannot create duplicate downloads.
+nonisolated private func cancellationAwareArtworkData(
+    _ operation: @escaping @Sendable () async throws -> Data
+) async throws -> Data {
+    let waiter = ArtworkDataWaiter()
+    let loader = Task {
+        do {
+            waiter.resolve(.success(try await operation()))
+        } catch {
+            waiter.resolve(.failure(error))
+        }
+    }
+
+    return try await withTaskCancellationHandler {
+        try await waiter.value()
+    } onCancel: {
+        loader.cancel()
+        waiter.resolve(.failure(CancellationError()))
+    }
+}
+
+nonisolated private final class ArtworkDataWaiter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Data, Error>?
+    private var result: Result<Data, Error>?
+
+    func value() async throws -> Data {
+        try await withCheckedThrowingContinuation { continuation in
+            let result = lock.withLock { () -> Result<Data, Error>? in
+                if let result = self.result {
+                    return result
+                }
+                self.continuation = continuation
+                return nil
+            }
+            if let result {
+                continuation.resume(with: result)
+            }
+        }
+    }
+
+    func resolve(_ result: Result<Data, Error>) {
+        let continuation: CheckedContinuation<Data, Error>? = lock.withLock {
+            guard self.result == nil else { return nil }
+            self.result = result
+            let continuation = self.continuation
+            self.continuation = nil
+            return continuation
+        }
+        continuation?.resume(with: result)
+    }
+}
+
+nonisolated private func isRetriableArtworkError(_ error: Error) -> Bool {
+    if let error = error as? RemoteArtworkCacheError {
+        switch error {
+        case .temporarilyUnavailable, .downloadFailed, .invalidResponse:
+            return true
+        case .insecureURL, .imageTooLarge, .invalidImage:
+            return false
+        }
+    }
+
+    if let error = error as? PyncmdArtworkCacheError {
+        switch error {
+        case .temporarilyUnavailable, .downloadFailed, .invalidResponse:
+            return true
+        case .invalidRequest, .insecureArtworkURL, .imageTooLarge, .invalidImage:
+            return false
+        }
+    }
+
+    return true
+}
+
 struct CachedRemoteImage<Placeholder: View>: View {
+    private var retryDelays: [Duration] {
+        [.milliseconds(750), .seconds(2)]
+    }
+
     let url: URL?
     var targetSize: CGFloat = 160
     private let placeholder: Placeholder
@@ -253,20 +373,40 @@ struct CachedRemoteImage<Placeholder: View>: View {
             return
         }
 
-        do {
-            guard let url = URL(string: request.reference) else { return }
-            let data = try await RemoteArtworkCache.shared.data(for: url)
-            try Task.checkCancellation()
-            guard let image = await ArtworkImagePipeline.shared.image(
-                data: data,
-                for: request
-            ) else {
+        guard let url = URL(string: request.reference) else { return }
+        for attempt in 0...retryDelays.count {
+            do {
+                let data = try await cancellationAwareArtworkData {
+                    try await RemoteArtworkCache.shared.data(
+                        for: url,
+                        retryFailedRequest: attempt > 0
+                    )
+                }
+                try Task.checkCancellation()
+                guard let image = await ArtworkImagePipeline.shared.image(
+                    data: data,
+                    for: request
+                ) else {
+                    return
+                }
+                try Task.checkCancellation()
+                loadedArtwork = LoadedArtwork(cacheKey: request.cacheKey, image: image)
                 return
+            } catch is CancellationError {
+                return
+            } catch {
+                guard attempt < retryDelays.count,
+                      isRetriableArtworkError(error)
+                else {
+                    // The caller-provided placeholder is also the intentional error state.
+                    return
+                }
+                do {
+                    try await Task.sleep(for: retryDelays[attempt])
+                } catch {
+                    return
+                }
             }
-            try Task.checkCancellation()
-            loadedArtwork = LoadedArtwork(cacheKey: request.cacheKey, image: image)
-        } catch {
-            // The caller-provided placeholder is also the intentional error state.
         }
     }
 }
@@ -307,4 +447,3 @@ extension Color {
         self.init(red: r, green: g, blue: b)
     }
 }
-

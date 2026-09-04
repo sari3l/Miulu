@@ -261,6 +261,60 @@ final class MusicAccountStore {
         return tracks
     }
 
+    func radioSections(
+        for source: CatalogSource
+    ) async throws -> [MusicRadioSectionSnapshot] {
+        let account = accounts[source]
+        let sessionVersion = sessionVersion(for: source)
+        guard account?.source == source || account == nil else {
+            throw MusicServiceError.invalidResponse
+        }
+        guard let service = registry.radioService(for: source),
+              service.source == source else {
+            throw MusicServiceError.sourceUnavailable
+        }
+
+        let sections = try await service.radioSections(for: account)
+        try Task.checkCancellation()
+        guard accounts[source] == account,
+              self.sessionVersion(for: source) == sessionVersion else {
+            throw CancellationError()
+        }
+        guard sections.allSatisfy({ section in
+            section.source == source
+                && section.radios.allSatisfy { $0.source == source }
+        }) else {
+            throw MusicServiceError.invalidResponse
+        }
+        return sections
+    }
+
+    func radioTracks(
+        for station: MusicRadioStationSnapshot
+    ) async throws -> [MusicTrackSnapshot] {
+        let source = station.source
+        let account = accounts[source]
+        let sessionVersion = sessionVersion(for: source)
+        guard account?.source == source || account == nil else {
+            throw MusicServiceError.invalidResponse
+        }
+        guard let service = registry.radioService(for: source),
+              service.source == source else {
+            throw MusicServiceError.sourceUnavailable
+        }
+
+        let tracks = try await service.radioTracks(for: station, account: account)
+        try Task.checkCancellation()
+        guard accounts[source] == account,
+              self.sessionVersion(for: source) == sessionVersion else {
+            throw CancellationError()
+        }
+        guard tracks.allSatisfy({ $0.source == source }) else {
+            throw MusicServiceError.invalidResponse
+        }
+        return tracks
+    }
+
     func logout(_ source: CatalogSource) async {
         guard let service = registry.accountService(for: source) else { return }
         await service.logout()

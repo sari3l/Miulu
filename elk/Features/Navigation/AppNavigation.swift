@@ -49,6 +49,8 @@ enum Route: Hashable {
     case catalogAlbum(MusicAlbumSnapshot)
     case catalogSongs(CatalogQueryRoute)
     case catalogAlbums(CatalogQueryRoute)
+    case homeRecommendedTracks(HomeTrackQueueRoute)
+    case homeRecommendedPlaylist(MusicPlaylistSnapshot)
 }
 
 nonisolated struct CatalogQueryRoute: Hashable, Sendable {
@@ -96,6 +98,10 @@ extension View {
                 CatalogSongResultsView(route: route)
             case .catalogAlbums(let route):
                 CatalogAlbumResultsView(route: route)
+            case .homeRecommendedTracks(let route):
+                HomeTrackQueueDetailView(route: route)
+            case .homeRecommendedPlaylist(let playlist):
+                HomeRemotePlaylistDetailView(playlist: playlist)
             }
         }
     }

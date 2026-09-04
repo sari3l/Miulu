@@ -6,7 +6,8 @@ import Foundation
 /// every response. Only jars containing the authenticated MUSIC_U credential
 /// are persisted, exclusively through the source-specific Keychain entry.
 actor NeteaseMusicService: MusicSourceService, MusicHomeRecommendationService,
-    MusicCategorizedSearchSourceService, MusicSearchSuggestionSourceService
+    MusicRadioService, MusicCategorizedSearchSourceService,
+    MusicSearchSuggestionSourceService
 {
     static let shared = NeteaseMusicService()
 
@@ -807,11 +808,17 @@ actor NeteaseMusicService: MusicSourceService, MusicHomeRecommendationService,
 
         let wasAuthenticated = hasAuthenticatedSession
         do {
-            return try await requestAvailableStreamURL(id: request.playbackID)
+            return try await requestAvailableStreamURL(
+                id: request.playbackID,
+                expectedDuration: request.duration
+            )
         } catch MusicServiceError.loginExpired where wasAuthenticated {
             // Playback is also public for non-restricted tracks. Expire the
             // stale account, then retry the official channel anonymously once.
-            return try await requestAvailableStreamURL(id: request.playbackID)
+            return try await requestAvailableStreamURL(
+                id: request.playbackID,
+                expectedDuration: request.duration
+            )
         }
     }
 
@@ -943,6 +950,205 @@ actor NeteaseMusicService: MusicSourceService, MusicHomeRecommendationService,
         return MusicHomeRecommendations(playlists: playlists, tracks: tracks)
     }
 
+    func radioSections(
+        for account: MusicSourceAccount?
+    ) async throws -> [MusicRadioSectionSnapshot] {
+        try Task.checkCancellation()
+        guard account?.source == .netease || account == nil else {
+            throw MusicServiceError.sourceUnavailable
+        }
+        try await loadStoredSessionForPublicRequest()
+
+        let wasAuthenticated = hasAuthenticatedSession
+        do {
+            return try await requestRadioSections(authenticatedRequest: wasAuthenticated)
+        } catch MusicServiceError.loginExpired where wasAuthenticated {
+            return try await requestRadioSections(authenticatedRequest: false)
+        }
+    }
+
+    func radioTracks(
+        for station: MusicRadioStationSnapshot,
+        account: MusicSourceAccount?
+    ) async throws -> [MusicTrackSnapshot] {
+        try Task.checkCancellation()
+        guard station.source == .netease,
+              account?.source == .netease || account == nil,
+              let radioID = positiveInt64(station.externalID) else {
+            throw MusicServiceError.sourceUnavailable
+        }
+        try await loadStoredSessionForPublicRequest()
+
+        let wasAuthenticated = hasAuthenticatedSession
+        do {
+            return try await requestRadioTracks(
+                radioID: radioID,
+                station: station,
+                authenticatedRequest: wasAuthenticated
+            )
+        } catch MusicServiceError.loginExpired where wasAuthenticated {
+            return try await requestRadioTracks(
+                radioID: radioID,
+                station: station,
+                authenticatedRequest: false
+            )
+        }
+    }
+
+    private func requestRadioSections(
+        authenticatedRequest: Bool
+    ) async throws -> [MusicRadioSectionSnapshot] {
+        let requestRevision = sessionRevision
+        let data = try await weapi(path: "/djradio/recommend/v1", payload: [:])
+        guard requestRevision == sessionRevision else { throw CancellationError() }
+        let response: NeteaseRadioRecommendationResponse = try await decodeBusinessResponse(
+            data,
+            authenticatedRequest: authenticatedRequest,
+            anonymousUnauthorizedError: .sourceUnavailable
+        )
+        guard let rawRadios = response.djRadios else {
+            throw MusicServiceError.invalidResponse
+        }
+        let radios = rawRadios.compactMap(radioStation(from:))
+        if !rawRadios.isEmpty, radios.isEmpty {
+            throw MusicServiceError.invalidResponse
+        }
+        guard !radios.isEmpty else { return [] }
+        return [
+            MusicRadioSectionSnapshot(
+                source: .netease,
+                externalID: "recommended",
+                title: "推荐播客",
+                radios: radios
+            ),
+        ]
+    }
+
+    private func requestRadioTracks(
+        radioID: Int64,
+        station: MusicRadioStationSnapshot,
+        authenticatedRequest: Bool
+    ) async throws -> [MusicTrackSnapshot] {
+        let requestRevision = sessionRevision
+        let data = try await get(
+            path: "/api/dj/program/byradio",
+            queryItems: [
+                URLQueryItem(name: "radioId", value: String(radioID)),
+                URLQueryItem(name: "limit", value: "200"),
+                URLQueryItem(name: "offset", value: "0"),
+                URLQueryItem(name: "asc", value: "false"),
+            ]
+        )
+        guard requestRevision == sessionRevision else { throw CancellationError() }
+        let response: NeteaseRadioProgramsResponse = try await decodeBusinessResponse(
+            data,
+            authenticatedRequest: authenticatedRequest,
+            anonymousUnauthorizedError: .sourceUnavailable
+        )
+        guard let programs = response.programs else {
+            throw MusicServiceError.invalidResponse
+        }
+        return programs.compactMap { radioTrack(from: $0, station: station) }
+    }
+
+    private func radioStation(
+        from radio: NeteaseDJRadio
+    ) -> MusicRadioStationSnapshot? {
+        let title = cleanText(radio.name)
+        guard let id = radio.id, id > 0, !title.isEmpty else { return nil }
+        let subtitle = [
+            radio.recommendationText,
+            radio.copywriter,
+            radio.description,
+            radio.category,
+            radio.dj?.nickname,
+        ]
+            .map(cleanText)
+            .first(where: { !$0.isEmpty }) ?? ""
+        return MusicRadioStationSnapshot(
+            source: .netease,
+            externalID: String(id),
+            title: title,
+            subtitle: subtitle,
+            artworkURL: secureURLString(radio.pictureURL),
+            episodeCount: max(0, radio.programCount ?? 0)
+        )
+    }
+
+    private func radioTrack(
+        from program: NeteaseRadioProgram,
+        station: MusicRadioStationSnapshot
+    ) -> MusicTrackSnapshot? {
+        guard let song = program.mainSong else { return nil }
+        let playbackID = program.mainTrackID.flatMap { $0 > 0 ? $0 : nil }
+            ?? song.id.flatMap { $0 > 0 ? $0 : nil }
+        guard let playbackID else { return nil }
+        let title = cleanText(program.name).isEmpty
+            ? cleanText(song.name)
+            : cleanText(program.name)
+        guard !title.isEmpty else { return nil }
+
+        let artistSnapshots = song.artists.compactMap { artist -> MusicArtistSnapshot? in
+            let name = cleanText(artist.name)
+            guard !name.isEmpty else { return nil }
+            return MusicArtistSnapshot(
+                source: .netease,
+                providerID: artist.id.flatMap { $0 > 0 ? String($0) : nil }
+                    ?? displayFallbackProviderID(name),
+                name: name
+            )
+        }
+        let fallbackArtist = [
+            program.dj?.nickname,
+            program.radio?.name,
+            station.subtitle,
+            station.title,
+        ]
+            .map(cleanText)
+            .first(where: { !$0.isEmpty }) ?? station.title
+        let resolvedArtistSnapshots = artistSnapshots.isEmpty
+            ? [
+                MusicArtistSnapshot(
+                    source: .netease,
+                    providerID: displayFallbackProviderID(fallbackArtist),
+                    name: fallbackArtist
+                ),
+            ]
+            : artistSnapshots
+        let artists = resolvedArtistSnapshots.map(\.name)
+        let albumTitle = cleanText(song.album?.name).isEmpty
+            ? station.title
+            : cleanText(song.album?.name)
+        let artworkURL = secureURLString(program.coverURL)
+            ?? secureURLString(song.album?.pictureURL)
+            ?? station.artworkURL
+        let albumProviderID = song.album?.id.flatMap { $0 > 0 ? String($0) : nil }
+            ?? "radio:\(station.externalID)"
+        let albumSnapshot = MusicAlbumSnapshot(
+            source: .netease,
+            providerID: albumProviderID,
+            title: albumTitle,
+            artists: resolvedArtistSnapshots,
+            artworkURL: artworkURL
+        )
+        return MusicTrackSnapshot(
+            source: .netease,
+            catalogID: String(playbackID),
+            playbackID: String(playbackID),
+            title: title,
+            artists: artists,
+            album: albumTitle,
+            pictureID: artworkURL,
+            lyricID: String(playbackID),
+            duration: max(
+                0,
+                TimeInterval(program.durationMS ?? song.durationMS ?? 0) / 1_000
+            ),
+            artistSnapshots: resolvedArtistSnapshots,
+            albumSnapshot: albumSnapshot
+        )
+    }
+
     func playlistTracks(id: String) async throws -> [MusicTrackSnapshot] {
         try Task.checkCancellation()
         guard let playlistID = positiveInt64(id) else {
@@ -998,7 +1204,10 @@ actor NeteaseMusicService: MusicSourceService, MusicHomeRecommendationService,
         try await mutateTrack(id: id, playlistID: playlistID, operation: "del")
     }
 
-    private func requestAvailableStreamURL(id: String) async throws -> URL {
+    private func requestAvailableStreamURL(
+        id: String,
+        expectedDuration: TimeInterval
+    ) async throws -> URL {
         // Authenticated requests carry MUSIC_U and therefore retain the user's
         // paid catalogue access. Anonymous requests use the same official API;
         // callers may fall back to UnlockService only when no official URL exists.
@@ -1006,7 +1215,11 @@ actor NeteaseMusicService: MusicSourceService, MusicHomeRecommendationService,
         // expose the standard tier, so a missing URL is retried at 128 kbps.
         for level in ["higher", "standard"] {
             try Task.checkCancellation()
-            if let url = try await requestStreamURL(id: id, level: level) {
+            if let url = try await requestStreamURL(
+                id: id,
+                level: level,
+                expectedDuration: expectedDuration
+            ) {
                 return url
             }
         }
@@ -1325,7 +1538,11 @@ actor NeteaseMusicService: MusicSourceService, MusicHomeRecommendationService,
         )
     }
 
-    private func requestStreamURL(id: String, level: String) async throws -> URL? {
+    private func requestStreamURL(
+        id: String,
+        level: String,
+        expectedDuration: TimeInterval
+    ) async throws -> URL? {
         let requestRevision = sessionRevision
         let wasAuthenticated = hasAuthenticatedSession
         let data = try await eapi(
@@ -1342,7 +1559,13 @@ actor NeteaseMusicService: MusicSourceService, MusicHomeRecommendationService,
             authenticatedRequest: wasAuthenticated,
             anonymousUnauthorizedError: .streamUnavailable
         )
-        guard let value = response.data.first(where: { String($0.id) == id })?.url,
+        guard let item = response.data.first(where: { String($0.id) == id }),
+              !NeteasePlaybackAvailabilityPolicy.isRestrictedPreview(
+                  durationMilliseconds: item.durationMilliseconds,
+                  expectedDurationSeconds: expectedDuration,
+                  hasFreeTrialInfo: item.freeTrialInfo != nil
+              ),
+              let value = item.url,
               let secureValue = secureURLString(value),
               let url = validatedPlaybackURL(secureValue)
         else { return nil }
@@ -1420,6 +1643,59 @@ actor NeteaseMusicService: MusicSourceService, MusicHomeRecommendationService,
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
         request.setValue(cookieHeader(), forHTTPHeaderField: "Cookie")
         request.httpBody = encodeForm(form)
+
+        let result: (Data, URLResponse)
+        do {
+            result = try await session.data(for: request)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let error as URLError where error.code == .cancelled {
+            throw CancellationError()
+        } catch let error as URLError {
+            switch error.code {
+            case .notConnectedToInternet, .networkConnectionLost, .cannotConnectToHost, .cannotFindHost:
+                throw MusicServiceError.transientNetwork("无法连接网易云音乐，请检查网络后重试")
+            case .timedOut:
+                throw MusicServiceError.transientNetwork("网易云音乐响应超时，请稍后重试")
+            default:
+                throw MusicServiceError.transientNetwork("网易云音乐请求失败：\(error.localizedDescription)")
+            }
+        } catch {
+            throw MusicServiceError.transientNetwork("网易云音乐请求失败：\(error.localizedDescription)")
+        }
+
+        try Task.checkCancellation()
+        guard let http = result.1 as? HTTPURLResponse else {
+            throw MusicServiceError.invalidResponse
+        }
+        if requestRevision == sessionRevision {
+            try await absorbSetCookies(from: http, responseURL: url)
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            throw MusicServiceError.requestFailed("网易云音乐请求失败（HTTP \(http.statusCode)）")
+        }
+        return result.0
+    }
+
+    private func get(path: String, queryItems: [URLQueryItem]) async throws -> Data {
+        try Task.checkCancellation()
+        let requestRevision = sessionRevision
+        guard path.hasPrefix("/api/"),
+              var components = URLComponents(string: Self.webOrigin + path) else {
+            throw MusicServiceError.invalidResponse
+        }
+        components.queryItems = queryItems
+        guard let url = components.url,
+              url.scheme?.lowercased() == "https",
+              url.host?.lowercased() == "music.163.com" else {
+            throw MusicServiceError.invalidResponse
+        }
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue(Self.webOrigin, forHTTPHeaderField: "Referer")
+        request.setValue(cookieHeader(), forHTTPHeaderField: "Cookie")
 
         let result: (Data, URLResponse)
         do {
@@ -1787,6 +2063,127 @@ nonisolated private struct NeteaseHomePlaylistResponse: Decodable {
     let recommend: [NeteaseHomePlaylist]?
 }
 
+nonisolated private struct NeteaseRadioRecommendationResponse: Decodable {
+    let djRadios: [NeteaseDJRadio]?
+}
+
+nonisolated private struct NeteaseDJRadio: Decodable {
+    let id: Int64?
+    let name: String?
+    let pictureURL: String?
+    let description: String?
+    let recommendationText: String?
+    let copywriter: String?
+    let programCount: Int?
+    let category: String?
+    let dj: NeteaseRadioDJ?
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, desc, copywriter, programCount, category, dj
+        case pictureURL = "picUrl"
+        case recommendationText = "rcmdText"
+        case compactRecommendationText = "rcmdtext"
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = values.lossyInt64(forKey: .id)
+        name = try? values.decodeIfPresent(String.self, forKey: .name)
+        pictureURL = try? values.decodeIfPresent(String.self, forKey: .pictureURL)
+        description = try? values.decodeIfPresent(String.self, forKey: .desc)
+        recommendationText = (try? values.decodeIfPresent(
+            String.self,
+            forKey: .recommendationText
+        )) ?? (try? values.decodeIfPresent(
+            String.self,
+            forKey: .compactRecommendationText
+        ))
+        copywriter = try? values.decodeIfPresent(String.self, forKey: .copywriter)
+        programCount = values.lossyInt(forKey: .programCount)
+        category = try? values.decodeIfPresent(String.self, forKey: .category)
+        dj = try? values.decodeIfPresent(NeteaseRadioDJ.self, forKey: .dj)
+    }
+}
+
+nonisolated private struct NeteaseRadioDJ: Decodable {
+    let nickname: String?
+}
+
+nonisolated private struct NeteaseRadioProgramsResponse: Decodable {
+    let programs: [NeteaseRadioProgram]?
+}
+
+nonisolated private struct NeteaseRadioProgram: Decodable {
+    let id: Int64?
+    let mainTrackID: Int64?
+    let name: String?
+    let coverURL: String?
+    let durationMS: Int64?
+    let dj: NeteaseRadioDJ?
+    let radio: NeteaseRadioReference?
+    let mainSong: NeteaseRadioSong?
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, mainSong, dj, radio
+        case mainTrackID = "mainTrackId"
+        case coverURL = "coverUrl"
+        case durationMS = "duration"
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = values.lossyInt64(forKey: .id)
+        mainTrackID = values.lossyInt64(forKey: .mainTrackID)
+        name = try? values.decodeIfPresent(String.self, forKey: .name)
+        coverURL = try? values.decodeIfPresent(String.self, forKey: .coverURL)
+        durationMS = values.lossyInt64(forKey: .durationMS)
+        dj = try? values.decodeIfPresent(NeteaseRadioDJ.self, forKey: .dj)
+        radio = try? values.decodeIfPresent(NeteaseRadioReference.self, forKey: .radio)
+        mainSong = try? values.decodeIfPresent(NeteaseRadioSong.self, forKey: .mainSong)
+    }
+}
+
+nonisolated private struct NeteaseRadioReference: Decodable {
+    let name: String?
+}
+
+nonisolated private struct NeteaseRadioSong: Decodable {
+    let id: Int64?
+    let name: String?
+    let artists: [NeteasePlaylistArtist]
+    let album: NeteasePlaylistAlbum?
+    let durationMS: Int64?
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, artists, album, duration
+        case compactArtists = "ar"
+        case compactAlbum = "al"
+        case compactDuration = "dt"
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = values.lossyInt64(forKey: .id)
+        name = try? values.decodeIfPresent(String.self, forKey: .name)
+        artists = (try? values.decodeIfPresent(
+            [NeteasePlaylistArtist].self,
+            forKey: .artists
+        )) ?? (try? values.decodeIfPresent(
+            [NeteasePlaylistArtist].self,
+            forKey: .compactArtists
+        )) ?? []
+        album = (try? values.decodeIfPresent(
+            NeteasePlaylistAlbum.self,
+            forKey: .album
+        )) ?? (try? values.decodeIfPresent(
+            NeteasePlaylistAlbum.self,
+            forKey: .compactAlbum
+        ))
+        durationMS = values.lossyInt64(forKey: .duration)
+            ?? values.lossyInt64(forKey: .compactDuration)
+    }
+}
+
 nonisolated private struct NeteaseHomePlaylist: Decodable {
     let id: Int64?
     let name: String?
@@ -1947,15 +2344,6 @@ nonisolated private struct NeteaseSearchAlbum: Decodable {
         pictureID = values.lossyInt64(forKey: .pictureID)
         pictureURL = try? values.decodeIfPresent(String.self, forKey: .pictureURL)
     }
-}
-
-nonisolated private struct NeteasePlaybackResponse: Decodable {
-    let data: [NeteasePlaybackItem]
-}
-
-nonisolated private struct NeteasePlaybackItem: Decodable {
-    let id: Int64
-    let url: String?
 }
 
 nonisolated private struct NeteaseLyricsResponse: Decodable {
