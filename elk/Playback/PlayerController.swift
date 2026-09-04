@@ -63,7 +63,7 @@ nonisolated enum PlaybackRoute: Equatable, Sendable {
     var displayName: String {
         switch self {
         case .official: "官方渠道"
-        case .unlock: "UnlockService"
+        case .unlock: "备用音源"
         }
     }
 }
@@ -102,9 +102,15 @@ final class PlayerController {
     // the product-facing rename from bitrate to quality.
     private static let preferredQualityKey = "player.preferredBitrate"
 
-    var currentTrack: Track?
-    var queue: [Track] = []
-    var queueIndex: Int = 0
+    var currentTrack: Track? {
+        didSet { refreshSystemMediaControls() }
+    }
+    var queue: [Track] = [] {
+        didSet { refreshSystemMediaControls() }
+    }
+    var queueIndex: Int = 0 {
+        didSet { refreshSystemMediaControls() }
+    }
     var queueOrigin: PlaybackQueueOrigin?
     private(set) var sessionPlaybackHistory: [SessionPlaybackHistoryEvent] = []
     var isAutoplayEnabled = false
@@ -112,7 +118,9 @@ final class PlayerController {
     private(set) var autoplayQueue: [Track] = []
     private(set) var isLoadingAutoplay = false
     private(set) var autoplayErrorMessage: String?
-    var isPlaying = false
+    var isPlaying = false {
+        didSet { refreshSystemMediaControls() }
+    }
     var currentTime: TimeInterval = 0
     var isShuffled = false
     var repeatMode: RepeatMode = .off
@@ -148,8 +156,14 @@ final class PlayerController {
     @ObservationIgnored private let library: LibraryCollectionStore
     @ObservationIgnored private var modelContext: ModelContext?
     @ObservationIgnored private weak var accountStore: MusicAccountStore?
+#if os(iOS) || os(macOS)
+    @ObservationIgnored private var systemMediaControls: SystemMediaControls?
+#endif
     var routePlayer: AVPlayer { engine }
     private var timeObserver: Any?
+#if os(iOS) || os(macOS)
+    private var timeControlStatusObservation: NSKeyValueObservation?
+#endif
     private var endObserver: NSObjectProtocol?
     private var failedEndObserver: NSObjectProtocol?
     private var itemStatusObservation: NSKeyValueObservation?
@@ -164,7 +178,12 @@ final class PlayerController {
     private var recentRecordedGeneration: Int?
     private var runtimeFallbackGeneration: Int?
     private var activeItemToken: UUID?
-    private var itemDuration: TimeInterval = 0
+    private var itemDuration: TimeInterval = 0 {
+        didSet {
+            guard abs(itemDuration - oldValue) > 0.5 else { return }
+            refreshSystemMediaControls()
+        }
+    }
     private var currentOccurrenceDidStart = false
 
     var isUsingUnlock: Bool { activePlaybackRoute == .unlock }
@@ -182,25 +201,51 @@ final class PlayerController {
         timeObserver = engine.addPeriodicTimeObserver(
             forInterval: CMTime(seconds: 0.2, preferredTimescale: 600),
             queue: .main
-        ) { [weak self] time in
+        ) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self else { return }
-                let seconds = time.seconds
+                guard let self, let currentItem = self.engine.currentItem else { return }
+                let seconds = self.engine.currentTime().seconds
                 if seconds.isFinite {
                     self.currentTime = seconds
                     self.updateActiveLyricsLine(at: seconds)
                 }
-                let itemSeconds = self.engine.currentItem?.duration.seconds ?? 0
+                let itemSeconds = currentItem.duration.seconds
                 if itemSeconds.isFinite, itemSeconds > 0 {
                     self.itemDuration = itemSeconds
                 }
             }
         }
+#if os(iOS) || os(macOS)
+        timeControlStatusObservation = engine.observe(
+            \.timeControlStatus,
+            options: [.new]
+        ) { [weak self] player, change in
+            let didStartPlaying = change.newValue == .playing
+            let observedItemID = player.currentItem.map(ObjectIdentifier.init)
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let currentItemID = self.engine.currentItem.map(ObjectIdentifier.init)
+                if didStartPlaying,
+                   self.engine.timeControlStatus == .playing,
+                   observedItemID == currentItemID,
+                   let currentTrack = self.currentTrack {
+                    self.recordRecentIfNeeded(
+                        currentTrack,
+                        generation: self.resolveGeneration
+                    )
+                }
+                self.refreshSystemMediaControls()
+            }
+        }
+#endif
 #if os(iOS)
         do {
             try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
             try AVAudioSession.sharedInstance().setActive(true)
         } catch {}
+#endif
+#if os(iOS) || os(macOS)
+        systemMediaControls = SystemMediaControls(player: self)
 #endif
     }
 
@@ -533,16 +578,27 @@ final class PlayerController {
     }
 
     func toggle() {
-        guard currentTrack != nil else { return }
         if isPlaying {
-            engine.pause()
-            isPlaying = false
-        } else if engine.currentItem == nil {
+            pause()
+        } else {
+            resume()
+        }
+    }
+
+    func resume() {
+        guard currentTrack != nil, !isPlaying else { return }
+        if engine.currentItem == nil {
             startPlayback()
         } else {
             playEngine()
             isPlaying = true
         }
+    }
+
+    func pause() {
+        guard currentTrack != nil, isPlaying else { return }
+        engine.pause()
+        isPlaying = false
     }
 
     func restartCurrentTrack() {
@@ -582,9 +638,10 @@ final class PlayerController {
             } else if advanceToAutoplay() {
                 return
             } else {
-                isPlaying = false
                 currentTime = duration
                 engine.pause()
+                isPlaying = false
+                refreshSystemMediaControls()
             }
         }
     }
@@ -614,6 +671,7 @@ final class PlayerController {
             toleranceBefore: .zero,
             toleranceAfter: .zero
         )
+        refreshSystemMediaControls()
     }
 
     func cycleRepeat() {
@@ -640,6 +698,7 @@ final class PlayerController {
         currentTime = 0
         isPlaying = false
         beginLyricsLoad(for: track, context: context)
+        refreshSystemMediaControls()
     }
 
     private func startPlayback() {
@@ -648,7 +707,6 @@ final class PlayerController {
         resolveTask?.cancel()
         resolveGeneration += 1
         let generation = resolveGeneration
-        recordRecentIfNeeded(track, generation: generation)
         currentTime = 0
         itemDuration = track.duration
         beginLyricsLoad(for: track, context: modelContext)
@@ -663,6 +721,7 @@ final class PlayerController {
         engine.replaceCurrentItem(with: nil)
         detachItemObservers()
         runtimeFallbackGeneration = nil
+        refreshSystemMediaControls()
 
         let playbackRequest = CatalogPlaybackRequest(track)
         let fallbackQuery = UnblockQuery(track)
@@ -1029,6 +1088,7 @@ final class PlayerController {
         generation: Int
     ) async {
         var resolutionError = priorError
+        var didFailUnlockRoute = false
 
         for (index, route) in routes.enumerated() {
             do {
@@ -1083,6 +1143,9 @@ final class PlayerController {
                     : "播放请求状态已更新，请重试"
                 break
             } catch {
+                if route == .unlock {
+                    didFailUnlockRoute = true
+                }
                 resolutionError = QQPlaybackFallbackPolicy.resolutionError(
                     source: request.source,
                     failedRoute: route,
@@ -1101,12 +1164,10 @@ final class PlayerController {
         }
 
         guard !Task.isCancelled, generation == resolveGeneration else { return }
-        isResolving = false
-        playbackError = resolutionError ?? "无法获取播放地址"
-        isPlaying = false
-        activePlaybackRoute = nil
-        actualBitrate = nil
-        activeStreamSize = nil
+        finishTerminalPlaybackFailure(
+            errorMessage: resolutionError ?? "无法获取播放地址",
+            failedRoute: didFailUnlockRoute ? .unlock : nil
+        )
     }
 
     private struct PlaybackCandidate {
@@ -1212,6 +1273,7 @@ final class PlayerController {
                     remainingRoutes: remainingRoutes,
                     resumeTime: fallbackResumeTime,
                     provenance: provenance,
+                    failedRoute: route,
                     terminalError: terminalError,
                     generation: generation,
                     itemToken: itemToken
@@ -1230,6 +1292,7 @@ final class PlayerController {
                     remainingRoutes: remainingRoutes,
                     resumeTime: fallbackResumeTime,
                     provenance: provenance,
+                    failedRoute: route,
                     terminalError: terminalError,
                     generation: generation,
                     itemToken: itemToken
@@ -1252,6 +1315,7 @@ final class PlayerController {
         remainingRoutes: [PlaybackRoute],
         resumeTime: CMTime?,
         provenance: String,
+        failedRoute: PlaybackRoute,
         terminalError: String?,
         generation: Int,
         itemToken: UUID
@@ -1267,16 +1331,12 @@ final class PlayerController {
         cancelQualitySwitch()
 
         guard !remainingRoutes.isEmpty else {
-            playbackError = errorMessage
-                ?? terminalError
-                ?? "\(provenance)播放失败"
-            isResolving = false
-            isPlaying = false
-            engine.pause()
-            detachItemObservers()
-            activePlaybackRoute = nil
-            actualBitrate = nil
-            activeStreamSize = nil
+            finishTerminalPlaybackFailure(
+                errorMessage: errorMessage
+                    ?? terminalError
+                    ?? "\(provenance)播放失败",
+                failedRoute: failedRoute
+            )
             return
         }
         guard runtimeFallbackGeneration != generation else { return }
@@ -1344,6 +1404,7 @@ final class PlayerController {
             generation: generation
         )
         currentTime = resumeTime.seconds
+        refreshSystemMediaControls()
 
         engine.seek(
             to: resumeTime,
@@ -1365,6 +1426,7 @@ final class PlayerController {
                         remainingRoutes: remainingRoutes,
                         resumeTime: resumeTime,
                         provenance: resolved.channel.displayName,
+                        failedRoute: .unlock,
                         terminalError: nil,
                         generation: generation,
                         itemToken: replacementToken
@@ -1396,6 +1458,7 @@ final class PlayerController {
 
         engine.pause()
         currentTime = resumeTime.seconds
+        refreshSystemMediaControls()
         engine.seek(
             to: resumeTime,
             toleranceBefore: .zero,
@@ -1427,9 +1490,54 @@ final class PlayerController {
         isSwitchingQuality = false
     }
 
+    private func finishTerminalPlaybackFailure(
+        errorMessage: String,
+        failedRoute: PlaybackRoute?
+    ) {
+        playbackError = errorMessage
+        isResolving = false
+        isPlaying = false
+        engine.pause()
+        detachItemObservers()
+        activePlaybackRoute = nil
+        actualBitrate = nil
+        activeStreamSize = nil
+
+        let defaults = UserDefaults.standard
+        let isAutoAdvanceEnabled = defaults.object(
+            forKey: PlaybackPreferences.autoAdvanceAfterUnlockFailureStorageKey
+        ) == nil
+            ? PlaybackPreferences.autoAdvanceAfterUnlockFailureDefault
+            : defaults.bool(
+                forKey: PlaybackPreferences.autoAdvanceAfterUnlockFailureStorageKey
+            )
+        guard UnlockFailurePlaybackPolicy.shouldAutoAdvance(
+            isEnabled: isAutoAdvanceEnabled,
+            failedRoute: failedRoute
+        ) else { return }
+
+        advanceAfterUnlockFailure()
+    }
+
+    private func advanceAfterUnlockFailure() {
+        if let nextIndex = UnlockFailurePlaybackPolicy.nextQueueIndex(
+            after: queueIndex,
+            queueCount: queue.count
+        ) {
+            queueIndex = nextIndex
+            transitionCurrentTrack(to: queue[nextIndex])
+            startPlayback()
+            return
+        }
+
+        _ = advanceToAutoplay()
+    }
+
     private func transitionCurrentTrack(to track: Track) {
         if currentTrack?.localID == track.localID {
-            currentTrack = track
+            if currentTrack !== track {
+                currentTrack = track
+            }
             return
         }
         if let outgoingTrack = currentTrack, currentOccurrenceDidStart {
@@ -1437,6 +1545,7 @@ final class PlayerController {
                 SessionPlaybackHistoryEvent(track: outgoingTrack)
             )
         }
+        currentTime = 0
         currentTrack = track
         currentOccurrenceDidStart = false
     }
@@ -1445,6 +1554,12 @@ final class PlayerController {
         guard currentTrack != nil else { return }
         currentOccurrenceDidStart = true
         engine.play()
+    }
+
+    private func refreshSystemMediaControls() {
+#if os(iOS) || os(macOS)
+        systemMediaControls?.refresh()
+#endif
     }
 
     private func detachItemObservers() {

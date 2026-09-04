@@ -89,7 +89,7 @@ nonisolated enum QQPlaybackFallbackPolicy {
         currentError: String
     ) -> String {
         if source == .qq, failedRoute == .unlock {
-            return "UnlockService 未找到可信的同版本音源"
+            return "未找到可信的同版本音源"
         }
         return previousError ?? currentError
     }

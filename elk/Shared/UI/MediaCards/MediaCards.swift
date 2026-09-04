@@ -23,7 +23,7 @@ struct CategoryCard: View {
     }
 }
 
-struct MediaCard: View {
+struct MediaCard: View, Equatable {
     let title: String
     let subtitle: String
     let seed: String
@@ -124,6 +124,7 @@ struct PlayableMediaCard<NavigationValue: Hashable>: View {
             url: url,
             artworkTargetSize: artworkTargetSize
         )
+        .equatable()
     }
 
     private var playbackButton: some View {

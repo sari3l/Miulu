@@ -111,6 +111,7 @@ struct CatalogAlbumTrackRow: View {
     let playbackQueue: [MusicTrackSnapshot]
     let playbackQueueTitle: String
     let layout: PlaylistTrackLayout
+    let originRemotePlaylistID: String?
 
     @Environment(PlayerController.self) private var player
     @Environment(LibraryCollectionStore.self) private var library
@@ -125,12 +126,14 @@ struct CatalogAlbumTrackRow: View {
         track: MusicTrackSnapshot,
         playbackQueue: [MusicTrackSnapshot],
         playbackQueueTitle: String,
-        layout: PlaylistTrackLayout
+        layout: PlaylistTrackLayout,
+        originRemotePlaylistID: String? = nil
     ) {
         self.track = track
         self.playbackQueue = playbackQueue
         self.playbackQueueTitle = playbackQueueTitle
         self.layout = layout
+        self.originRemotePlaylistID = originRemotePlaylistID
         let sourceRaw = track.source.rawValue
         let playbackID = track.playbackID
         _importedTracks = Query(filter: #Predicate<Track> {
@@ -281,6 +284,7 @@ struct CatalogAlbumTrackRow: View {
                 imported,
                 in: queue,
                 context: modelContext,
+                originRemotePlaylistID: originRemotePlaylistID,
                 originTitle: playbackQueueTitle
             )
         } catch {

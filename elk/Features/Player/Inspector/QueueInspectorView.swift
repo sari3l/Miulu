@@ -89,7 +89,7 @@ struct QueueInspectorView: View {
 
                     if !player.sessionPlaybackHistory.isEmpty {
                         Section {
-                            ForEach(player.sessionPlaybackHistory.reversed()) { event in
+                            ForEach(player.sessionPlaybackHistory) { event in
                                 queueRow(event.track, placement: .history)
                             }
                         } header: {

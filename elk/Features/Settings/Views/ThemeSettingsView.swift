@@ -2,6 +2,9 @@ import SwiftUI
 
 struct ThemeSettingsView: View {
     @AppStorage(AppTheme.storageKey) private var theme: AppTheme = .northern
+    @AppStorage(PlaybackPreferences.autoAdvanceAfterUnlockFailureStorageKey)
+    private var autoAdvanceAfterUnlockFailure =
+        PlaybackPreferences.autoAdvanceAfterUnlockFailureDefault
 #if os(macOS)
     @AppStorage(DesktopLyricsPreference.storageKey) private var desktopLyricsEnabled = false
     @AppStorage(DesktopLyricsPreference.lineModeStorageKey)
@@ -30,6 +33,28 @@ struct ThemeSettingsView: View {
                         themeButton(option)
                     }
                 }
+
+                Divider()
+
+                Text("播放")
+                    .font(.headline)
+
+                Toggle(isOn: $autoAdvanceAfterUnlockFailure) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("解锁异常时自动切换下一首")
+                            .font(.headline)
+                        Text("开启后，解锁失败时会自动尝试播放队列中的下一首歌曲")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(14)
+                .background(Color.secondary.opacity(0.06), in: .rect(cornerRadius: 12))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 12)
+                        .stroke(Color.secondary.opacity(0.18), lineWidth: 1)
+                }
+                .accessibilityHint("开启后，解锁失败时自动尝试播放队列中的下一首歌曲")
 
 #if os(macOS)
                 Divider()

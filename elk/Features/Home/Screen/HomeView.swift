@@ -6,14 +6,32 @@ struct HomeView: View {
     @Environment(LibraryCollectionStore.self) private var library
     @Environment(MusicAccountStore.self) private var accounts
     @Environment(\.modelContext) private var modelContext
-    @Query(sort: \Playlist.name) private var playlists: [Playlist]
-    @Query(sort: \Track.addedAt, order: .reverse) private var tracks: [Track]
-    @Query(sort: \Album.addedAt, order: .reverse) private var albums: [Album]
+    @Query private var playlists: [Playlist]
+    @Query(
+        filter: #Predicate<Track> { $0.isInLibrary == true },
+        sort: \Track.addedAt,
+        order: .reverse
+    ) private var tracks: [Track]
+    @Query(
+        filter: #Predicate<Album> { $0.isInLibrary == true },
+        sort: \Album.addedAt,
+        order: .reverse
+    ) private var albums: [Album]
     @State private var recommendationStates: [
         CatalogSource: HomeSourceRecommendationState
     ] = [:]
+    @State private var recentTrackSnapshot: [Track]?
     @State private var playbackErrorMessage = ""
     @State private var isShowingPlaybackError = false
+
+    init() {
+        let predicate = #Predicate<Playlist> {
+            $0.ownershipRaw != "local"
+                || $0.sourceRaw != "mock"
+                || $0.kindRaw != "recentlyPlayed"
+        }
+        _playlists = Query(filter: predicate, sort: \Playlist.name)
+    }
 
     var body: some View {
         ScrollView {
@@ -29,34 +47,17 @@ struct HomeView: View {
 
                 HomeFeaturedSection(
                     items: featuredRecommendations,
+                    loggedInSources: personalizedRecommendationSources,
+                    recommendationStates: activeRecommendationStates,
+                    retryRecommendations: retryRecommendations,
                     playPlaylist: play,
                     playTrack: play,
-                    playAlbum: play
+                    playAlbum: play,
+                    playRemotePlaylist: play,
+                    playTrackQueue: playRecommendationQueue
                 )
 
-                HomeSourceRecommendationsSection(
-                    source: .netease,
-                    isLoggedIn: neteaseAccountID != nil,
-                    state: recommendationState(for: .netease),
-                    retry: { retryRecommendations(for: .netease) },
-                    playPlaylist: play,
-                    playTrack: { playRecommendation($0, source: .netease) }
-                )
-
-                HomeSourceRecommendationsSection(
-                    source: .qq,
-                    isLoggedIn: qqAccountID != nil,
-                    state: recommendationState(for: .qq),
-                    retry: { retryRecommendations(for: .qq) },
-                    playPlaylist: play,
-                    playTrack: { playRecommendation($0, source: .qq) }
-                )
-
-                HomeRecentlyPlayedSection(
-                    tracks: recentTracks,
-                    playlistID: recentPlaylist?.localID,
-                    playTrack: play
-                )
+                HomeRecentlyPlayedContainer()
 
                 ForEach(sourceSections) { section in
                     HomeMusicServiceSection(
@@ -78,6 +79,9 @@ struct HomeView: View {
             CatalogResponseDiagnostics.homeLibrarySnapshot(diagnostics)
         }
 #endif
+        .task {
+            captureRecentTrackSnapshot()
+        }
         .task(id: recommendationTaskID(for: .netease)) {
             await loadRecommendations(
                 for: .netease,
@@ -104,36 +108,38 @@ struct HomeView: View {
 #endif
     }
 
-    private var featuredRecommendations: [HomeDiscoveryItem] {
+    private var featuredRecommendations: [HomeFeaturedRecommendation] {
         HomeDiscoveryComposer.featuredRecommendations(
             playlists: playlists,
-            recentTracks: recentTracks,
+            recentTracks: recentTrackSnapshot ?? [],
             albums: albums,
-            tracks: tracks
+            tracks: tracks,
+            recommendationStates: activeRecommendationStates,
+            loggedInSources: personalizedRecommendationSources
         )
+    }
+
+    private var personalizedRecommendationSources: [CatalogSource] {
+        [CatalogSource.netease, .qq].filter {
+            recommendationAccountID(for: $0) != nil
+        }
+    }
+
+    private var activeRecommendationStates: [
+        CatalogSource: HomeSourceRecommendationState
+    ] {
+        Dictionary(uniqueKeysWithValues: personalizedRecommendationSources.map {
+            ($0, recommendationState(for: $0))
+        })
     }
 
     private var sourceSections: [HomeMusicServiceCollection] {
         HomeDiscoveryComposer.musicServiceCollections(
             playlists: playlists,
-            recentTracks: recentTracks,
+            recentTracks: recentTrackSnapshot ?? [],
             albums: albums,
             tracks: tracks
         )
-    }
-
-    private var recentPlaylist: Playlist? {
-        playlists
-            .filter {
-                $0.ownership == .local
-                    && $0.source == .mock
-                    && $0.kind == .recentlyPlayed
-            }
-            .min { $0.createdAt < $1.createdAt }
-    }
-
-    private var recentTracks: [Track] {
-        recentPlaylist?.orderedEntries.compactMap(\.track) ?? []
     }
 
     private var newestAlbums: [Album] {
@@ -171,6 +177,8 @@ struct HomeView: View {
     }
 
     private func play(_ track: Track) {
+        let recentPlaylist = recentPlaylistForPlayback()
+        let recentTracks = recentPlaylist?.orderedEntries.compactMap(\.track) ?? []
         let sameSourceRecentTracks = recentTracks.filter { $0.source == track.source }
         let queue = sameSourceRecentTracks.contains(where: { $0.localID == track.localID })
             ? sameSourceRecentTracks
@@ -181,6 +189,26 @@ struct HomeView: View {
             context: modelContext,
             originPlaylist: queue.count > 1 ? recentPlaylist : nil
         )
+    }
+
+    private func recentPlaylistForPlayback() -> Playlist? {
+        var descriptor = FetchDescriptor<Playlist>(
+            predicate: #Predicate {
+                $0.ownershipRaw == "local"
+                    && $0.sourceRaw == "mock"
+                    && $0.kindRaw == "recentlyPlayed"
+            },
+            sortBy: [SortDescriptor(\Playlist.createdAt)]
+        )
+        descriptor.fetchLimit = 1
+        return try? modelContext.fetch(descriptor).first
+    }
+
+    private func captureRecentTrackSnapshot() {
+        guard recentTrackSnapshot == nil else { return }
+        recentTrackSnapshot = recentPlaylistForPlayback()?
+            .orderedEntries
+            .compactMap(\.track) ?? []
     }
 
     private func play(_ album: Album) {
@@ -237,12 +265,20 @@ struct HomeView: View {
         }
     }
 
-    private func playRecommendation(_ track: Track, source: CatalogSource) {
+    private func playRecommendationQueue(
+        source: CatalogSource,
+        tracks: [Track]
+    ) {
+        guard let first = tracks.first else { return }
+        let originTitle = HomeFeaturedRecommendation(
+            trackQueue: tracks,
+            source: source
+        ).queueOriginTitle
         player.play(
-            track,
-            in: recommendationState(for: source).tracks,
+            first,
+            in: tracks,
             context: modelContext,
-            originTitle: "\(source.displayName)推荐"
+            originTitle: originTitle
         )
     }
 

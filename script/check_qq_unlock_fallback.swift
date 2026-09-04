@@ -70,6 +70,13 @@ struct QQUnlockFallbackProbe {
     }
 
     private static func verifyFallbackPolicy() throws {
+        let unlockResolutionError = QQPlaybackFallbackPolicy.resolutionError(
+            source: .qq,
+            failedRoute: .unlock,
+            previousError: "permission",
+            currentError: "route"
+        )
+
         guard QQPlaybackFallbackPolicy.routes == [.official, .unlock],
         QQPlaybackFallbackPolicy.runtimeFallbackRoutes(
             source: .qq,
@@ -168,12 +175,8 @@ struct QQUnlockFallbackProbe {
             previousError: nil,
             currentError: "permission"
         ) == "permission",
-        QQPlaybackFallbackPolicy.resolutionError(
-            source: .qq,
-            failedRoute: .unlock,
-            previousError: "permission",
-            currentError: "route"
-        ) == "UnlockService 未找到可信的同版本音源",
+        unlockResolutionError == "未找到可信的同版本音源",
+        !unlockResolutionError.contains("UnlockService"),
         QQPlaybackFallbackPolicy.attachedTerminalError(
             source: .qq,
             resolvedRoute: .unlock,

@@ -29,6 +29,7 @@ struct ContentView: View {
     @State private var trackRowHoverState = TrackRowHoverState()
 #if os(macOS)
     @State private var macSearchFieldFrame = CGRect.zero
+    @State private var macColumnVisibility: NavigationSplitViewVisibility = .all
 #endif
 
     var body: some View {
@@ -96,6 +97,27 @@ struct ContentView: View {
                     .frame(minWidth: 980, minHeight: 550)
             } else {
                 splitShell
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .overlay(alignment: .bottom) {
+                        HStack(spacing: 0) {
+                            if macColumnVisibility != .detailOnly {
+                                Color.clear
+                                    .frame(width: MacLibraryLayout.sidebarWidth)
+                                    .allowsHitTesting(false)
+                            }
+
+                            MacMiniPlayerView()
+                                .frame(maxWidth: .infinity)
+
+                            if player.isInspectorPresented {
+                                Color.clear
+                                    .frame(width: MacLibraryLayout.inspectorWidth)
+                                    .allowsHitTesting(false)
+                            }
+                        }
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.bottom, MacLibraryLayout.miniPlayerBottomInset)
+                    }
             }
         }
     }
@@ -104,7 +126,7 @@ struct ContentView: View {
 
 #if os(macOS)
     private var splitShell: some View {
-        NavigationSplitView {
+        NavigationSplitView(columnVisibility: $macColumnVisibility) {
             SidebarView(selection: $selection)
                 .navigationSplitViewColumnWidth(MacLibraryLayout.sidebarWidth)
         } detail: {
@@ -132,10 +154,6 @@ struct ContentView: View {
                     }
                 }
             }
-            .overlay(alignment: .bottom, content: {
-                MacMiniPlayerView()
-                    .padding(.bottom, MacLibraryLayout.miniPlayerBottomInset)
-            })
             .overlay(alignment: .top) {
                 if showsSearchToolbar {
                     MacSearchSuggestionsOverlay(searchFieldFrame: macSearchFieldFrame)
@@ -143,7 +161,7 @@ struct ContentView: View {
             }
 
         }
-        .frame(minWidth: 720, minHeight: 550)
+        .frame(minWidth: 750, minHeight: 550)
         .inspector(isPresented: Bindable(player).isInspectorPresented) {
             Group {
                 switch player.inspector {

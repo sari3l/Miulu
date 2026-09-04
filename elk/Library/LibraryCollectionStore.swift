@@ -719,7 +719,9 @@ final class LibraryCollectionStore {
             delete(entry, from: playlist, in: context)
         }
         for (position, entry) in ordered.prefix(Self.recentLimit).enumerated() {
-            entry.position = position
+            if entry.position != position {
+                entry.position = position
+            }
         }
     }
 

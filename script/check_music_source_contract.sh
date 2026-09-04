@@ -25,9 +25,13 @@ reject_pattern() {
 }
 
 source_contract=elk/Services/MusicSourceService.swift
+account_store=elk/Accounts/MusicAccountStore.swift
+netease_service=elk/Services/Netease/NeteaseMusicService.swift
+netease_playback_policy=elk/Services/Netease/NeteasePlaybackAvailabilityPolicy.swift
 joox_service=elk/Services/Joox/JooxMusicService.swift
 joox_catalog_client=elk/Services/Joox/JooxCatalogClient.swift
 qq_service=elk/Services/QQMusic/QQMusicService.swift
+radio_view=elk/Features/Radio/Views/RadioView.swift
 music_models=elk/Models/MusicModels.swift
 artists_view=elk/Features/Library/Views/ArtistsView.swift
 artist_detail_view=elk/Features/Details/Views/ArtistDetailView.swift
@@ -42,6 +46,120 @@ require_pattern 'let catalogSources: \[CatalogSource\] = \[\.netease, \.qq, \.jo
 require_pattern 'let accountSources: \[CatalogSource\] = \[\.netease, \.qq\]' \
     "$source_contract" \
     'only NetEase and QQ may participate in account flows'
+
+require_pattern 'nonisolated struct MusicRadioStationSnapshot' \
+    "$source_contract" \
+    'radio stations must use provider-owned snapshots'
+require_pattern 'var id: String \{ "\\\(source\.rawValue\):radio:\\\(externalID\)" \}' \
+    "$source_contract" \
+    'radio station identity must preserve its provider id'
+require_pattern 'nonisolated struct MusicRadioSectionSnapshot' \
+    "$source_contract" \
+    'radio sections must preserve provider grouping'
+require_pattern 'var id: String \{ "\\\(source\.rawValue\):radio-section:\\\(externalID\)" \}' \
+    "$source_contract" \
+    'radio section identity must preserve its provider id'
+require_pattern 'nonisolated protocol MusicRadioService: Sendable' \
+    "$source_contract" \
+    'radio must remain independent from home recommendations'
+require_pattern 'func radioSections\(' \
+    "$source_contract" \
+    'radio services must expose station sections'
+require_pattern 'func radioTracks\(' \
+    "$source_contract" \
+    'radio services must expose station tracks'
+require_pattern 'func radioService\(' \
+    "$source_contract" \
+    'the source registry must expose radio capability'
+require_pattern 'case \.netease: netease as\? any MusicRadioService' \
+    "$source_contract" \
+    'NetEase must provide radio through its source service'
+require_pattern 'case \.qq: qq as\? any MusicRadioService' \
+    "$source_contract" \
+    'QQ must provide radio through its source service'
+
+require_pattern 'registry\.radioService\(for: source\)' \
+    "$account_store" \
+    'radio loading must route through the source registry'
+require_pattern 'service\.radioSections\(for: account\)' \
+    "$account_store" \
+    'radio sections must receive the matching optional account'
+require_pattern 'service\.radioTracks\(for: station, account: account\)' \
+    "$account_store" \
+    'radio tracks must preserve station and account scope'
+
+require_pattern 'MusicRadioService, MusicCategorizedSearchSourceService' \
+    "$netease_service" \
+    'NetEase must implement radio capability'
+require_pattern '/djradio/recommend/v1' \
+    "$netease_service" \
+    'NetEase stations must use the djradio recommendation endpoint'
+require_pattern '/dj/program/byradio' \
+    "$netease_service" \
+    'NetEase station playback must use the djradio program endpoint'
+require_pattern 'URLQueryItem\(name: "radioId"' \
+    "$netease_service" \
+    'NetEase program requests must preserve the station id'
+require_pattern 'NeteasePlaybackAvailabilityPolicy\.isRestrictedPreview' \
+    "$netease_service" \
+    'NetEase 30-second previews must be rejected before returning the official URL'
+require_pattern 'restrictedPreviewDurationMilliseconds: Int64 = 30_000' \
+    "$netease_playback_policy" \
+    'NetEase must classify the 30-second response as a restricted preview'
+require_pattern 'restrictedPreviewToleranceMilliseconds: Int64 = 1_000' \
+    "$netease_playback_policy" \
+    'NetEase restricted-preview detection must allow provider timing drift'
+require_pattern 'hasFreeTrialInfo: item\.freeTrialInfo != nil' \
+    "$netease_service" \
+    'NetEase must honor the provider free-trial marker when rejecting previews'
+require_pattern 'expectedDuration: request\.duration' \
+    "$netease_service" \
+    'NetEase preview fallback must compare the response with the catalog duration'
+
+netease_playback_routes="$({
+    awk '
+        /private func playbackRoutes\(for source: CatalogSource\)/ { in_function = 1; next }
+        in_function && /case \.netease:/ {
+            getline
+            gsub(/^[[:space:]]+|[[:space:]]+$/, "")
+            print
+            exit
+        }
+    ' "$player_controller"
+} )"
+if [[ "$netease_playback_routes" != '[.official, .unlock]' ]]; then
+    echo 'contract failed: NetEase playback must fall back from official to unlock' >&2
+    exit 1
+fi
+
+require_pattern 'MusicSearchSuggestionSourceService, MusicRadioService' \
+    "$qq_service" \
+    'QQ Music must implement radio capability'
+require_pattern 'module: "pf\.radiosvr"' \
+    "$qq_service" \
+    'QQ Music station lists must use pf.radiosvr'
+require_pattern 'method: "GetRadiolist"' \
+    "$qq_service" \
+    'QQ Music station lists must use GetRadiolist'
+require_pattern 'module: "music\.radioProxy\.MbTrackRadioSvr"' \
+    "$qq_service" \
+    'QQ Music station playback must use the radio proxy module'
+require_pattern 'method: "get_radio_track"' \
+    "$qq_service" \
+    'QQ Music station playback must use get_radio_track'
+require_pattern 'let tracks = mapSearchTracks\(rawTracks\)' \
+    "$qq_service" \
+    'QQ Music radio tracks must use canonical track mapping'
+
+reject_pattern 'homeRecommendations\(' \
+    "$radio_view" \
+    'radio must not reuse home recommendation data'
+require_pattern 'radioSections\(' \
+    "$radio_view" \
+    'radio UI must load the dedicated radio catalogue'
+require_pattern 'radioTracks\(' \
+    "$radio_view" \
+    'radio playback must load the selected station'
 
 require_pattern 'actor JooxMusicService: MusicCatalogDetailService' \
     "$joox_service" \
@@ -352,5 +470,7 @@ require_pattern '\.environment\(library\)' \
     'the shared library store must be injected into the SwiftUI environment'
 
 "$project_root/script/check_qq_unlock_fallback.sh"
+"$project_root/script/check_netease_unlock_fallback.sh"
+"$project_root/script/check_unlock_failure_playback.sh"
 
-echo 'Music source contract verified: QQ song-level playback failures use metadata-matched unlock and pyncmd maps only netease/joox'
+echo 'Music source contract verified: restricted NetEase previews and QQ song-level failures use unlock, and pyncmd maps only netease/joox'
