@@ -57,6 +57,11 @@ struct QueueInspectorView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(PlayerController.self) private var player
     @Environment(MusicAccountStore.self) private var accounts
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var idleScrollTrigger = 0
+    @State private var isUserScrolling = false
+    @State private var upcomingRowHeight: CGFloat = 48
+    @State private var upcomingHeaderHeight: CGFloat = 0
     @Query(sort: \Playlist.name) private var playlists: [Playlist]
 
     init(
@@ -75,65 +80,136 @@ struct QueueInspectorView: View {
             Divider()
                 .overlay(dividerColor)
 
-            ScrollView {
-                LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
-                    if !hasVisibleSections {
-                        ContentUnavailableView(
-                            "播放队列为空",
-                            systemImage: "music.note.list",
-                            description: Text("从歌曲列表中选择一首歌曲开始播放。")
-                        )
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 28)
-                    }
-
-                    if !player.sessionPlaybackHistory.isEmpty {
-                        Section {
-                            ForEach(player.sessionPlaybackHistory) { event in
-                                queueRow(event.track, placement: .history)
+            GeometryReader { geometry in
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
+                            if !hasVisibleSections {
+                                ContentUnavailableView(
+                                    "播放队列为空",
+                                    systemImage: "music.note.list",
+                                    description: Text("从歌曲列表中选择一首歌曲开始播放。")
+                                )
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 28)
                             }
-                        } header: {
-                            sectionHeader("历史播放") {
-                                player.clearPlaybackHistory()
+
+                            if !player.sessionPlaybackHistory.isEmpty {
+                                Section {
+                                    ForEach(player.sessionPlaybackHistory) { event in
+                                        queueRow(event.track, placement: .history)
+                                    }
+                                } header: {
+                                    sectionHeader("历史播放") {
+                                        player.clearPlaybackHistory()
+                                    }
+                                }
+                            }
+
+                            if !player.upcoming.isEmpty {
+                                Section {
+                                    ForEach(player.upcoming) { track in
+                                        queueRow(track, placement: .upcoming)
+                                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
+                                                upcomingRowHeight = $0
+                                            }
+                                    }
+                                } header: {
+                                    sectionHeader(
+                                        "继续播放",
+                                        subtitle: "来自：\(player.queueOriginTitle)"
+                                    ) {
+                                        player.clearUpcoming()
+                                    }
+                                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
+                                        upcomingHeaderHeight = $0
+                                    }
+                                }
+                                .id(QueueScrollTarget.upcoming)
+                            }
+
+                            if player.isAutoplayEnabled {
+                                Section {
+                                    autoplayContent
+                                } header: {
+                                    sectionHeader(
+                                        QueuePanelMode.autoplay.title,
+                                        subtitle: QueuePanelMode.autoplay.subtitle
+                                    )
+                                }
                             }
                         }
                     }
-
-                    if !player.upcoming.isEmpty {
-                        Section {
-                            ForEach(player.upcoming) { track in
-                                queueRow(track, placement: .upcoming)
+                    .scrollIndicators(.hidden)
+                    .contentMargins(.horizontal, 0, for: .scrollContent)
+                    // Leave enough room to hide history even with only one upcoming song.
+                    .contentMargins(
+                        .bottom,
+                        player.upcoming.isEmpty ? 16 : max(
+                            16, geometry.size.height
+                                - CGFloat(player.upcoming.count) * upcomingRowHeight
+                                - upcomingHeaderHeight
+                        ),
+                        for: .scrollContent
+                    )
+                    .onScrollPhaseChange { _, phase in
+                        switch phase {
+                        case .tracking, .interacting, .decelerating:
+                            isUserScrolling = true
+                            idleScrollTrigger &+= 1
+                        case .idle:
+                            if isUserScrolling {
+                                isUserScrolling = false
+                                idleScrollTrigger &+= 1
                             }
-                        } header: {
-                            sectionHeader(
-                                "继续播放",
-                                subtitle: "来自：\(player.queueOriginTitle)"
-                            ) {
-                                player.clearUpcoming()
-                            }
+                        case .animating:
+                            break
                         }
                     }
-
-                    if player.isAutoplayEnabled {
-                        Section {
-                            autoplayContent
-                        } header: {
-                            sectionHeader(
-                                QueuePanelMode.autoplay.title,
-                                subtitle: QueuePanelMode.autoplay.subtitle
-                            )
-                        }
+                    .onChange(of: player.upcoming.first?.localID) { _, _ in
+                        idleScrollTrigger &+= 1
+                    }
+                    .task(id: idleScrollTrigger) {
+                        await scrollToUpcomingAfterIdle(using: proxy)
                     }
                 }
             }
-            .scrollIndicators(.hidden)
-            .contentMargins(.horizontal, 0, for: .scrollContent)
-            .contentMargins(.bottom, 16, for: .scrollContent)
+        }
+        .simultaneousGesture(TapGesture().onEnded {
+            idleScrollTrigger &+= 1
+        })
+        .onContinuousHover { phase in
+            if case .active = phase {
+                idleScrollTrigger &+= 1
+            }
         }
         .background {
             panelBackground
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    }
+
+    private nonisolated enum QueueScrollTarget: Hashable {
+        case upcoming
+    }
+
+    @MainActor
+    private func scrollToUpcomingAfterIdle(using proxy: ScrollViewProxy) async {
+        let trigger = idleScrollTrigger
+        guard !isUserScrolling else { return }
+        do {
+            try await Task.sleep(for: .seconds(3))
+        } catch {
+            return
+        }
+        // Read the live queue after waiting; playback may have advanced meanwhile.
+        guard !Task.isCancelled,
+              trigger == idleScrollTrigger,
+              !isUserScrolling,
+              !player.upcoming.isEmpty else { return }
+        withAnimation(reduceMotion ? nil : .smooth(duration: 0.48, extraBounce: 0)) {
+            proxy.scrollTo(QueueScrollTarget.upcoming, anchor: .top)
+        }
     }
 
     private var hasVisibleSections: Bool {
@@ -396,7 +472,7 @@ private struct InspectorQueueRow: View {
         .frame(maxWidth: .infinity, minHeight: 48)
         .padding(.horizontal, 16)
         .contentShape(Rectangle())
-        .contextMenu { actionsMenu }
+        .unhighlightedContextMenu { actionsMenu }
         .alert("操作失败", isPresented: $isShowingError) {
             Button("好", role: .cancel) {}
         } message: {

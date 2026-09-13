@@ -23,7 +23,7 @@ struct LibraryPlayablePlaylistCard: View {
             playbackAction: playbackAction,
             navigationAccessibilityLabel: "打开播放列表\(playlist.name)"
         )
-        .contextMenu {
+        .unhighlightedContextMenu {
             Button(action: playbackAction) {
                 Label(
                     isCurrent && player.isPlaying ? "暂停" : "播放",

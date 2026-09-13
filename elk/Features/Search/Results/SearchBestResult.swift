@@ -84,7 +84,7 @@ struct BestSearchResultCard: View {
         .frame(maxWidth: .infinity, minHeight: 78, maxHeight: 78)
         .contentShape(.rect(cornerRadius: 10))
         .onHover { isHovering = $0 }
-        .contextMenu { menuActions }
+        .unhighlightedContextMenu { menuActions }
         .buttonStyle(.plain)
         .alert("操作失败", isPresented: $isShowingError) {
             Button("好", role: .cancel) {}

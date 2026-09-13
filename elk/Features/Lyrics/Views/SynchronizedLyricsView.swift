@@ -119,6 +119,7 @@ private struct LyricsDocumentView: View {
 }
 
 private struct TimedLyricsView: View {
+    @Environment(PlayerController.self) private var player
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var nowPlayingScrollTargetID: LyricsLine.ID?
     @State private var rowMotion = LyricsRowMotion()
@@ -349,7 +350,7 @@ private struct TimedLyricsView: View {
             nowPlayingScrollTargetID = targetID
         }
 
-        guard let latestID = activeLineID,
+        guard let latestID = player.activeLyricsLineID,
               latestID != targetID else { return }
         beginCatchUpScroll()
         withAnimation(LyricsScrollBehavior.nowPlayingScrollAnimation) {
@@ -384,9 +385,10 @@ private struct TimedLyricsView: View {
             scrollInspector(to: targetID, using: proxy, animated: false)
         }
 
-        guard activeLineID != targetID else { return }
+        let latestID = player.activeLyricsLineID
+        guard latestID != targetID else { return }
         beginCatchUpScroll()
-        scrollInspector(to: activeLineID, using: proxy, animated: true)
+        scrollInspector(to: latestID, using: proxy, animated: true)
     }
 
     private func beginCatchUpScroll() {
@@ -444,19 +446,21 @@ private struct TimedLyricsView: View {
     @MainActor
     private func resumeNowPlayingAfterManualBrowse() async {
         guard await waitForManualBrowseResume() else { return }
-        guard let activeLineID else { return }
+        // The view's activeLineID is a snapshot from before the suspension.
+        // Read the live player so resuming goes straight to the current line.
+        guard let latestID = player.activeLyricsLineID else { return }
         beginCatchUpScroll()
         withAnimation(LyricsScrollBehavior.nowPlayingScrollAnimation) {
-            nowPlayingScrollTargetID = activeLineID
+            nowPlayingScrollTargetID = latestID
         }
     }
 
     @MainActor
     private func resumeInspectorAfterManualBrowse(using proxy: ScrollViewProxy) async {
         guard await waitForManualBrowseResume() else { return }
-        guard activeLineID != nil else { return }
+        guard let latestID = player.activeLyricsLineID else { return }
         beginCatchUpScroll()
-        scrollInspector(to: activeLineID, using: proxy, animated: true)
+        scrollInspector(to: latestID, using: proxy, animated: true)
     }
 
     @MainActor

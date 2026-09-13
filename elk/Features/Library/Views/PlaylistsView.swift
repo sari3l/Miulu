@@ -37,7 +37,7 @@ struct PlaylistsView: View {
             LazyVGrid(columns: columns, alignment: .leading, spacing: 24) {
                 ForEach(displayedPlaylists) { playlist in
                     LibraryPlayablePlaylistCard(playlist: playlist)
-                    .contextMenu {
+                    .unhighlightedContextMenu {
                         Button {
                             playbackAction(for: playlist)
                         } label: {

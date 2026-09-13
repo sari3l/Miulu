@@ -108,7 +108,7 @@ struct TrackRow: View {
         .onDisappear {
             hoverState.clearHovered(hoverID)
         }
-        .contextMenu { contextMenu }
+        .unhighlightedContextMenu { contextMenu }
         .alert("操作失败", isPresented: $isShowingError) {
             Button("好", role: .cancel) {}
         } message: {
