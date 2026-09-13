@@ -50,15 +50,15 @@ struct SidebarView: View {
 
                     ForEach(localPlaylists) { playlist in
                         Label(playlist.name, systemImage: "music.note.list")
-                            .tag(SidebarItem.playlist(playlist.localID))
-                            .transition(SidebarDisclosureMotion.itemTransition)
-                            .contextMenu {
+                            .unhighlightedContextMenu {
                                 if canDelete(playlist) {
                                     Button("删除播放列表", systemImage: "trash", role: .destructive) {
                                         delete(playlist)
                                     }
                                 }
                             }
+                            .tag(SidebarItem.playlist(playlist.localID))
+                            .transition(SidebarDisclosureMotion.itemTransition)
                     }
                 }
             } header: {

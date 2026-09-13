@@ -184,7 +184,7 @@ final class PlayerController {
             refreshSystemMediaControls()
         }
     }
-    private var currentOccurrenceDidStart = false
+    private var currentOccurrenceWasRequested = false
 
     var isUsingUnlock: Bool { activePlaybackRoute == .unlock }
 
@@ -703,6 +703,9 @@ final class PlayerController {
 
     private func startPlayback() {
         guard let track = currentTrack else { return }
+        // A requested occurrence belongs in session history even if the user
+        // skips it before asynchronous source resolution finishes.
+        currentOccurrenceWasRequested = true
         cancelQualitySwitch()
         resolveTask?.cancel()
         resolveGeneration += 1
@@ -1540,19 +1543,19 @@ final class PlayerController {
             }
             return
         }
-        if let outgoingTrack = currentTrack, currentOccurrenceDidStart {
+        if let outgoingTrack = currentTrack, currentOccurrenceWasRequested {
             sessionPlaybackHistory.append(
                 SessionPlaybackHistoryEvent(track: outgoingTrack)
             )
         }
         currentTime = 0
         currentTrack = track
-        currentOccurrenceDidStart = false
+        currentOccurrenceWasRequested = false
     }
 
     private func playEngine() {
         guard currentTrack != nil else { return }
-        currentOccurrenceDidStart = true
+        currentOccurrenceWasRequested = true
         engine.play()
     }
 
