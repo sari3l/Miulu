@@ -95,7 +95,7 @@ struct ArtistDetailView: View {
             .navigationTitle(artist.name)
             .toolbar {
 #if os(macOS)
-                ToolbarItem(placement: .principal) { Text("") }
+                ToolbarSpacer(.flexible, placement: .principal)
                     .hidden()
 #endif
                 ToolbarSpacer(.flexible, placement: .primaryAction)
