@@ -10,9 +10,7 @@ struct SearchView: View {
         Group {
             if let source = search.activeSource {
                 if search.submittedQuery.isEmpty {
-                    CenteredContentState {
-                        SourceSearchPrompt(source: source)
-                    }
+                    SearchLandingView(source: source)
                 } else {
                     ScrollView {
                         SearchResultsContent(
@@ -442,17 +440,5 @@ private struct SearchSourceLogo: View {
             }
         }
         .accessibilityHidden(true)
-    }
-}
-
-private struct SourceSearchPrompt: View {
-    let source: CatalogSource
-
-    var body: some View {
-        ContentUnavailableView(
-            "搜索\(source.displayName)",
-            systemImage: source.systemImage,
-            description: Text("输入歌曲、艺人或歌词关键词，选择提示或按回车开始搜索")
-        )
     }
 }

@@ -119,7 +119,18 @@ struct CatalogArtistDetailView: View {
         .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
 #endif
         .navigationTitle(artist.name)
+            .toolbar {
+#if os(macOS)
+                ToolbarItem(placement: .principal) { Text("") }
+                    .hidden()
+#endif
+                ToolbarSpacer(.flexible, placement: .primaryAction)
+                ToolbarItem(placement: .primaryAction) {
+                    CatalogFavoriteButton(target: .artist(artist), tracks: matchingTracks)
+                }
+            }
         .task(id: artist.id) {
+            search.recordRecentResult(.artist(artist))
             await reload()
         }
         .onDisappear {

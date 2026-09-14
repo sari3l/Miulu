@@ -16,7 +16,67 @@ nonisolated struct SearchSuggestionLoadRequest: Hashable, Sendable {
 @Observable
 @MainActor
 final class SearchState {
-    var text = ""
+    var text = "" {
+        didSet {
+            if Self.normalized(text).isEmpty, !submittedQuery.isEmpty {
+                submittedQuery = ""
+                clearRemoteResults()
+            }
+        }
+    }
+    private(set) var recentResultCards: [String: [String: BestSearchResult]]
+
+    func recentResult(for query: String) -> BestSearchResult? {
+        guard let activeSource else { return nil }
+        return recentResultCards[activeSource.rawValue]?[query]
+    }
+
+    func recordRecentResult(_ item: BestSearchResult) {
+        guard !submittedQuery.isEmpty, let activeSource else { return }
+        let source: CatalogSource
+        switch item {
+        case .artist(let artist): source = artist.source
+        case .album(let album): source = album.source
+        case .track(let track): source = track.source
+        }
+        guard source == activeSource else { return }
+        recentResultCards[source.rawValue, default: [:]][submittedQuery] = item
+        let retained = Set(activeRecentQueries)
+        recentResultCards[source.rawValue] = recentResultCards[source.rawValue]?.filter { retained.contains($0.key) }
+        persistRecentResultCards()
+    }
+
+    private func persistRecentResultCards() {
+        if let data = try? JSONEncoder().encode(recentResultCards) {
+            defaults.set(data, forKey: "search.recentResultCards")
+        }
+    }
+
+    private(set) var recentQueries: [String: [String]]
+    @ObservationIgnored private let defaults: UserDefaults
+
+    var activeRecentQueries: [String] {
+        guard let activeSource else { return [] }
+        return recentQueries[activeSource.rawValue] ?? []
+    }
+
+    func publicPlaylistTracks(for playlist: MusicPlaylistSnapshot) async throws -> [MusicTrackSnapshot] {
+        guard let service = catalog.registry.catalogService(for: playlist.source) as? any MusicPublicPlaylistSourceService else {
+            throw MusicServiceError.sourceUnavailable
+        }
+        let tracks = try await service.publicPlaylistTracks(id: playlist.externalID)
+        try Task.checkCancellation()
+        guard tracks.allSatisfy({ $0.source == playlist.source }) else { throw MusicServiceError.invalidResponse }
+        return tracks
+    }
+
+    func clearRecentSearches() {
+        guard let activeSource else { return }
+        recentQueries[activeSource.rawValue] = []
+        recentResultCards[activeSource.rawValue] = [:]
+        persistRecentResultCards()
+        defaults.set(recentQueries, forKey: "search.recentQueries")
+    }
     private(set) var submittedQuery = ""
     var selectedSource: CatalogSource?
     private(set) var suggestions: [MusicSearchSuggestion] = []
@@ -44,7 +104,11 @@ final class SearchState {
     @ObservationIgnored private var loadingSuggestionRequest: SearchSuggestionLoadRequest?
     @ObservationIgnored private var loadingSuggestionID: UUID?
 
-    init(catalog: MusicCatalogService) {
+    init(catalog: MusicCatalogService, defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        self.recentResultCards = defaults.data(forKey: "search.recentResultCards")
+            .flatMap { try? JSONDecoder().decode([String: [String: BestSearchResult]].self, from: $0) } ?? [:]
+        self.recentQueries = defaults.dictionary(forKey: "search.recentQueries") as? [String: [String]] ?? [:]
         self.catalog = catalog
         self.searchableSources = catalog.availableSources
         self.selectedSource = Self.orderedRemoteSources(catalog.availableSources).first
@@ -93,6 +157,12 @@ final class SearchState {
     func submitSearch(_ query: String? = nil) {
         let normalizedQuery = Self.normalized(query ?? text)
         text = normalizedQuery
+        if !normalizedQuery.isEmpty, let activeSource {
+            var entries = activeRecentQueries.filter { $0.localizedCaseInsensitiveCompare(normalizedQuery) != .orderedSame }
+            entries.insert(normalizedQuery, at: 0)
+            recentQueries[activeSource.rawValue] = Array(entries.prefix(20))
+            defaults.set(recentQueries, forKey: "search.recentQueries")
+        }
 
         let isSameQuery = normalizedQuery == submittedQuery
         if isSameQuery {

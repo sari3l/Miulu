@@ -93,6 +93,16 @@ struct ArtistDetailView: View {
             .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
 #endif
             .navigationTitle(artist.name)
+            .toolbar {
+#if os(macOS)
+                ToolbarItem(placement: .principal) { Text("") }
+                    .hidden()
+#endif
+                ToolbarSpacer(.flexible, placement: .primaryAction)
+                ToolbarItem(placement: .primaryAction) {
+                    CatalogFavoriteButton(target: .artist(MusicArtistSnapshot(source: artist.source, providerID: artist.providerID, name: artist.name, artworkURL: artist.artworkURL)))
+                }
+            }
 #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
 #endif

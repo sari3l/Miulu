@@ -2,7 +2,16 @@ import SwiftUI
 import SwiftData
 
 struct LibraryHomeView: View {
-    @Query(sort: \Album.addedAt, order: .reverse) private var albums: [Album]
+    @Query private var entries: [PlaylistEntry]
+    @Environment(LibraryCollectionStore.self) private var collectionStore
+    @Environment(\.modelContext) private var context
+    @State private var searchText = ""
+    private var albums: [LibraryAlbumGroup] {
+        let library = collectionStore.snapshotCache.snapshot(entries: entries, context: context)
+        return library.recentlyAddedAlbums.filter {
+            searchText.isEmpty || $0.title.localizedStandardContains(searchText)
+        }
+    }
 #if !os(macOS)
     @State private var isShowingAccounts = false
 #endif
@@ -26,17 +35,17 @@ struct LibraryHomeView: View {
 
             Section("最近添加") {
                 ForEach(albums.prefix(8)) { album in
-                    NavigationLink(value: Route.album(album.localID)) {
+                    NavigationLink(value: Route.libraryAlbum(album.id)) {
                         HStack(spacing: 12) {
                             ArtworkView(
-                                seed: albumArtworkSeed(album),
-                                url: album.pictureID,
+                                seed: album.id,
+                                url: album.artworkURL,
                                 cornerRadius: 6,
                                 targetSize: 50
                             )
                             .frame(width: 50, height: 50)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(album.name)
+                                Text(album.title)
                                 Text(album.artistName)
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
@@ -47,6 +56,8 @@ struct LibraryHomeView: View {
             }
         }
         .navigationTitle("资料库")
+        .librarySearch($searchText, prompt: "在资料库中查找")
+        .loadLibraryPlaylists()
 #if !os(macOS)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {

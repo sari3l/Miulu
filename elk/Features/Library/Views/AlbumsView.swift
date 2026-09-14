@@ -2,19 +2,72 @@ import SwiftUI
 import SwiftData
 
 struct AlbumsView: View {
-    @Query(filter: #Predicate<Album> { $0.isInLibrary == true }, sort: \Album.name)
-    private var albums: [Album]
+    @Query private var entries: [PlaylistEntry]
+    @Environment(LibraryCollectionStore.self) private var collectionStore
+    @Query private var albumRecords: [LocalAlbumRecord]
+    @State private var errorMessage: String?
+    @State private var searchText = ""
+    @Environment(PlayerController.self) private var player
+    @Environment(\.modelContext) private var context
+
+    private var albums: [LibraryAlbumGroup] {
+        collectionStore.snapshotCache.snapshot(entries: entries, context: context).albums.filter {
+            searchText.isEmpty || $0.title.localizedStandardContains(searchText)
+                || $0.artistName.localizedStandardContains(searchText)
+        }
+    }
 
     var body: some View {
+        let albums = albums
+        let records = Dictionary(albumRecords.map { ($0.matchKey, $0) }, uniquingKeysWith: { first, _ in first })
         ScrollView {
             ResponsiveMediaGrid(items: albums) { album in
-                LibraryPlayableAlbumCard(
-                    album: album,
-                    subtitle: album.artistName
+                PlayableMediaCard(
+                    title: album.title, subtitle: album.artistName, seed: album.id,
+                    url: album.artworkURL,
+                    favorite: (album.album?.localRecord ?? records["library-group:" + album.id]).map { record in
+                        Binding(get: { record.isFavorite }, set: { record.isFavorite = $0 })
+                    }, navigationValue: Route.libraryAlbum(album.id),
+                    playbackState: isCurrent(album) ? (player.isPlaying ? .playing : .paused) : .idle,
+                    playbackAction: {
+                        if isCurrent(album) {
+                            player.toggle()
+                            return
+                        }
+                        guard let first = album.tracks.first else { return }
+                        player.play(first, in: album.tracks, context: context,
+                                    originAlbum: album.album, originTitle: album.title)
+                    }, navigationAccessibilityLabel: "查看已收藏专辑\(album.title)"
                 )
+
             }
             .padding(20)
         }
+        .overlay {
+            if albums.isEmpty {
+                ContentUnavailableView("没有匹配的专辑", systemImage: "square.stack",
+                                       description: Text("歌单中歌曲所属的专辑会显示在这里。"))
+            }
+        }
         .navigationTitle("专辑")
+        .librarySearch($searchText, prompt: "在专辑中查找")
+        .loadLibraryPlaylists()
+        .task(id: albums.map(\.id)) {
+            do {
+                for album in albums where album.album?.localRecord == nil {
+                    _ = try LocalLibraryIdentityStore.albumRecord(for: album, in: context)
+                }
+            } catch { errorMessage = error.localizedDescription }
+        }
+        .alert("收藏状态加载失败", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
+            Button("好") { errorMessage = nil }
+        } message: { Text(errorMessage ?? "") }
     }
+    private func isCurrent(_ album: LibraryAlbumGroup) -> Bool {
+        guard let current = player.currentTrack,
+              album.tracks.contains(where: { $0.libraryIdentity == current.libraryIdentity }),
+              let origin = player.queueOriginAlbumLocalID else { return false }
+        return album.tracks.contains { ($0.album?.localRecord?.variants ?? [$0.album].compactMap { $0 }).contains { $0.localID == origin } }
+    }
+
 }

@@ -43,8 +43,11 @@ enum Route: Hashable {
     case libraryPlaylists
     case libraryArtists
     case libraryAlbums
+    case libraryAlbum(String)
     case librarySongs
     case recentlyAdded
+    case searchPlaylist(MusicPlaylistSnapshot)
+    case searchCategory(SearchBrowseCategory)
     case catalogArtist(MusicArtistSnapshot)
     case catalogAlbum(MusicAlbumSnapshot)
     case catalogSongs(CatalogQueryRoute)
@@ -84,12 +87,18 @@ extension View {
                 PlaylistsView()
             case .libraryArtists:
                 ArtistsView()
+            case .libraryAlbum(let id):
+                LibraryAlbumDetailView(albumID: id)
             case .libraryAlbums:
                 AlbumsView()
             case .librarySongs:
                 SongsView()
             case .recentlyAdded:
                 RecentlyAddedView()
+            case .searchPlaylist(let playlist):
+                HomeRemotePlaylistDetailView(playlist: playlist, isPublicCatalog: true)
+            case .searchCategory(let category):
+                SearchCategoryView(category: category)
             case .catalogArtist(let artist):
                 CatalogArtistDetailView(artist: artist)
             case .catalogAlbum(let album):

@@ -21,7 +21,7 @@ struct PlaylistTrackLayout: Equatable {
     }
 
     var showsAlbumColumn: Bool { content == .regular }
-    var showsSourceColumn: Bool { ownership == .local }
+    var showsSourceColumn: Bool { ownership == .local && content != .album }
     var usesAlbumSubtitle: Bool { content == .favorites }
 }
 
