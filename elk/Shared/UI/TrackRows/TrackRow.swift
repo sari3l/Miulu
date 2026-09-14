@@ -219,6 +219,19 @@ struct TrackRow: View {
             )
         }
 
+        if track.playbackVariants.count > 1 {
+            Menu("使用来源播放") {
+                ForEach(track.playbackVariants) { variant in
+                    Button(variant.source.displayName) {
+                        let queue = (playbackQueue.isEmpty ? [track] : playbackQueue).map {
+                            $0.libraryIdentity == track.libraryIdentity ? variant : $0
+                        }
+                        player.play(variant, in: queue, context: modelContext, originTitle: playbackQueueTitle)
+                    }
+                }
+            }
+        }
+
         Button(action: playNext) {
             Label("下一首播放", systemImage: "text.line.first.and.arrowtriangle.forward")
         }

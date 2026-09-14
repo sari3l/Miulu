@@ -34,6 +34,15 @@ final class LibraryCollectionStore {
         }
     }
 
+    @ObservationIgnored let snapshotCache = PlaylistLibraryCache()
+    @ObservationIgnored private weak var reconciledContext: ModelContext?
+
+    func prepareLibrary(in context: ModelContext) throws {
+        guard reconciledContext !== context else { return }
+        try LocalLibraryIdentityStore.reconcile(in: context)
+        reconciledContext = context
+    }
+
     @ObservationIgnored private let registry: MusicSourceRegistry
     @ObservationIgnored private var lastAutomaticAccountSyncFingerprint: Set<String>?
     @ObservationIgnored private var accountSyncGeneration: UInt64 = 0
@@ -41,6 +50,7 @@ final class LibraryCollectionStore {
     @ObservationIgnored private var automaticAccountSyncFingerprint: Set<String>?
     @ObservationIgnored private var automaticallyAttemptedPlaylistIDs: Set<UUID> = []
     @ObservationIgnored private var refreshingPlaylistIDs: Set<UUID> = []
+    @ObservationIgnored private var loadingArtistArtworkIDs: Set<UUID> = []
 
     private static let favoritesProviderID = "elk-system-favorites"
     private static let recentProviderID = "elk-system-recently-played"
@@ -106,7 +116,7 @@ final class LibraryCollectionStore {
     }
 
     func isFavorite(_ track: Track, in context: ModelContext) throws -> Bool {
-        contains(track, in: try favoritesPlaylist(in: context))
+        track.isFavorite
     }
 
     func toggleFavorite(_ track: Track, in context: ModelContext) throws {
@@ -119,12 +129,14 @@ final class LibraryCollectionStore {
             from: try context.fetch(FetchDescriptor<Playlist>()),
             in: context
         )
-        if let entry = entries(for: track, in: favorites).first {
-            delete(entry, from: favorites, in: context)
+        let favoriteEntries = track.playbackVariants.flatMap { entries(for: $0, in: favorites) }
+        if !favoriteEntries.isEmpty {
+            for entry in favoriteEntries { delete(entry, from: favorites, in: context) }
         } else {
             append(track, to: favorites, in: context)
         }
         normalize(favorites, in: context)
+        try LocalLibraryIdentityStore.reconcile(in: context)
         try context.save()
     }
 
@@ -167,6 +179,7 @@ final class LibraryCollectionStore {
         }
         entry.addedAt = playedAt
         entry.lastPlayedAt = playedAt
+        track.playCount += 1
         trimAndNormalizeRecent(recent, prioritizing: entry, in: context)
         try context.save()
         return recent
@@ -283,6 +296,7 @@ final class LibraryCollectionStore {
 
         append(track, to: playlist, in: context)
         normalize(playlist, in: context)
+        try LocalLibraryIdentityStore.reconcile(in: context)
         if playlist.ownership == .account {
             playlist.remoteTrackCount = playlist.entries.count
         }
@@ -581,6 +595,7 @@ final class LibraryCollectionStore {
 
         playlist.remoteTrackCount = imported.count
         playlist.lastSyncedAt = .now
+        try LocalLibraryIdentityStore.reconcile(in: context)
         try context.save()
     }
 
@@ -723,6 +738,39 @@ final class LibraryCollectionStore {
                 entry.position = position
             }
         }
+    }
+
+    func loadArtistArtwork(_ record: LocalArtistRecord, context: ModelContext) async {
+        guard record.artworkURL == nil,
+              !loadingArtistArtworkIDs.contains(record.localID),
+              record.artworkCheckedAt.map({ Date.now.timeIntervalSince($0) > 3600 }) ?? true else { return }
+        loadingArtistArtworkIDs.insert(record.localID)
+        defer { loadingArtistArtworkIDs.remove(record.localID) }
+        for variant in record.variants {
+            guard !Task.isCancelled else { return }
+            if let url = variant.artworkURL {
+                record.artworkURL = url
+                record.artworkSourceRaw = variant.sourceRaw
+                record.artworkProviderID = variant.providerID
+                break
+            }
+            guard variant.source != .mock,
+                  !variant.providerID.hasPrefix("search-track:") else { continue }
+            let pages = await MusicCatalogService(registry: registry).search(
+                variant.name, sources: [variant.source], limit: 20
+            )
+            guard !Task.isCancelled else { return }
+            if let match = pages.flatMap(\.artists).first(where: {
+                $0.source == variant.source && $0.providerID == variant.providerID && $0.artworkURL != nil
+            }) {
+                record.artworkURL = match.artworkURL
+                record.artworkSourceRaw = match.source.rawValue
+                record.artworkProviderID = match.providerID
+                break
+            }
+        }
+        record.artworkCheckedAt = .now
+        try? context.save()
     }
 
     private func accountPlaylistService(

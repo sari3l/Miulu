@@ -128,7 +128,18 @@ struct CatalogAlbumDetailView: View {
             }
         }
         .navigationTitle(album.title)
+            .toolbar {
+#if os(macOS)
+                ToolbarItem(placement: .principal) { Text("") }
+                    .hidden()
+#endif
+                ToolbarSpacer(.flexible, placement: .primaryAction)
+                ToolbarItem(placement: .primaryAction) {
+                    CatalogFavoriteButton(target: .album(album), tracks: tracks)
+                }
+            }
         .task(id: album.id) {
+            search.recordRecentResult(.album(album))
             await reload()
         }
         .onDisappear {

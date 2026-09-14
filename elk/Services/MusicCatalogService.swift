@@ -15,7 +15,7 @@ nonisolated struct CatalogEntityID: Codable, Hashable, Sendable {
     let providerID: String
 }
 
-nonisolated struct MusicArtistSnapshot: Identifiable, Hashable, Sendable {
+nonisolated struct MusicArtistSnapshot: Identifiable, Hashable, Codable, Sendable {
     let id: CatalogEntityID
     let name: String
     let artworkURL: String?
@@ -35,7 +35,7 @@ nonisolated struct MusicArtistSnapshot: Identifiable, Hashable, Sendable {
     var providerID: String { id.providerID }
 }
 
-nonisolated struct MusicAlbumSnapshot: Identifiable, Hashable, Sendable {
+nonisolated struct MusicAlbumSnapshot: Identifiable, Hashable, Codable, Sendable {
     let id: CatalogEntityID
     let title: String
     let artists: [MusicArtistSnapshot]
@@ -59,7 +59,7 @@ nonisolated struct MusicAlbumSnapshot: Identifiable, Hashable, Sendable {
     var artistNames: [String] { artists.map(\.name) }
 }
 
-nonisolated struct MusicTrackSnapshot: Identifiable, Hashable, Sendable {
+nonisolated struct MusicTrackSnapshot: Identifiable, Hashable, Codable, Sendable {
     let source: CatalogSource
     let catalogID: String
     let playbackID: String

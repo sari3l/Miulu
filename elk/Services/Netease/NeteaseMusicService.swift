@@ -7,7 +7,7 @@ import Foundation
 /// are persisted, exclusively through the source-specific Keychain entry.
 actor NeteaseMusicService: MusicSourceService, MusicHomeRecommendationService,
     MusicRadioService, MusicCategorizedSearchSourceService,
-    MusicSearchSuggestionSourceService
+    MusicSearchSuggestionSourceService, MusicPublicPlaylistSourceService
 {
     static let shared = NeteaseMusicService()
 
@@ -1150,12 +1150,20 @@ actor NeteaseMusicService: MusicSourceService, MusicHomeRecommendationService,
     }
 
     func playlistTracks(id: String) async throws -> [MusicTrackSnapshot] {
+        try await requireAuthenticatedSession()
+        return try await fetchPlaylistTracks(id: id, authenticated: true)
+    }
+
+    func publicPlaylistTracks(id: String) async throws -> [MusicTrackSnapshot] {
+        try await loadStoredSessionForPublicRequest()
+        return try await fetchPlaylistTracks(id: id, authenticated: false)
+    }
+
+    private func fetchPlaylistTracks(id: String, authenticated: Bool) async throws -> [MusicTrackSnapshot] {
         try Task.checkCancellation()
         guard let playlistID = positiveInt64(id) else {
             throw MusicServiceError.requestFailed("网易云歌单 ID 无效")
         }
-        try await requireAuthenticatedSession()
-
         let requestRevision = sessionRevision
         let data = try await weapi(
             path: "/v6/playlist/detail",
@@ -1164,7 +1172,7 @@ actor NeteaseMusicService: MusicSourceService, MusicHomeRecommendationService,
         guard requestRevision == sessionRevision else { throw CancellationError() }
         let response: NeteasePlaylistDetailResponse = try await decodeBusinessResponse(
             data,
-            authenticatedRequest: true
+            authenticatedRequest: authenticated
         )
         guard let playlist = response.playlist else {
             throw MusicServiceError.invalidResponse
@@ -1185,7 +1193,7 @@ actor NeteaseMusicService: MusicSourceService, MusicHomeRecommendationService,
             for batchStart in stride(from: 0, to: missingIDs.count, by: 500) {
                 try Task.checkCancellation()
                 let batchEnd = min(batchStart + 500, missingIDs.count)
-                let fetched = try await requestSongDetails(ids: Array(missingIDs[batchStart..<batchEnd]))
+                let fetched = try await requestSongDetails(ids: Array(missingIDs[batchStart..<batchEnd]), authenticated: authenticated)
                 for track in fetched {
                     if let id = track.id { tracksByID[id] = track }
                 }
@@ -1302,7 +1310,7 @@ actor NeteaseMusicService: MusicSourceService, MusicHomeRecommendationService,
         guard hasAuthenticatedSession else { throw MusicServiceError.loginRequired }
     }
 
-    private func requestSongDetails(ids: [Int64]) async throws -> [NeteasePlaylistTrack] {
+    private func requestSongDetails(ids: [Int64], authenticated: Bool = true) async throws -> [NeteasePlaylistTrack] {
         guard !ids.isEmpty else { return [] }
         let requestRevision = sessionRevision
         let selectionData: Data
@@ -1320,7 +1328,7 @@ actor NeteaseMusicService: MusicSourceService, MusicHomeRecommendationService,
         guard requestRevision == sessionRevision else { throw CancellationError() }
         let response: NeteaseSongDetailsResponse = try await decodeBusinessResponse(
             data,
-            authenticatedRequest: true
+            authenticatedRequest: authenticated
         )
         return response.songs ?? []
     }

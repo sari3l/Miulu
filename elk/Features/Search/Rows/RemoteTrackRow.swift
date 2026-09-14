@@ -8,6 +8,7 @@ struct RemoteTrackRow: View {
     let presentation: TrackRowPresentation
     let showsBottomSeparator: Bool
 
+    @Environment(SearchState.self) private var search
     @Environment(PlayerController.self) private var player
     @Environment(LibraryCollectionStore.self) private var library
     @Environment(TrackRowHoverState.self) private var hoverState
@@ -243,6 +244,7 @@ struct RemoteTrackRow: View {
     }
 
     private func play() {
+        search.recordRecentResult(.track(result))
         do {
             let queue = try resolvedQueue()
             guard let track = queue.first(where: {

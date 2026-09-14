@@ -7,6 +7,7 @@ private enum MacLibraryLayout {
     static let inspectorWidth: CGFloat = 260
     static let minimumWindowHeight: CGFloat = 550
     static let miniPlayerBottomInset: CGFloat = 12
+    static let miniPlayerContentSpacing: CGFloat = 12
 }
 #endif
 
@@ -28,6 +29,7 @@ struct ContentView: View {
     @State private var isShowingCollectionError = false
     @State private var trackRowHoverState = TrackRowHoverState()
 #if os(macOS)
+    @State private var macMiniPlayerHeight: CGFloat = 0
     @State private var macSearchFieldFrame = CGRect.zero
     @State private var macColumnVisibility: NavigationSplitViewVisibility = .all
 #endif
@@ -98,6 +100,8 @@ struct ContentView: View {
             } else {
                 splitShell
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    // Keep the player outside navigation destination hosting.
+                    // A pushed page may replace the stack's safe-area content.
                     .overlay(alignment: .bottom) {
                         HStack(spacing: 0) {
                             if macColumnVisibility != .detailOnly {
@@ -105,10 +109,12 @@ struct ContentView: View {
                                     .frame(width: MacLibraryLayout.sidebarWidth)
                                     .allowsHitTesting(false)
                             }
-
                             MacMiniPlayerView()
                                 .frame(maxWidth: .infinity)
-
+                                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                                    guard abs(height - macMiniPlayerHeight) >= 1 else { return }
+                                    macMiniPlayerHeight = height
+                                }
                             if player.isInspectorPresented {
                                 Color.clear
                                     .frame(width: MacLibraryLayout.inspectorWidth)
@@ -154,6 +160,13 @@ struct ContentView: View {
                     }
                 }
             }
+            // Reserve space only; the interactive player lives above the split view.
+            .safeAreaInset(edge: .bottom, spacing: MacLibraryLayout.miniPlayerContentSpacing) {
+                Color.clear
+                    .frame(height: macMiniPlayerHeight + MacLibraryLayout.miniPlayerBottomInset)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
             .overlay(alignment: .top) {
                 if showsSearchToolbar {
                     MacSearchSuggestionsOverlay(searchFieldFrame: macSearchFieldFrame)
@@ -171,14 +184,14 @@ struct ContentView: View {
                     QueueInspectorView()
                 }
             }
-            .inspectorColumnWidth(MacLibraryLayout.inspectorWidth)
-            .ignoresSafeArea()
             .toolbar {
-                ToolbarItem {
+                ToolbarItem(placement: .primaryAction) {
                     Text("")
                 }
                 .hidden()
             }
+            .inspectorColumnWidth(MacLibraryLayout.inspectorWidth)
+            .ignoresSafeArea()
         }
         .onChange(of: selection) {
             if !macPath.isEmpty {

@@ -107,37 +107,13 @@ struct CatalogAlbumHeroHeader: View {
     @State private var isShowingError = false
 
     var body: some View {
-        CollectionDetailHeader(
-            hasTracks: !tracks.isEmpty,
-            play: { play(tracks) },
-            shuffle: { play(tracks.shuffled()) }
-        ) {
-            ArtworkView(
-                seed: album.id.providerID,
-                url: album.artworkURL,
-                cornerRadius: 10,
-                showsNote: false,
-                targetSize: 900
-            )
-        } metadata: {
-            VStack(alignment: .leading, spacing: 9) {
-                Text(album.title)
-                    .font(.largeTitle.weight(.bold))
-                    .lineLimit(2)
-
-                Text(album.artistNames.joined(separator: " / "))
-                    .font(.title3)
-                    .foregroundStyle(.secondary)
-
-                HStack(spacing: 10) {
-                    SourceBadge(source: album.source)
-
-                    Text("\(tracks.count) 首")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
-            }
-        }
+        AlbumDetailHero(
+            title: album.title, artistName: album.artistNames.joined(separator: " / "),
+            source: album.source, artworkURL: album.artworkURL, seed: album.id.providerID,
+            trackCount: tracks.count,
+            artistRoute: album.artists.first.map { Route.catalogArtist($0) },
+            play: { play(tracks) }, shuffle: { play(tracks.shuffled()) }
+        )
         .alert("无法播放专辑", isPresented: $isShowingError) {
             Button("好", role: .cancel) {}
         } message: {
@@ -164,6 +140,46 @@ struct CatalogAlbumHeroHeader: View {
             modelContext.rollback()
             errorMessage = error.localizedDescription
             isShowingError = true
+        }
+    }
+}
+
+/// Both the complete album and the library subset use the same header geometry.
+struct AlbumDetailHero: View {
+    let title: String
+    let artistName: String
+    let source: CatalogSource?
+    let artworkURL: String?
+    let seed: String
+    let trackCount: Int
+    var details = ""
+    var artistRoute: Route? = nil
+    let play: () -> Void
+    let shuffle: () -> Void
+    @Environment(\.appTheme) private var appTheme
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        CollectionDetailHeader(hasTracks: trackCount > 0, play: play, shuffle: shuffle, spreadsMetadata: true) {
+            ArtworkView(seed: seed, url: artworkURL, cornerRadius: 10, showsNote: false, targetSize: 900)
+        } metadata: {
+            VStack(alignment: .leading, spacing: 9) {
+                Text(title).font(.largeTitle.weight(.bold)).lineLimit(2)
+                if let artistRoute {
+                    NavigationLink(value: artistRoute) {
+                        Text(artistName).font(.title3)
+                            .foregroundStyle(appTheme.accentText(in: colorScheme))
+                    }.buttonStyle(.plain)
+                } else {
+                    Text(artistName).font(.title3).foregroundStyle(.secondary)
+                }
+                HStack(spacing: 10) {
+                    if let source { SourceBadge(source: source) }
+                    Text("\(trackCount) 首")
+                    if !details.isEmpty { Text(details) }
+                }
+                .font(.subheadline).foregroundStyle(.secondary)
+            }
         }
     }
 }

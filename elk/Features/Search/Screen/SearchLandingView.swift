@@ -1,0 +1,172 @@
+import SwiftUI
+
+struct SearchLandingView: View {
+    let source: CatalogSource
+    @Environment(SearchState.self) private var search
+    @State private var categories: [SearchBrowseCategory] = []
+    @State private var isLoading = true
+    @State private var errorMessage: String?
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 32) {
+                VStack(alignment: .leading, spacing: 16) {
+                    HStack {
+                        Text("最近搜索").font(.title2.bold())
+                        Spacer()
+                        if !search.activeRecentQueries.isEmpty {
+                            Button("清除", action: search.clearRecentSearches)
+                                .buttonStyle(.plain).foregroundStyle(.tint)
+                                .accessibilityLabel("清除\(source.displayName)的最近搜索")
+                        }
+                    }
+                    if search.activeRecentQueries.isEmpty {
+                        Text("搜索过的内容会显示在这里")
+                            .foregroundStyle(.secondary).padding(.vertical, 16)
+                    } else {
+                        ScrollView(.horizontal) {
+                            HStack(spacing: 12) {
+                                ForEach(search.activeRecentQueries, id: \.self) { query in
+                                    if let item = search.recentResult(for: query) {
+                                        BestSearchResultCard(item: item, sourceTracks: [], size: .compact)
+                                            .frame(width: 224)
+                                    } else {
+                                        Button { search.submitSearch(query) } label: {
+                                            SearchResultCardLabel(title: query, subtitle: "搜索关键词", size: .compact) {
+                                                Image(systemName: "magnifyingglass")
+                                                    .font(.title2).foregroundStyle(.secondary)
+                                                    .frame(width: SearchResultCardSize.compact.artworkSize, height: SearchResultCardSize.compact.artworkSize)
+                                            }
+                                        }
+                                        .buttonStyle(.plain)
+                                        .frame(width: 224)
+                                    }
+                                }
+                            }
+                        }.scrollIndicators(.hidden)
+                    }
+                }
+                VStack(alignment: .leading, spacing: 18) {
+                    Text("类别浏览").font(.title2.bold())
+                    if isLoading {
+                        ProgressView("正在加载类别…").frame(maxWidth: .infinity, minHeight: 160)
+                    } else if let errorMessage {
+                        ContentUnavailableView {
+                            Label("类别加载失败", systemImage: "wifi.exclamationmark")
+                        } description: { Text(errorMessage) } actions: {
+                            Button("重试") { Task { await load() } }
+                        }
+                    } else if categories.isEmpty {
+                        Text("\(source.displayName)暂未提供可浏览的类别")
+                            .foregroundStyle(.secondary).padding(.vertical, 24)
+                    } else {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 190, maximum: 300), spacing: 20)], spacing: 18) {
+                            ForEach(categories) { category in
+                                NavigationLink(value: Route.searchCategory(category)) {
+                                    SearchCategoryCard(category: category)
+                                }.buttonStyle(.plain)
+                            }
+                        }
+                    }
+                }
+            }.padding(24)
+        }
+        .task(id: source) { await load() }
+    }
+
+    private func load() async {
+        categories = []
+        errorMessage = nil
+        isLoading = true
+        do {
+            let result = try await SearchBrowseService().categories(source: source)
+            try Task.checkCancellation()
+            categories = result ?? []
+            isLoading = false
+        } catch is CancellationError {
+        } catch {
+            guard !Task.isCancelled else { return }
+            errorMessage = error.localizedDescription
+            isLoading = false
+        }
+    }
+}
+
+private struct SearchCategoryCard: View {
+    let category: SearchBrowseCategory
+
+    private var colors: [String] {
+        switch category.group {
+        case "语种": ["EC547D", "B33261"]
+        case "风格", "流派": ["8470CB", "544297"]
+        case "场景": ["45958D", "255D6C"]
+        case "情感", "心情": ["6090CE", "435A98"]
+        default: ["CA8664", "96544A"]
+        }
+    }
+
+    var body: some View {
+        CategoryCard(title: category.title, seed: category.id, colors: (colors + colors).map(ColorHex.init))
+            .accessibilityLabel("\(category.group)，\(category.title)")
+    }
+}
+
+struct SearchCategoryView: View {
+    let category: SearchBrowseCategory
+    @State private var playlists: [MusicPlaylistSnapshot] = []
+    @State private var nextPage = 0
+    @State private var hasMore = true
+    @State private var isLoading = false
+    @State private var errorMessage: String?
+
+    var body: some View {
+        ScrollView {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 180, maximum: 260), spacing: 20)], spacing: 24) {
+                ForEach(playlists) { playlist in
+                    NavigationLink(value: Route.searchPlaylist(playlist)) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            ArtworkView(seed: playlist.id, url: playlist.artworkURL, cornerRadius: 10, targetSize: 400)
+                                .aspectRatio(1, contentMode: .fit)
+                            Text(playlist.title).font(.headline).lineLimit(2)
+                            Text(playlist.subtitle).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                    }.buttonStyle(.plain)
+                }
+            }.padding(24)
+            if let errorMessage {
+                VStack(spacing: 12) {
+                    Text(errorMessage).foregroundStyle(.secondary)
+                    Button("重试") { Task { await loadMore() } }
+                }.padding()
+            } else if isLoading {
+                ProgressView("正在加载歌单…").padding()
+            } else if playlists.isEmpty {
+                ContentUnavailableView("暂无歌单", systemImage: "music.note.list")
+            } else if hasMore {
+                Button("加载更多") { Task { await loadMore() } }.padding()
+            }
+        }
+        .navigationTitle(category.title)
+        .task { if playlists.isEmpty { await loadMore() } }
+    }
+
+    private func loadMore() async {
+        guard !isLoading, hasMore else { return }
+        isLoading = true
+        errorMessage = nil
+        defer { isLoading = false }
+        do {
+            let result = try await SearchBrowseService().playlists(category: category, page: nextPage)
+            try Task.checkCancellation()
+            let known = Set(playlists.map(\.id))
+            let additions = result.filter { !known.contains($0.id) }
+            playlists += additions
+            hasMore = result.count >= 30 && !additions.isEmpty
+            nextPage += 1
+        } catch is CancellationError {
+        } catch {
+            guard !Task.isCancelled else { return }
+            errorMessage = error.localizedDescription
+        }
+    }
+}

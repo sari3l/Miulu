@@ -2,17 +2,17 @@ import SwiftUI
 import SwiftData
 
 struct RecentlyAddedView: View {
-    @Query(
-        filter: #Predicate<Track> { $0.isInLibrary == true },
-        sort: \Track.addedAt,
-        order: .reverse
-    )
-    private var tracks: [Track]
-
+    @Query private var entries: [PlaylistEntry]
+    @Environment(LibraryCollectionStore.self) private var collectionStore
+    @Environment(\.modelContext) private var context
+    @State private var searchText = ""
     var body: some View {
+        let library = collectionStore.snapshotCache.snapshot(entries: entries, context: context)
+        let sortedTracks = library.recentlyAddedTracks.filter { libraryTrackMatches($0, query: searchText) }
+        let groups = groupedTracks(sortedTracks, addedDates: library.addedDates)
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 28) {
-                ForEach(groupedTracks) { group in
+                ForEach(groups) { group in
                     VStack(alignment: .leading, spacing: 16) {
                         Text(group.period.title)
                             .font(.title2.weight(.bold))
@@ -32,7 +32,7 @@ struct RecentlyAddedView: View {
             .padding(20)
         }
         .overlay {
-            if tracks.isEmpty {
+            if sortedTracks.isEmpty {
                 ContentUnavailableView(
                     "没有最近添加的歌曲",
                     systemImage: "music.note",
@@ -41,33 +41,20 @@ struct RecentlyAddedView: View {
             }
         }
         .navigationTitle("最近添加")
+        .librarySearch($searchText, prompt: "在最近添加中查找")
+        .loadLibraryPlaylists()
     }
 
-    private var sortedTracks: [Track] {
-        tracks.sorted { lhs, rhs in
-            if lhs.addedAt != rhs.addedAt {
-                return lhs.addedAt > rhs.addedAt
-            }
-
-            let nameOrder = lhs.name.localizedStandardCompare(rhs.name)
-            if nameOrder != .orderedSame {
-                return nameOrder == .orderedAscending
-            }
-
-            return lhs.localID.uuidString < rhs.localID.uuidString
-        }
-    }
-
-    private var groupedTracks: [RecentlyAddedTrackGroup] {
+    private func groupedTracks(_ tracks: [Track], addedDates: [String: Date]) -> [RecentlyAddedTrackGroup] {
         let calendar = Calendar.autoupdatingCurrent
         let now = Date.now
         let currentYear = calendar.component(.year, from: now)
         var groups: [RecentlyAddedPeriod: [Track]] = [:]
         var orderedPeriods: [RecentlyAddedPeriod] = []
 
-        for track in sortedTracks {
+        for track in tracks {
             let period = RecentlyAddedPeriod(
-                date: track.addedAt,
+                date: addedDates[track.libraryIdentity] ?? track.addedAt,
                 now: now,
                 currentYear: currentYear,
                 calendar: calendar

@@ -1,7 +1,7 @@
 import SwiftData
 import SwiftUI
 
-enum BestSearchResult: Identifiable {
+enum BestSearchResult: Identifiable, Codable {
     case artist(MusicArtistSnapshot)
     case track(MusicTrackSnapshot)
     case album(MusicAlbumSnapshot)
@@ -50,6 +50,7 @@ struct BestSearchResultCard: View {
 
     let item: BestSearchResult
     let sourceTracks: [MusicTrackSnapshot]
+    var size: SearchResultCardSize = .regular
 
     @Environment(PlayerController.self) private var player
     @Environment(SearchState.self) private var search
@@ -75,13 +76,13 @@ struct BestSearchResultCard: View {
                         maxHeight: .infinity,
                         alignment: .leading
                     )
-                    .padding(.leading, 12)
+                    .padding(.leading, size.padding)
             }
 
             actionsMenuButton
                 .padding(8)
         }
-        .frame(maxWidth: .infinity, minHeight: 78, maxHeight: 78)
+        .frame(maxWidth: .infinity, minHeight: size.height, maxHeight: size.height)
         .contentShape(.rect(cornerRadius: 10))
         .onHover { isHovering = $0 }
         .unhighlightedContextMenu { menuActions }
@@ -120,28 +121,12 @@ struct BestSearchResultCard: View {
 
     private var mainControlHitArea: some View {
         Color.clear
-            .frame(maxWidth: .infinity, minHeight: 78, maxHeight: 78)
+            .frame(maxWidth: .infinity, minHeight: size.height, maxHeight: size.height)
             .contentShape(.rect(cornerRadius: 10))
     }
 
     private var label: some View {
-        HStack(spacing: 12) {
-            artwork
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title)
-                    .font(.subheadline.weight(.semibold))
-                    .lineLimit(1)
-                Text(subtitle)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-            .layoutPriority(1)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .padding(12)
-        .frame(maxWidth: .infinity, minHeight: 78, maxHeight: 78)
-        .background(.quaternary.opacity(0.7), in: .rect(cornerRadius: 10))
+        SearchResultCardLabel(title: title, subtitle: subtitle, size: size) { artwork }
     }
 
     @ViewBuilder
@@ -151,18 +136,18 @@ struct BestSearchResultCard: View {
             ArtworkView(
                 seed: String(describing: artist.id),
                 url: artist.artworkURL,
-                cornerRadius: 26,
-                targetSize: 52
+                cornerRadius: size.artworkSize / 2,
+                targetSize: size.artworkSize
             )
-            .frame(width: 52, height: 52)
+            .frame(width: size.artworkSize, height: size.artworkSize)
         case .track(let track):
             ArtworkView(
                 seed: track.id,
                 url: track.artworkReference,
                 cornerRadius: 0,
-                targetSize: 52
+                targetSize: size.artworkSize
             )
-            .frame(width: 52, height: 52)
+            .frame(width: size.artworkSize, height: size.artworkSize)
             .overlay { playbackArtworkOverlay }
             .compositingGroup()
             .clipShape(.rect(cornerRadius: 6))
@@ -171,9 +156,9 @@ struct BestSearchResultCard: View {
                 seed: String(describing: album.id),
                 url: album.artworkURL,
                 cornerRadius: 0,
-                targetSize: 52
+                targetSize: size.artworkSize
             )
-            .frame(width: 52, height: 52)
+            .frame(width: size.artworkSize, height: size.artworkSize)
             .overlay { playbackArtworkOverlay }
             .compositingGroup()
             .clipShape(.rect(cornerRadius: 6))
@@ -212,7 +197,7 @@ struct BestSearchResultCard: View {
                     .foregroundStyle(.white)
                 }
             }
-            .frame(width: 52, height: 52)
+            .frame(width: size.artworkSize, height: size.artworkSize)
             .contentShape(Rectangle())
             .accessibilityHidden(true)
         }
@@ -356,6 +341,7 @@ struct BestSearchResultCard: View {
     }
 
     private func playbackAction() {
+        search.recordRecentResult(item)
         if isCurrent {
             if hasReachedEnd {
                 player.restartCurrentTrack()

@@ -21,6 +21,8 @@ struct HomeTrackQueueDetailView: View {
 
 struct HomeRemotePlaylistDetailView: View {
     let playlist: MusicPlaylistSnapshot
+    var isPublicCatalog = false
+    @Environment(SearchState.self) private var search
 
     @Environment(MusicAccountStore.self) private var accounts
     @State private var tracks: [MusicTrackSnapshot] = []
@@ -55,7 +57,9 @@ struct HomeRemotePlaylistDetailView: View {
     private func loadTracks() async {
         phase = .loading
         do {
-            let loadedTracks = try await accounts.playlistTracks(for: playlist)
+            let loadedTracks = try await isPublicCatalog
+                ? search.publicPlaylistTracks(for: playlist)
+                : accounts.playlistTracks(for: playlist)
             try Task.checkCancellation()
             tracks = CatalogCollectionSupport.uniqued(loadedTracks, by: \.id)
             phase = tracks.isEmpty ? .empty : .loaded

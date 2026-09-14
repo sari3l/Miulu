@@ -54,11 +54,15 @@ enum ElkSchema {
         Playlist.self,
         PlaylistEntry.self,
         Genre.self,
+        LocalTrackRecord.self,
+        LocalAlbumRecord.self,
+        LocalArtistRecord.self,
     ]
 }
 
 @Model
 final class Artist {
+    var localRecord: LocalArtistRecord?
     @Attribute(.unique) var localID: UUID
     var sourceRaw: String
     var providerID: String
@@ -82,6 +86,7 @@ final class Artist {
     /// Resolves artwork for older QQ Music artists that were persisted before
     /// singer artwork URLs were included in catalog snapshots.
     var artworkURL: String? {
+        if let artworkURL = localRecord?.artworkURL { return artworkURL }
         if let pictureID = pictureID?.trimmingCharacters(in: .whitespacesAndNewlines),
            !pictureID.isEmpty {
             return pictureID
@@ -125,6 +130,7 @@ final class Artist {
 
 @Model
 final class Album {
+    var localRecord: LocalAlbumRecord?
     @Attribute(.unique) var localID: UUID
     var sourceRaw: String
     var providerID: String
@@ -185,10 +191,12 @@ final class Album {
 
 @Model
 final class Track {
+    var localRecord: LocalTrackRecord?
     @Attribute(.unique) var localID: UUID
     var sourceRaw: String
     var providerID: String
     var playbackID: String
+    var playCount: Int = 0
     var providerType: Int?
     var name: String
     var artistNames: [String]
@@ -221,8 +229,10 @@ final class Track {
     var sourceIdentity: String { "\(sourceRaw):\(playbackID)" }
 
     var isFavorite: Bool {
-        playlistEntries.contains {
-            $0.playlist?.kind == .favorites && $0.playlist?.ownership == .local
+        (localRecord?.variants ?? [self]).contains { variant in
+            variant.playlistEntries.contains {
+                $0.playlist?.kind == .favorites && $0.playlist?.ownership == .local
+            }
         }
     }
 
@@ -234,7 +244,7 @@ final class Track {
     }
 
     var coverSeed: String { album?.name ?? name }
-    var coverURL: String? { pictureID ?? album?.pictureID }
+    var coverURL: String? { localRecord?.artworkURL ?? pictureID ?? album?.localRecord?.artworkURL ?? album?.pictureID }
 
     init(
         localID: UUID = UUID(),

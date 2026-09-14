@@ -31,6 +31,7 @@ struct CollectionDetailHeader<Artwork: View, Metadata: View>: View {
     let hasTracks: Bool
     let play: () -> Void
     let shuffle: () -> Void
+    private let spreadsMetadata: Bool
     private let artwork: Artwork
     private let metadata: Metadata
     @State private var availableWidth: CGFloat = 0
@@ -39,9 +40,11 @@ struct CollectionDetailHeader<Artwork: View, Metadata: View>: View {
         hasTracks: Bool,
         play: @escaping () -> Void,
         shuffle: @escaping () -> Void,
+        spreadsMetadata: Bool = false,
         @ViewBuilder artwork: () -> Artwork,
         @ViewBuilder metadata: () -> Metadata
     ) {
+        self.spreadsMetadata = spreadsMetadata
         self.hasTracks = hasTracks
         self.play = play
         self.shuffle = shuffle
@@ -59,10 +62,13 @@ struct CollectionDetailHeader<Artwork: View, Metadata: View>: View {
                 metadata
                     .frame(maxWidth: .infinity, alignment: .leading)
 
+                if spreadsMetadata { Spacer(minLength: 14) }
+
                 PlayShuffleButtons(play: play, shuffle: shuffle)
                     .frame(maxWidth: 440)
                     .disabled(!hasTracks)
             }
+            .frame(height: spreadsMetadata ? artworkSize : nil)
             .frame(maxWidth: .infinity, alignment: .bottomLeading)
         }
         .frame(maxWidth: .infinity, alignment: .leading)

@@ -8,13 +8,27 @@ private enum MediaCardMetrics {
 }
 
 struct CategoryCard: View {
-    let genre: Genre
+    let title: String
+    let seed: String
+    let colors: [ColorHex]
+
+    init(genre: Genre) {
+        title = genre.name
+        seed = genre.artworkSeed
+        colors = genre.colors
+    }
+
+    init(title: String, seed: String, colors: [ColorHex]) {
+        self.title = title
+        self.seed = seed
+        self.colors = colors
+    }
 
     var body: some View {
-        ArtworkView(seed: genre.artworkSeed, hexColors: genre.colors, cornerRadius: 14, showsNote: false)
+        ArtworkView(seed: seed, hexColors: colors, cornerRadius: 14, showsNote: false)
             .aspectRatio(1.7, contentMode: .fit)
             .overlay(alignment: .bottomLeading) {
-                Text(genre.name)
+                Text(title)
                     .font(.title3.weight(.semibold))
                     .foregroundStyle(.white)
                     .shadow(color: .black.opacity(0.35), radius: 6, y: 1)
@@ -29,6 +43,8 @@ struct MediaCard: View, Equatable {
     let seed: String
     var url: String? = nil
     var artworkTargetSize: CGFloat = 512
+    var reservesFavoriteSpace = false
+    var hidesMetadata = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: MediaCardMetrics.spacing) {
@@ -47,6 +63,7 @@ struct MediaCard: View, Equatable {
                     .font(.subheadline.weight(.semibold))
                     .lineLimit(1)
                     .truncationMode(.tail)
+                    .padding(.trailing, reservesFavoriteSpace ? 28 : 0)
 
                 Text(subtitle)
                     .font(.caption)
@@ -55,8 +72,10 @@ struct MediaCard: View, Equatable {
                     .truncationMode(.tail)
             }
             .frame(height: MediaCardMetrics.metadataHeight, alignment: .topLeading)
+            .opacity(hidesMetadata ? 0 : 1)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
     }
 }
 
@@ -76,6 +95,8 @@ struct PlayableMediaCard<NavigationValue: Hashable>: View {
     let seed: String
     var url: String? = nil
     var artworkTargetSize: CGFloat = 512
+    var reservesFavoriteSpace = false
+    var favorite: Binding<Bool>? = nil
     let navigationValue: NavigationValue?
     let playbackState: MediaCardPlaybackState
     let playbackAction: () -> Void
@@ -92,6 +113,13 @@ struct PlayableMediaCard<NavigationValue: Hashable>: View {
                 .padding(.trailing, 10)
                 .padding(.bottom, 60)
         }
+        .overlay(alignment: .bottomLeading) {
+            if let favorite {
+                MediaCardFavoriteMetadata(title: title, subtitle: subtitle, isFavorite: favorite, isHovering: isHovering)
+                    .frame(height: MediaCardMetrics.metadataHeight, alignment: .topLeading)
+            }
+        }
+        .contentShape(Rectangle())
         .onHover { isHovering = $0 }
     }
 
@@ -122,7 +150,9 @@ struct PlayableMediaCard<NavigationValue: Hashable>: View {
             subtitle: subtitle,
             seed: seed,
             url: url,
-            artworkTargetSize: artworkTargetSize
+            artworkTargetSize: artworkTargetSize,
+            reservesFavoriteSpace: reservesFavoriteSpace,
+            hidesMetadata: favorite != nil
         )
         .equatable()
     }
@@ -213,6 +243,9 @@ struct LibraryPlayableAlbumCard: View {
             subtitle: subtitle,
             seed: albumArtworkSeed(album),
             url: album.pictureID,
+            favorite: album.localRecord.map { record in
+                Binding(get: { record.isFavorite }, set: { record.isFavorite = $0 })
+            },
             navigationValue: Route.album(album.localID),
             playbackState: playbackState,
             playbackAction: playbackAction,
