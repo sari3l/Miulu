@@ -185,10 +185,9 @@ struct ContentView: View {
                 }
             }
             .toolbar {
-                ToolbarItem(placement: .primaryAction) {
-                    Text("")
-                }
-                .hidden()
+                // Keep the toolbar region stable without creating a control group.
+                ToolbarSpacer(.flexible, placement: .primaryAction)
+                    .hidden()
             }
             .inspectorColumnWidth(MacLibraryLayout.inspectorWidth)
             .ignoresSafeArea()
