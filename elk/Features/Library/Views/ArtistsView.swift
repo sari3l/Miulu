@@ -31,7 +31,7 @@ struct ArtistsView: View {
         .navigationTitle("艺人")
         .toolbar {
 #if os(macOS)
-                ToolbarItem(placement: .principal) { Text("") }
+                ToolbarSpacer(.flexible, placement: .principal)
                     .hidden()
 #endif
                 ToolbarSpacer(.flexible, placement: .primaryAction)

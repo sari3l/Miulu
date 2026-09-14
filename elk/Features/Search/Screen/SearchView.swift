@@ -32,7 +32,10 @@ struct SearchView: View {
             }
         }
         .navigationTitle("搜索")
-#if !os(macOS)
+#if os(macOS)
+        .searchable(text: $search.text, placement: .toolbarPrincipal, prompt: "搜索")
+        .onSubmit(of: .search) { search.submitSearch() }
+#else
         .searchable(text: $search.text, prompt: "歌曲、艺人、歌词")
         .onSubmit(of: .search) {
             search.submitSearch()
@@ -80,39 +83,12 @@ struct SearchView: View {
 }
 
 #if os(macOS)
-struct MacSearchToolbar: View {
-    @Environment(SearchState.self) private var search
-    @Binding var searchFieldFrame: CGRect
-
-    var body: some View {
-        @Bindable var search = search
-
-        ToolbarSearchField(
-            text: $search.text,
-            prompt: "搜索",
-            clearAccessibilityLabel: "清除搜索",
-            width: 336,
-            height: 32,
-            onSubmit: {
-                search.submitSearch()
-            }
-        )
-        .onGeometryChange(for: CGRect.self) { proxy in
-            proxy.frame(in: .global)
-        } action: { newFrame in
-            searchFieldFrame = newFrame
-        }
-    }
-}
-
 struct MacSearchSuggestionsOverlay: View {
     @Environment(SearchState.self) private var search
-    let searchFieldFrame: CGRect
 
     var body: some View {
         if search.hasPendingQuery,
-           !search.inputQuery.isEmpty,
-           searchFieldFrame.width > 0 {
+           !search.inputQuery.isEmpty {
             let suggestions = SearchSuggestionPresentation.make(
                 query: search.inputQuery,
                 source: search.activeSource,
@@ -120,12 +96,10 @@ struct MacSearchSuggestionsOverlay: View {
             )
 
             GeometryReader { proxy in
-                let overlayFrame = proxy.frame(in: .global)
                 panel(suggestions)
-                    .offset(
-                        x: searchFieldFrame.minX - overlayFrame.minX + 2,
-                        y: searchFieldFrame.maxY - overlayFrame.minY + 3
-                    )
+                    .frame(width: min(420, max(0, proxy.size.width - 32)))
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .padding(.top, 3)
             }
         }
     }
@@ -143,7 +117,6 @@ struct MacSearchSuggestionsOverlay: View {
             }
         }
         .padding(6)
-        .frame(width: searchFieldFrame.width * 0.8, alignment: .leading)
         .background(.regularMaterial, in: .rect(cornerRadius: 12))
         .overlay {
             RoundedRectangle(cornerRadius: 12)

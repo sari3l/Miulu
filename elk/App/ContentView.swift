@@ -30,7 +30,6 @@ struct ContentView: View {
     @State private var trackRowHoverState = TrackRowHoverState()
 #if os(macOS)
     @State private var macMiniPlayerHeight: CGFloat = 0
-    @State private var macSearchFieldFrame = CGRect.zero
     @State private var macColumnVisibility: NavigationSplitViewVisibility = .all
 #endif
 
@@ -142,21 +141,14 @@ struct ContentView: View {
                         .withMusicDestinations()
                 }
                 .toolbar {
-                    if showsSearchToolbar {
-                        ToolbarItem(placement: .principal) {
-                            MacSearchToolbar(searchFieldFrame: $macSearchFieldFrame)
+                    if showsSearchToolbar && search.showsSourceSwitcher {
+                        ToolbarItem(placement: .primaryAction) {
+                            SearchSourceSwitcher(
+                                selection: Bindable(search).selectedSource,
+                                sources: search.availableSources
+                            )
                         }
                         .sharedBackgroundVisibility(.hidden)
-
-                        if search.showsSourceSwitcher {
-                            ToolbarItem(placement: .primaryAction) {
-                                SearchSourceSwitcher(
-                                    selection: Bindable(search).selectedSource,
-                                    sources: search.availableSources
-                                )
-                            }
-                            .sharedBackgroundVisibility(.hidden)
-                        }
                     }
                 }
             }
@@ -169,10 +161,9 @@ struct ContentView: View {
             }
             .overlay(alignment: .top) {
                 if showsSearchToolbar {
-                    MacSearchSuggestionsOverlay(searchFieldFrame: macSearchFieldFrame)
+                    MacSearchSuggestionsOverlay()
                 }
             }
-
         }
         .frame(minWidth: 750, minHeight: 550)
         .inspector(isPresented: Bindable(player).isInspectorPresented) {

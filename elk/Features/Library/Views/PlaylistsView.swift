@@ -96,9 +96,7 @@ struct PlaylistsView: View {
         .navigationTitle("播放列表")
         .toolbar {
 #if os(macOS)
-            ToolbarItem(placement: .principal) {
-                Text("")
-            }
+            ToolbarSpacer(.flexible, placement: .principal)
             .hidden()
 #endif
 

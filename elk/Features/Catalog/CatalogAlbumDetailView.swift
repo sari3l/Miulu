@@ -130,7 +130,7 @@ struct CatalogAlbumDetailView: View {
         .navigationTitle(album.title)
             .toolbar {
 #if os(macOS)
-                ToolbarItem(placement: .principal) { Text("") }
+                ToolbarSpacer(.flexible, placement: .principal)
                     .hidden()
 #endif
                 ToolbarSpacer(.flexible, placement: .primaryAction)
