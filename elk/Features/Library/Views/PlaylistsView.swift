@@ -1,20 +1,6 @@
 import SwiftUI
 import SwiftData
 
-private enum PlaylistsFilter: String, CaseIterable, Identifiable {
-    case all
-    case favorites
-
-    var id: Self { self }
-
-    var title: String {
-        switch self {
-        case .all: "所有播放列表"
-        case .favorites: "仅喜爱"
-        }
-    }
-}
-
 struct PlaylistsView: View {
     @Environment(PlayerController.self) private var player
     @Environment(LibraryCollectionStore.self) private var library
@@ -23,7 +9,9 @@ struct PlaylistsView: View {
     @Query(sort: \Playlist.name) private var playlists: [Playlist]
     @State private var isCreatingPlaylist = false
     @State private var isSyncingAccounts = false
-    @State private var filter: PlaylistsFilter = .all
+    @State private var favoritesOnly = false
+    @State private var sort = LibraryPlaylistSort.title
+    @State private var sortDirection = LibrarySortDirection.ascending
     @State private var searchText = ""
     @State private var errorMessage = ""
     @State private var isShowingError = false
@@ -94,56 +82,21 @@ struct PlaylistsView: View {
             }
         }
         .navigationTitle("播放列表")
+        .librarySearch($searchText, prompt: "在所有播放列表中查找")
         .toolbar {
-#if os(macOS)
-            ToolbarSpacer(.flexible, placement: .principal)
-            .hidden()
-#endif
-
             ToolbarItem(placement: .primaryAction) {
-                if !accounts.activeAccounts.isEmpty {
-                    Button {
-                        syncAccounts()
-                    } label: {
-                        if isSyncingAccounts {
-                            ProgressView()
-                                .controlSize(.small)
-                        } else {
-                            Label("刷新账号播放列表", systemImage: "arrow.clockwise")
+                LibraryFilterSortMenu(allTitle: "所有播放列表", favoritesOnly: $favoritesOnly,
+                                      field: $sort, direction: $sortDirection) {
+                    Divider()
+                    Button("新建播放列表", systemImage: "plus") { isCreatingPlaylist = true }
+                    if !accounts.activeAccounts.isEmpty {
+                        Button(isSyncingAccounts ? "正在刷新播放列表…" : "刷新账号播放列表", systemImage: "arrow.clockwise") {
+                            syncAccounts()
                         }
+                        .disabled(isSyncingAccounts)
                     }
-                    .disabled(isSyncingAccounts)
                 }
             }
-
-            ToolbarSpacer(.fixed, placement: .primaryAction)
-
-            ToolbarItem(placement: .primaryAction) {
-                Button {
-                    isCreatingPlaylist = true
-                } label: {
-                    Label("新建播放列表", systemImage: "plus")
-                }
-            }
-
-            ToolbarSpacer(.fixed, placement: .primaryAction)
-
-            ToolbarItem(placement: .primaryAction) {
-                PlaylistsFilterMenu(filter: $filter)
-            }
-
-            ToolbarSpacer(.fixed, placement: .primaryAction)
-
-            ToolbarItem(placement: .primaryAction) {
-                ToolbarSearchField(
-                    text: $searchText,
-                    prompt: "在所有播放列表中查找",
-                    clearAccessibilityLabel: "清除播放列表搜索"
-                )
-                .foregroundStyle(.primary)
-                .tint(.primary)
-            }
-            .sharedBackgroundVisibility(.hidden)
         }
         .sheet(isPresented: $isCreatingPlaylist) {
             CreateLocalPlaylistSheet()
@@ -172,19 +125,20 @@ struct PlaylistsView: View {
     }
 
     private var displayedPlaylists: [Playlist] {
-        let filtered = allPlaylists.filter { playlist in
-            switch filter {
-            case .all:
-                true
-            case .favorites:
-                playlist.isFavorite
-            }
+        let candidates = allPlaylists.filter {
+            (!favoritesOnly || $0.isFavorite) && (
+                normalizedSearchText.isEmpty || MusicDisplayText.matches($0.name, query: normalizedSearchText)
+            )
         }
-
-        guard !normalizedSearchText.isEmpty else { return filtered }
-        return filtered.filter {
-            $0.name.localizedCaseInsensitiveContains(normalizedSearchText)
-        }
+        let rows = candidates.map { (playlist: $0, title: $0.name, date: $0.createdAt) }
+        return rows.sorted { lhs, rhs in
+            let comparison = sort == .title
+                ? lhs.title.localizedStandardCompare(rhs.title)
+                : libraryCompare(lhs.date, rhs.date)
+            return comparison == .orderedSame
+                ? lhs.playlist.localID.uuidString < rhs.playlist.localID.uuidString
+                : sortDirection.includes(comparison)
+        }.map(\.playlist)
     }
 
     private func canDelete(_ playlist: Playlist) -> Bool {
@@ -279,29 +233,7 @@ struct PlaylistsView: View {
     }
 }
 
-private struct PlaylistsFilterMenu: View {
-    @Binding var filter: PlaylistsFilter
-
-    var body: some View {
-        Menu {
-            ForEach(PlaylistsFilter.allCases) { option in
-                Button {
-                    filter = option
-                } label: {
-                    if filter == option {
-                        Label(option.title, systemImage: "checkmark")
-                    } else {
-                        Text(option.title)
-                    }
-                }
-            }
-        } label: {
-            Label("筛选播放列表", systemImage: "line.3.horizontal.decrease")
-        }
-        .tint(.primary)
-        .menuIndicator(.hidden)
-        .help("筛选播放列表")
-        .accessibilityLabel("筛选播放列表")
-        .accessibilityValue(filter.title)
-    }
+private enum LibraryPlaylistSort: LibrarySortOption {
+    case title, createdAt
+    var title: String { self == .title ? "标题" : "创建日期" }
 }

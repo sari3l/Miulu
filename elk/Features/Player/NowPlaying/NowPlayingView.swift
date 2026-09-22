@@ -131,10 +131,10 @@ struct NowPlayingView: View {
 
     private var trackDetails: some View {
         VStack(spacing: 6) {
-            Text(player.currentTrack?.name ?? "未在播放")
+            Text(MusicDisplayText.simplified(player.currentTrack?.name ?? "未在播放"))
                 .font(.title.weight(.bold))
                 .multilineTextAlignment(.center)
-            Text(player.currentTrack?.artistName ?? "")
+            Text(MusicDisplayText.simplified(player.currentTrack?.artistName ?? ""))
                 .font(.title3)
                 .foregroundStyle(.white.opacity(0.8))
             if !player.sourceCaption.isEmpty {
@@ -154,13 +154,15 @@ struct NowPlayingView: View {
             Button(action: player.toggle) {
                 Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
                     .font(.system(size: 44))
+                    .playbackControlTransition(symbol: player.isPlaying ? "pause.fill" : "play.fill")
             }
+            .accessibilityLabel(player.isPlaying ? "暂停" : "播放")
             Button(action: player.next) {
                 Image(systemName: "forward.fill").font(.title)
             }
         }
         .foregroundStyle(.white)
-        .buttonStyle(.plain)
+        .buttonStyle(PlaybackControlButtonStyle())
     }
 
     private var playbackModeControls: some View {
@@ -171,6 +173,10 @@ struct NowPlayingView: View {
                         player.currentTrack?.isFavorite == true
                             ? appTheme.accentForeground
                             : Color.white
+                    )
+                    .playbackControlTransition(
+                        symbol: player.currentTrack?.isFavorite == true ? "heart.fill" : "heart",
+                        isActive: player.currentTrack?.isFavorite == true
                     )
             }
             .disabled(player.currentTrack == nil)
@@ -185,6 +191,10 @@ struct NowPlayingView: View {
                             ? Color.white.opacity(0.7)
                             : appTheme.accentForeground
                     )
+                    .playbackControlTransition(
+                        symbol: player.repeatMode == .one ? "repeat.1" : "repeat",
+                        isActive: player.repeatMode != .off
+                    )
             }
             Spacer()
             Button {
@@ -196,10 +206,11 @@ struct NowPlayingView: View {
                             ? appTheme.accentForeground
                             : Color.white.opacity(0.7)
                     )
+                    .playbackControlTransition(symbol: "shuffle", isActive: player.isShuffled)
             }
         }
         .font(.title3)
-        .buttonStyle(.plain)
+        .buttonStyle(PlaybackControlButtonStyle())
         .padding(.horizontal, 12)
     }
 

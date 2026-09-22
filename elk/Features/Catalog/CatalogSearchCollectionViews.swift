@@ -2,6 +2,7 @@ import SwiftUI
 
 struct CatalogSongResultsView: View {
     let route: CatalogQueryRoute
+    var artistRanking: CatalogArtistSongsRoute? = nil
 
     @Environment(SearchState.self) private var search
     @State private var tracks: [MusicTrackSnapshot] = []
@@ -11,11 +12,20 @@ struct CatalogSongResultsView: View {
     @State private var errorMessage: String?
     @State private var requestGeneration = UUID()
 
+    private struct LoadRequest: Hashable {
+        let route: CatalogQueryRoute
+        let ranking: CatalogArtistSongsRoute?
+    }
+
     var body: some View {
         content
-            .navigationTitle("歌曲")
-            .task(id: route) {
+            .navigationTitle(artistRanking == nil ? "歌曲" : "歌曲排行")
+            .task(id: LoadRequest(route: route, ranking: artistRanking)) {
                 await reload()
+            }
+            .onDisappear {
+                requestGeneration = UUID()
+                isLoading = false
             }
     }
 
@@ -44,7 +54,7 @@ struct CatalogSongResultsView: View {
                         RemoteTrackRow(
                             result: track,
                             playbackQueue: tracks,
-                            playbackQueueTitle: "“\(route.query)”的搜索结果"
+                            playbackQueueTitle: artistRanking == nil ? "“\(route.query)”的搜索结果" : "\(route.query)的歌曲排行"
                         )
                         Divider()
                     }
@@ -134,12 +144,12 @@ struct CatalogSongResultsView: View {
     private func reload() async {
         let generation = UUID()
         requestGeneration = generation
-        tracks = []
-        nextPage = 1
-        hasMore = true
+        tracks = artistRanking?.tracks ?? []
+        nextPage = artistRanking?.nextPage ?? 1
+        hasMore = artistRanking?.hasMore ?? true
         errorMessage = nil
         isLoading = false
-        await loadNext(generation: generation)
+        if tracks.isEmpty { await loadNext(generation: generation) }
     }
 
     @MainActor
@@ -148,25 +158,47 @@ struct CatalogSongResultsView: View {
         isLoading = true
         errorMessage = nil
         let requestedPage = nextPage
-        let result = await search.page(
-            for: route,
-            number: requestedPage,
-            limit: route.source == .joox ? 20 : 36
-        )
+        let result: SourceSearchResult?
+        if let ranking = artistRanking, ranking.usesNativeDetail {
+            do {
+                let content = try await search.artistContent(for: ranking.artist, page: requestedPage, limit: ranking.pageSize)
+                result = SourceSearchResult(source: ranking.artist.source, page: requestedPage,
+                                            hasMore: content.tracks.hasMore && !content.tracks.items.isEmpty,
+                                            tracks: content.tracks.items, errorMessage: nil)
+            } catch {
+                guard generation == requestGeneration, !Task.isCancelled else { return }
+                isLoading = false
+                errorMessage = error.localizedDescription
+                return
+            }
+        } else {
+            result = await search.page(for: route, number: requestedPage,
+                                       limit: artistRanking?.pageSize ?? (route.source == .joox ? 20 : 36))
+        }
         guard generation == requestGeneration, !Task.isCancelled else { return }
-        isLoading = false
-
         guard let result else {
+            isLoading = false
             errorMessage = "没有收到音乐服务的响应"
             return
         }
         if let message = result.errorMessage {
+            isLoading = false
             errorMessage = message
             return
         }
 
         errorMessage = nil
-        tracks = merging(tracks, with: result.tracks)
+        let pageTracks = result.tracks.filter { track in
+            guard let ranking = artistRanking, !ranking.usesNativeDetail else { return true }
+            return track.artistSnapshots.contains {
+                $0.matches(ranking.artist)
+            }
+        }
+        let input = merging(tracks, with: pageTracks)
+        let merged = await Task.detached(priority: .userInitiated) { UnifiedCatalogIdentity.tracks(input) }.value
+        guard generation == requestGeneration, !Task.isCancelled else { return }
+        tracks = merged
+        isLoading = false
         nextPage = requestedPage + 1
         hasMore = result.hasMore
     }

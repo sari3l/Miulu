@@ -6,6 +6,7 @@ struct LibraryFavoriteButton: View {
     @Binding var isFavorite: Bool
     let name: String
     var usesToolbarStyle = false
+    @Environment(\.appTheme) private var appTheme
     @Environment(\.modelContext) private var context
     @State private var errorMessage: String?
 
@@ -36,6 +37,7 @@ struct LibraryFavoriteButton: View {
         } label: {
             Label("\(isFavorite ? "取消收藏" : "收藏")\(name)", systemImage: isFavorite ? "star.fill" : "star")
                 .labelStyle(.iconOnly)
+                .foregroundStyle(isFavorite ? appTheme.accentForeground : Color.primary)
         }
     }
 }

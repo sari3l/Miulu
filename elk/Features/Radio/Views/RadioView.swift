@@ -234,7 +234,6 @@ private struct RadioProviderSection: View {
                     .foregroundStyle(.secondary)
             }
             Spacer(minLength: 12)
-            SourceBadge(source: source)
         }
         .padding(.horizontal, 20)
         .accessibilityElement(children: .combine)

@@ -127,7 +127,7 @@ nonisolated struct SearchTextRelevance: Comparable, Sendable {
     }
 
     private static func normalized(_ value: String) -> String {
-        let folded = value.folding(
+        let folded = MusicDisplayText.simplified(value).folding(
             options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive],
             locale: .current
         )

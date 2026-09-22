@@ -30,6 +30,11 @@ nonisolated struct PyncmdArtworkRequest {
         precondition(albumA.localRecord === albumB.localRecord && albumB.localRecord!.isFavorite)
         artistB.localRecord!.isFavorite = false
         precondition(!artistA.localRecord!.isFavorite && albumA.localRecord!.isFavorite)
+        try context.save()
+        let artistID = artistA.localRecord!.localID
+        try CatalogFavoriteStore.prepare(tracks: [a.2, b.2], in: context)
+        precondition(!context.hasChanges && artistA.localRecord!.localID == artistID,
+                     "Repeated detail preparation must not mutate existing identities")
         let entries = try context.fetch(FetchDescriptor<PlaylistEntry>())
         precondition(entries.isEmpty)
         let other = try CatalogFavoriteStore.artist(MusicArtistSnapshot(source: .joox, providerID: "different", name: "Artist"), in: context)

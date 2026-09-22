@@ -27,11 +27,6 @@ struct RadioStationPlayableCard: View {
                 playbackState: playbackState,
                 playbackAction: playbackAction
             )
-            .overlay(alignment: .topTrailing) {
-                SourceBadge(source: station.source, isEmphasized: true)
-                    .padding(10)
-                    .allowsHitTesting(false)
-            }
 
             if requiresLogin {
                 Button(action: login) {

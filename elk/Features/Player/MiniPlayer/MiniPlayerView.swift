@@ -21,7 +21,7 @@ struct MiniPlayerView: View {
             } label: {
                 HStack(spacing: 10) {
                     artwork(size: isInline ? 28 : 40)
-                    Text(player.currentTrack?.name ?? "未在播放")
+                    Text(MusicDisplayText.simplified(player.currentTrack?.name ?? "未在播放"))
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.primary)
                         .lineLimit(1)
@@ -29,15 +29,17 @@ struct MiniPlayerView: View {
                 }
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PlaybackControlButtonStyle())
 
             if player.currentTrack != nil {
                 Button(action: player.toggle) {
                     Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
                         .font(.title3)
                         .frame(width: 30, height: 36)
+                        .playbackControlTransition(symbol: player.isPlaying ? "pause.fill" : "play.fill")
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PlaybackControlButtonStyle())
+                .accessibilityLabel(player.isPlaying ? "暂停" : "播放")
                 .disabled(player.currentTrack == nil)
 
                 if !isInline {
@@ -46,7 +48,7 @@ struct MiniPlayerView: View {
                             .font(.title3)
                             .frame(width: 30, height: 36)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(PlaybackControlButtonStyle())
                     .disabled(player.currentTrack == nil)
                 }
             } else {
@@ -88,4 +90,3 @@ struct MiniPlayerView: View {
         }
     }
 }
-

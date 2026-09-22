@@ -8,7 +8,7 @@ struct LocalAlbumGridSection: View {
     var body: some View {
         if !albums.isEmpty {
             VStack(alignment: .leading, spacing: 12) {
-                Text(title)
+                Text(MusicDisplayText.simplified(title))
                     .font(.title2.weight(.bold))
                     .padding(.horizontal, 20)
 
@@ -36,7 +36,7 @@ struct CatalogAlbumGridSection: View {
     var body: some View {
         if !albums.isEmpty {
             VStack(alignment: .leading, spacing: 12) {
-                Text(title)
+                Text(MusicDisplayText.simplified(title))
                     .font(.title2.weight(.bold))
                     .padding(.horizontal, 20)
 
@@ -109,7 +109,7 @@ struct CatalogAlbumHeroHeader: View {
     var body: some View {
         AlbumDetailHero(
             title: album.title, artistName: album.artistNames.joined(separator: " / "),
-            source: album.source, artworkURL: album.artworkURL, seed: album.id.providerID,
+            artworkURL: album.artworkURL, seed: album.id.providerID,
             trackCount: tracks.count,
             artistRoute: album.artists.first.map { Route.catalogArtist($0) },
             play: { play(tracks) }, shuffle: { play(tracks.shuffled()) }
@@ -123,24 +123,8 @@ struct CatalogAlbumHeroHeader: View {
 
     private func play(_ snapshots: [MusicTrackSnapshot]) {
         guard !snapshots.isEmpty else { return }
-        do {
-            let queue = try snapshots.map {
-                try CatalogSearchImporter.track(from: $0, in: modelContext)
-            }
-            guard let first = queue.first else { return }
-            try modelContext.save()
-            player.play(
-                first,
-                in: queue,
-                context: modelContext,
-                originCatalogAlbumID: album.id,
-                originTitle: album.title
-            )
-        } catch {
-            modelContext.rollback()
-            errorMessage = error.localizedDescription
-            isShowingError = true
-        }
+        player.playCatalog(snapshots[0], in: snapshots, context: modelContext,
+                           originCatalogAlbumID: album.id, originTitle: album.title)
     }
 }
 
@@ -148,7 +132,6 @@ struct CatalogAlbumHeroHeader: View {
 struct AlbumDetailHero: View {
     let title: String
     let artistName: String
-    let source: CatalogSource?
     let artworkURL: String?
     let seed: String
     let trackCount: Int
@@ -164,17 +147,16 @@ struct AlbumDetailHero: View {
             ArtworkView(seed: seed, url: artworkURL, cornerRadius: 10, showsNote: false, targetSize: 900)
         } metadata: {
             VStack(alignment: .leading, spacing: 9) {
-                Text(title).font(.largeTitle.weight(.bold)).lineLimit(2)
+                Text(MusicDisplayText.simplified(title)).font(.largeTitle.weight(.bold)).lineLimit(2)
                 if let artistRoute {
                     NavigationLink(value: artistRoute) {
-                        Text(artistName).font(.title3)
+                        Text(MusicDisplayText.simplified(artistName)).font(.title3)
                             .foregroundStyle(appTheme.accentText(in: colorScheme))
                     }.buttonStyle(.plain)
                 } else {
-                    Text(artistName).font(.title3).foregroundStyle(.secondary)
+                    Text(MusicDisplayText.simplified(artistName)).font(.title3).foregroundStyle(.secondary)
                 }
                 HStack(spacing: 10) {
-                    if let source { SourceBadge(source: source) }
                     Text("\(trackCount) 首")
                     if !details.isEmpty { Text(details) }
                 }

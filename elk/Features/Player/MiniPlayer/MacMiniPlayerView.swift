@@ -10,7 +10,7 @@ struct MacMiniPlayerView: View {
 
     @Environment(PlayerController.self) private var player
     @Environment(\.appTheme) private var appTheme
-    @State private var isLogoHovering = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isVolumeExpanded = false
 
     var body: some View {
@@ -21,18 +21,24 @@ struct MacMiniPlayerView: View {
                     iconButton("shuffle", active: player.isShuffled) {
                         player.isShuffled.toggle()
                     }
+                    .accessibilityLabel("随机播放")
+                    .accessibilityValue(player.isShuffled ? "已开启" : "已关闭")
                     iconButton("backward.fill") { player.previous() }
                     Button(action: player.toggle) {
                         Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
                             .font(.title2)
                             .frame(width: 32, height: 32)
+                            .playbackControlTransition(symbol: player.isPlaying ? "pause.fill" : "play.fill")
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(PlaybackControlButtonStyle())
+                    .accessibilityLabel(player.isPlaying ? "暂停" : "播放")
                     .disabled(player.currentTrack == nil)
                     iconButton("forward.fill") { player.next() }
                     iconButton(repeatSymbol, active: player.repeatMode != .off) {
                         player.cycleRepeat()
                     }
+                    .accessibilityLabel("循环模式")
+                    .accessibilityValue(repeatDescription)
                 }
                 .frame(width: Self.leftControlWidth)
                 .opacity(player.currentTrack == nil ? 0.38 : 1)
@@ -58,14 +64,22 @@ struct MacMiniPlayerView: View {
                                     "quote.bubble",
                                     active: player.isInspectorPresented && player.inspector == .lyrics
                                 ) {
-                                    player.toggleLyrics()
+                                    withAnimation(reduceMotion ? nil : PlaybackControlMotion.panel) {
+                                        player.toggleLyrics()
+                                    }
                                 }
+                                .accessibilityLabel("歌词")
+                                .accessibilityValue(player.isInspectorPresented && player.inspector == .lyrics ? "已显示" : "已隐藏")
                                 iconButton(
                                     "list.bullet",
                                     active: player.isInspectorPresented && player.inspector == .queue
                                 ) {
-                                    player.toggleQueue()
+                                    withAnimation(reduceMotion ? nil : PlaybackControlMotion.panel) {
+                                        player.toggleQueue()
+                                    }
                                 }
+                                .accessibilityLabel("播放队列")
+                                .accessibilityValue(player.isInspectorPresented && player.inspector == .queue ? "已显示" : "已隐藏")
 #if os(macOS)
                                 AirPlayRoutePicker(
                                     player: player.routePlayer,
@@ -83,23 +97,22 @@ struct MacMiniPlayerView: View {
                     .clipped()
 
                     Button {
-                        withAnimation(.smooth(duration: 0.24, extraBounce: 0)) {
-                            isVolumeExpanded.toggle()
-                        }
+                        isVolumeExpanded.toggle()
                     } label: {
                         Image(systemName: volumeSymbol)
                             .foregroundStyle(.primary)
                             .frame(width: 20, height: 28)
                             .contentShape(Rectangle())
+                            .playbackControlTransition(symbol: volumeSymbol)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(PlaybackControlButtonStyle())
                     .accessibilityLabel(isVolumeExpanded ? "收起音量控制" : "展开音量控制")
                     .accessibilityValue("\(Int((player.volume * 100).rounded()))%")
                     .help(isVolumeExpanded ? "收起音量控制" : "调整音量")
                 }
                 .frame(width: 103, alignment: .trailing)
                 .animation(
-                    .smooth(duration: 0.24, extraBounce: 0),
+                    reduceMotion ? nil : PlaybackControlMotion.panel,
                     value: isVolumeExpanded
                 )
             }
@@ -119,40 +132,26 @@ struct MacMiniPlayerView: View {
         if let track = player.currentTrack {
             MacMiniPlayerTrackStage(track: track)
         } else {
-            Button(action: player.presentNowPlaying) {
-                ZStack {
-                    HStack(spacing: 5) {
-                        Image(systemName: "music.note")
-                        Text("elk")
-                            .tracking(-0.6)
-                    }
-                    .foregroundStyle(.secondary.opacity(0.85))
-                    .scaleEffect(isLogoHovering ? 1.05 : 1)
-                    .brightness(isLogoHovering ? -0.12 : 0)
-
-                    Image(systemName: "arrow.up.left.and.arrow.down.right")
-                        .font(.system(size: 21, weight: .bold))
-                        .foregroundStyle(.primary)
-                        .opacity(isLogoHovering ? 1 : 0)
-                        .scaleEffect(isLogoHovering ? 1 : 0.86)
-                        .accessibilityHidden(true)
-                }
-                .font(.title2.weight(.bold))
+            Image("ELKSymbolVector")
+                .resizable()
+                .scaledToFit()
+                .frame(width: 44, height: 32)
+                .foregroundStyle(.secondary.opacity(0.85))
                 .frame(maxWidth: .infinity, minHeight: 48)
-                .contentShape(Rectangle())
-                .onHover { hovering in
-                    isLogoHovering = hovering
-                }
-                .animation(.easeInOut(duration: 0.2), value: isLogoHovering)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("打开播放页")
-            .help("打开播放页")
+                .accessibilityLabel("elk，未在播放")
         }
     }
 
     private var repeatSymbol: String {
         player.repeatMode == .one ? "repeat.1" : "repeat"
+    }
+
+    private var repeatDescription: String {
+        switch player.repeatMode {
+        case .off: "已关闭"
+        case .all: "列表循环"
+        case .one: "单曲循环"
+        }
     }
 
     private var volumeSymbol: String {
@@ -168,8 +167,9 @@ struct MacMiniPlayerView: View {
                 .foregroundStyle(active ? appTheme.accentForeground : Color.primary)
                 .frame(width: 20, height: 28)
                 .contentShape(Rectangle())
+                .playbackControlTransition(symbol: systemName, isActive: active)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PlaybackControlButtonStyle())
     }
 }
 
@@ -188,6 +188,7 @@ private struct MacMiniPlayerTrackStage: View {
     @Environment(LibraryCollectionStore.self) private var library
     @Environment(\.modelContext) private var modelContext
     @Environment(\.appTheme) private var appTheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovering = false
     @State private var isProgressHovering = false
     @State private var isArtworkHovering = false
@@ -252,11 +253,11 @@ private struct MacMiniPlayerTrackStage: View {
             isProgressExpanded = true
         }
         .animation(
-            .smooth(duration: 0.18, extraBounce: 0),
+            reduceMotion ? nil : PlaybackControlMotion.stateChange,
             value: isFavoriteToggleVisible
         )
         .animation(
-            .smooth(duration: 0.18, extraBounce: 0),
+            reduceMotion ? nil : PlaybackControlMotion.stateChange,
             value: isProgressExpanded
         )
         .alert("操作失败", isPresented: $isShowingFavoriteError) {
@@ -277,7 +278,7 @@ private struct MacMiniPlayerTrackStage: View {
                         showsNote: false,
                         targetSize: 38
                     )
-                    .scaleEffect(isArtworkHovering ? 1.06 : 1)
+                    .scaleEffect(isArtworkHovering && !reduceMotion ? 1.06 : 1)
                     .brightness(isArtworkHovering ? -0.14 : 0)
 
                     Image(systemName: "arrow.up.left.and.arrow.down.right")
@@ -285,7 +286,7 @@ private struct MacMiniPlayerTrackStage: View {
                         .foregroundStyle(.white)
                         .shadow(color: .black.opacity(0.75), radius: 2, y: 1)
                         .opacity(isArtworkHovering ? 1 : 0)
-                        .scaleEffect(isArtworkHovering ? 1 : 0.86)
+                        .scaleEffect(isArtworkHovering || reduceMotion ? 1 : 0.86)
                         .accessibilityHidden(true)
                 }
                 .frame(width: 38, height: 38)
@@ -294,15 +295,15 @@ private struct MacMiniPlayerTrackStage: View {
                 .onHover { hovering in
                     isArtworkHovering = hovering
                 }
-                .animation(.easeInOut(duration: 0.2), value: isArtworkHovering)
+                .animation(reduceMotion ? nil : PlaybackControlMotion.stateChange, value: isArtworkHovering)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PlaybackControlButtonStyle())
             .accessibilityLabel("打开\(track.name)的播放页")
             .help("打开播放页")
 
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 5) {
-                    Text(track.name)
+                    Text(MusicDisplayText.simplified(track.name))
                         .font(.headline)
                         .lineLimit(1)
 
@@ -314,15 +315,19 @@ private struct MacMiniPlayerTrackStage: View {
                             )
                             .frame(width: 18, height: 18)
                             .contentShape(Rectangle())
+                            .playbackControlTransition(
+                                symbol: track.isFavorite ? "star.fill" : "star",
+                                isActive: track.isFavorite
+                            )
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(PlaybackControlButtonStyle())
                     .opacity(isFavoriteToggleVisible ? 1 : 0)
                     .allowsHitTesting(isFavoriteToggleVisible)
                     .accessibilityHidden(!isFavoriteToggleVisible)
                     .accessibilityLabel(track.isFavorite ? "取消喜欢\(track.name)" : "喜欢\(track.name)")
                     .help(track.isFavorite ? "取消喜欢" : "喜欢")
                 }
-                Text(subtitle)
+                Text(MusicDisplayText.simplified(subtitle))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -386,6 +391,7 @@ private struct MacMiniPlayerProgressTimingView: View {
 
 private struct MacPlaybackProgressView: View {
     @Environment(PlayerController.self) private var player
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Binding var isExpanded: Bool
     @Binding var previewTime: TimeInterval?
 
@@ -423,7 +429,7 @@ private struct MacPlaybackProgressView: View {
                 : MacMiniPlayerTrackMetrics.collapsedProgressHitTargetHeight
         )
         .contentShape(Rectangle())
-        .animation(.smooth(duration: 0.18, extraBounce: 0), value: isExpanded)
+        .animation(reduceMotion ? nil : PlaybackControlMotion.stateChange, value: isExpanded)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("播放进度")
         .accessibilityValue("\(displayedTime.mmss)，剩余\(remainingTime.mmss)")

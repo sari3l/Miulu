@@ -12,7 +12,7 @@ struct MediaCardFavoriteMetadata: View {
         VStack(alignment: .leading, spacing: 2) {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 6) {
-                    Text(title)
+                    Text(MusicDisplayText.simplified(title))
                         .fixedSize(horizontal: true, vertical: false)
                         .allowsHitTesting(false)
                     favoriteButton
@@ -26,7 +26,7 @@ struct MediaCardFavoriteMetadata: View {
             .font(.subheadline.weight(.semibold))
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            Text(subtitle)
+            Text(MusicDisplayText.simplified(subtitle))
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
@@ -63,13 +63,13 @@ private struct HoverScrollingTitle: View {
     @State private var isScrolling = false
 
     var body: some View {
-        Text(title)
+        Text(MusicDisplayText.simplified(title))
             .lineLimit(1)
             .hidden()
             .overlay {
                 GeometryReader { geometry in
                     let overflow = max(0, textWidth - geometry.size.width)
-                    Text(title)
+                    Text(MusicDisplayText.simplified(title))
                         .fixedSize(horizontal: true, vertical: false)
                         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { textWidth = $0 }
                         .offset(x: isScrolling ? -overflow : 0)

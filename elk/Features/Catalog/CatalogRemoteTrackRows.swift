@@ -1,6 +1,14 @@
 import SwiftData
 import SwiftUI
 
+enum ArtistRankingLayout {
+    static let rowHeight: CGFloat = 58
+    static let rowSpacing: CGFloat = 6
+    static let rowCount = 3
+    static let bottomInset: CGFloat = 4
+    static let contentHeight = rowHeight * CGFloat(rowCount) + rowSpacing * CGFloat(rowCount - 1) + bottomInset
+}
+
 struct LocalTopTracksSection: View {
     let title: String
     let tracks: [Track]
@@ -18,7 +26,7 @@ struct LocalTopTracksSection: View {
 
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHGrid(
-                    rows: Array(repeating: GridItem(.fixed(58), spacing: 6), count: 3),
+                    rows: Array(repeating: GridItem(.fixed(ArtistRankingLayout.rowHeight), spacing: ArtistRankingLayout.rowSpacing), count: ArtistRankingLayout.rowCount),
                     spacing: 18
                 ) {
                     ForEach(visibleTracks.enumerated(), id: \.element.localID) { index, track in
@@ -36,8 +44,9 @@ struct LocalTopTracksSection: View {
                     }
                 }
                 .padding(.horizontal, 20)
-                .padding(.bottom, 4)
+                .padding(.bottom, ArtistRankingLayout.bottomInset)
             }
+            .frame(height: ArtistRankingLayout.contentHeight, alignment: .top)
         }
     }
 
@@ -50,6 +59,7 @@ struct CatalogTopTracksSection: View {
     let title: String
     let tracks: [MusicTrackSnapshot]
     let destination: Route
+    var horizontalInset: CGFloat = 20
 
     var body: some View {
         let visibleTracks = tracks.prefix(24)
@@ -59,11 +69,11 @@ struct CatalogTopTracksSection: View {
                 SectionTitleLabel(title: title)
             }
             .buttonStyle(.plain)
-            .padding(.horizontal, 20)
+            .padding(.horizontal, horizontalInset)
 
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHGrid(
-                    rows: Array(repeating: GridItem(.fixed(58), spacing: 6), count: 3),
+                    rows: Array(repeating: GridItem(.fixed(ArtistRankingLayout.rowHeight), spacing: ArtistRankingLayout.rowSpacing), count: ArtistRankingLayout.rowCount),
                     spacing: 18
                 ) {
                     ForEach(visibleTracks.enumerated(), id: \.element.id) { index, track in
@@ -80,9 +90,10 @@ struct CatalogTopTracksSection: View {
                             .frame(width: 330)
                     }
                 }
-                .padding(.horizontal, 20)
-                .padding(.bottom, 4)
+                .padding(.horizontal, horizontalInset)
+                .padding(.bottom, ArtistRankingLayout.bottomInset)
             }
+            .frame(height: ArtistRankingLayout.contentHeight, alignment: .top)
         }
     }
 
@@ -148,7 +159,6 @@ struct CatalogAlbumTrackRow: View {
             name: track.title,
             artistName: track.artistName,
             albumName: track.album,
-            source: track.source,
             duration: track.duration,
             isFavorite: importedTracks.first?.isFavorite == true,
             layout: layout,
@@ -274,23 +284,8 @@ struct CatalogAlbumTrackRow: View {
     }
 
     private func play() {
-        do {
-            let queue = try resolvedQueue()
-            guard let imported = queue.first(where: {
-                $0.source == track.source && $0.playbackID == track.playbackID
-            }) else { return }
-            try modelContext.save()
-            player.play(
-                imported,
-                in: queue,
-                context: modelContext,
-                originRemotePlaylistID: originRemotePlaylistID,
-                originTitle: playbackQueueTitle
-            )
-        } catch {
-            modelContext.rollback()
-            present(error)
-        }
+        player.playCatalog(track, in: playbackQueue, context: modelContext,
+                           originRemotePlaylistID: originRemotePlaylistID, originTitle: playbackQueueTitle)
     }
 
     private func togglePlayback() {
@@ -346,14 +341,7 @@ struct CatalogAlbumTrackRow: View {
         }
     }
 
-    private func resolvedQueue() throws -> [Track] {
-        try playbackQueue.map {
-            try CatalogSearchImporter.track(from: $0, in: modelContext)
-        }
-    }
-
     private func resolvedTrack() throws -> Track {
-        if let imported = importedTracks.first { return imported }
         return try CatalogSearchImporter.track(from: track, in: modelContext)
     }
 

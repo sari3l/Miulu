@@ -17,33 +17,10 @@ enum LocalLibraryIdentityStore {
         return record
     }
 
-    /// Only cross-source recordings with matching title, full artist credits,
-    /// album and near-equal duration are linked automatically. Ambiguity stays separate.
+    /// Upgrade existing identities as well as newly imported provider endpoints.
     static func reconcile(in context: ModelContext) throws {
+        try UnifiedRecordingStore.reconcile(in: context)
         let tracks = try context.fetch(FetchDescriptor<Track>()).sorted { $0.addedAt < $1.addedAt }
-        let records = try context.fetch(FetchDescriptor<LocalTrackRecord>())
-        var recordsByKey = Dictionary(grouping: records, by: { $0.matchKey })
-        for track in tracks where track.localRecord == nil {
-            let credits = track.artistNames.isEmpty ? track.artists.map(\.name) : track.artistNames
-            let key = LibraryIdentityKey.joined([track.name, track.albumName] + credits.map(LibraryIdentityKey.normalized).sorted())
-            let candidates = (recordsByKey[key] ?? []).filter { record in
-                record.matchKey == key && !track.name.isEmpty && !track.albumName.isEmpty && !credits.isEmpty
-                    && !record.variants.isEmpty
-                    && record.variants.allSatisfy { $0.source != track.source && $0.duration > 0 && track.duration > 0 && abs($0.duration - track.duration) <= 2 }
-                    && !record.variants.contains { $0.source == track.source }
-            }
-            let record: LocalTrackRecord
-            if candidates.count == 1 {
-                record = candidates[0]
-            } else {
-                record = LocalTrackRecord(matchKey: key)
-                context.insert(record)
-                recordsByKey[key, default: []].append(record)
-            }
-            if record.artworkURL == nil { record.artworkURL = track.pictureID ?? track.album?.pictureID }
-            track.localRecord = record
-            if !record.variants.contains(where: { $0.localID == track.localID }) { record.variants.append(track) }
-        }
 
         // A shared recording is evidence for linking its album and artist mappings.
         // Names alone never merge unrelated artists or different album editions.
@@ -53,16 +30,18 @@ enum LocalLibraryIdentityStore {
             }
             let siblings = track.localRecord?.variants ?? [track]
             if let album = track.album {
-                let key = LibraryIdentityKey.joined([album.name])
+                let key = UnifiedCatalogIdentity.normalized(album.name)
                 let matches = siblings.compactMap(\.album).filter {
-                    LibraryIdentityKey.joined([$0.name]) == key
+                    UnifiedCatalogIdentity.normalized($0.name) == key
                         && ($0.yearText.isEmpty || album.yearText.isEmpty || $0.yearText == album.yearText)
                 }
-                let record = matches.compactMap(\.localRecord)
+                let oldRecords = UnifiedCatalogIdentity.unique(matches.compactMap(\.localRecord), by: \.localID)
+                let record = oldRecords
                     .min { $0.localID.uuidString < $1.localID.uuidString }
                     ?? LocalAlbumRecord(matchKey: key)
                 if record.modelContext == nil { context.insert(record) }
                 if record.artworkURL == nil { record.artworkURL = matches.compactMap(\.pictureID).first }
+                record.providerReferencesData = mergedProviderIDs([record.providerReferencesData] + matches.map { $0.localRecord?.providerReferencesData })
                 for match in matches {
                     record.isFavorite = record.isFavorite || (match.localRecord?.isFavorite ?? false)
                     let variants = match.localRecord?.variants ?? [match]
@@ -71,14 +50,19 @@ enum LocalLibraryIdentityStore {
                         if !record.variants.contains(where: { $0.localID == variant.localID }) { record.variants.append(variant) }
                     }
                 }
+                for obsolete in oldRecords where obsolete !== record && obsolete.variants.isEmpty {
+                    context.delete(obsolete)
+                }
             }
             for artist in track.artists {
-                let key = LibraryIdentityKey.normalized(artist.name)
-                let matches = siblings.flatMap(\.artists).filter { LibraryIdentityKey.normalized($0.name) == key }
-                let record = matches.compactMap(\.localRecord)
+                let key = UnifiedCatalogIdentity.artistCreditKey(artist.name)
+                let matches = siblings.flatMap(\.artists).filter { UnifiedCatalogIdentity.artistCreditKey($0.name) == key }
+                let oldRecords = UnifiedCatalogIdentity.unique(matches.compactMap(\.localRecord), by: \.localID)
+                let record = oldRecords
                     .min { $0.localID.uuidString < $1.localID.uuidString }
                     ?? LocalArtistRecord(matchKey: key)
                 if record.modelContext == nil { context.insert(record) }
+                record.providerReferencesData = mergedProviderIDs([record.providerReferencesData] + matches.map { $0.localRecord?.providerReferencesData })
                 if record.artworkURL == nil, let source = matches.first(where: { $0.artworkURL != nil }) {
                     record.artworkURL = source.artworkURL
                     record.artworkSourceRaw = source.sourceRaw
@@ -92,8 +76,20 @@ enum LocalLibraryIdentityStore {
                         if !record.variants.contains(where: { $0.localID == variant.localID }) { record.variants.append(variant) }
                     }
                 }
+                for obsolete in oldRecords where obsolete !== record && obsolete.variants.isEmpty {
+                    context.delete(obsolete)
+                }
             }
         }
         try context.save()
+    }
+
+    private static func mergedProviderIDs(_ values: [Data?]) -> Data? {
+        let ids = values.compactMap { $0 }.flatMap { (try? JSONDecoder().decode([CatalogEntityID].self, from: $0)) ?? [] }
+        guard !ids.isEmpty else { return nil }
+        let ordered = Set(ids).sorted { lhs, rhs in
+            "\(lhs.source.rawValue):\(lhs.kind.rawValue):\(lhs.providerID)" < "\(rhs.source.rawValue):\(rhs.kind.rawValue):\(rhs.providerID)"
+        }
+        return try? JSONEncoder().encode(ordered)
     }
 }

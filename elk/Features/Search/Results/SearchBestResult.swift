@@ -52,6 +52,7 @@ struct BestSearchResultCard: View {
     let sourceTracks: [MusicTrackSnapshot]
     var size: SearchResultCardSize = .regular
 
+    @Environment(\.catalogLibraryMetadata) private var libraryMetadata
     @Environment(PlayerController.self) private var player
     @Environment(SearchState.self) private var search
     @Environment(\.modelContext) private var modelContext
@@ -126,7 +127,7 @@ struct BestSearchResultCard: View {
     }
 
     private var label: some View {
-        SearchResultCardLabel(title: title, subtitle: subtitle, size: size) { artwork }
+        SearchResultCardLabel(title: title, subtitle: subtitle, size: size, isFavorite: libraryMetadata.isFavorite(item)) { artwork }
     }
 
     @ViewBuilder
@@ -366,15 +367,7 @@ struct BestSearchResultCard: View {
     }
 
     private func play(_ track: MusicTrackSnapshot) {
-        do {
-            let imported = try CatalogSearchImporter.track(from: track, in: modelContext)
-            try modelContext.save()
-            player.play(imported, context: modelContext)
-        } catch {
-            modelContext.rollback()
-            errorMessage = error.localizedDescription
-            isShowingError = true
-        }
+        player.playCatalog(track, context: modelContext)
     }
 
     private func playNext(_ track: MusicTrackSnapshot) {
@@ -414,23 +407,8 @@ struct BestSearchResultCard: View {
             return
         }
 
-        do {
-            let queue = try snapshots.map {
-                try CatalogSearchImporter.track(from: $0, in: modelContext)
-            }
-            guard let first = queue.first else { return }
-            try modelContext.save()
-            player.play(
-                first,
-                in: queue,
-                context: modelContext,
-                originCatalogAlbumID: album.id,
-                originTitle: album.title
-            )
-        } catch {
-            modelContext.rollback()
-            present(error)
-        }
+        player.playCatalog(snapshots[0], in: snapshots, context: modelContext,
+                           originCatalogAlbumID: album.id, originTitle: album.title)
     }
 
     private func present(_ error: Error) {

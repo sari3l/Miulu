@@ -84,25 +84,46 @@ nonisolated enum UnblockService {
         let channel: UnblockChannel
     }
 
-    static func resolve(_ query: UnblockQuery, bitrate: Int = 999) async -> Resolved? {
+    enum ResolutionError: LocalizedError, Sendable {
+        case noMatchingRecording
+        case sourceFailed(PyncmdSource, String)
+
+        var errorDescription: String? {
+            switch self {
+            case .noMatchingRecording:
+                "备用音源未找到匹配的歌曲版本"
+            case .sourceFailed(let source, let reason):
+                "\(source == .joox ? "Joox" : "网易云音乐") 备用音源：\(reason)"
+            }
+        }
+    }
+
+    static func resolve(
+        _ query: UnblockQuery,
+        bitrate: Int = 999,
+        client: PyncmdClient = .shared
+    ) async throws -> Resolved {
+        try Task.checkCancellation()
         if let source = PyncmdSource(catalogSource: query.source) {
-            return await resolveDirect(
+            return try await resolveDirect(
                 source: source,
                 id: query.playbackID,
-                bitrate: bitrate
+                bitrate: bitrate,
+                client: client
             )
         }
-        guard query.source == .qq else { return nil }
-        return await resolveQQByMetadata(query, bitrate: bitrate)
+        guard query.source == .qq else { throw PyncmdError.invalidSource }
+        return try await resolveQQByMetadata(query, bitrate: bitrate, client: client)
     }
 
     private static func resolveDirect(
         source: PyncmdSource,
         id: String,
-        bitrate: Int
-    ) async -> Resolved? {
+        bitrate: Int,
+        client: PyncmdClient
+    ) async throws -> Resolved {
         do {
-            let audio = try await PyncmdClient.shared.stream(
+            let audio = try await client.stream(
                 source: source,
                 id: id,
                 bitrate: bitrate
@@ -113,62 +134,70 @@ nonisolated enum UnblockService {
                 bitrate: audio.bitrate,
                 size: audio.size
             )
+        } catch is CancellationError {
+            throw CancellationError()
         } catch {
+            let code = (error as? PyncmdError)?.diagnosticCode ?? "unexpected_error"
             logger.debug(
-                "Unlock stream failed source=\(source.rawValue, privacy: .public) error=\(String(describing: type(of: error)), privacy: .public)"
+                "Unlock stream failed source=\(source.rawValue, privacy: .public) bitrate=\(bitrate, privacy: .public) error=\(code, privacy: .public)"
             )
-            return nil
+            throw ResolutionError.sourceFailed(source, error.localizedDescription)
         }
     }
 
     /// GD Studio no longer accepts the former `tencent` source. When QQ
-    /// explicitly denies playback entitlement, resolve the same recording in
+    /// cannot provide official playback, resolve the same recording in
     /// a supported catalog without sending QQ identifiers or account cookies.
     private static func resolveQQByMetadata(
         _ query: UnblockQuery,
-        bitrate: Int
-    ) async -> Resolved? {
+        bitrate: Int,
+        client: PyncmdClient
+    ) async throws -> Resolved {
         let title = query.title.trimmingCharacters(in: .whitespacesAndNewlines)
         let artists = query.artists
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty && $0 != "未知艺人" }
-        guard !title.isEmpty, !artists.isEmpty else { return nil }
+        guard !title.isEmpty, !artists.isEmpty else {
+            throw ResolutionError.noMatchingRecording
+        }
 
         let searchText = ([title] + Array(artists.prefix(2))).joined(separator: " ")
+        let items: [PyncmdSearchItem]
         do {
-            let items = try await PyncmdClient.shared.search(
+            items = try await client.search(
                 searchText,
                 source: .joox,
                 limit: 10
             )
-            logger.debug("QQ unlock search candidates=\(items.count, privacy: .public)")
-            try Task.checkCancellation()
-            for item in items {
-                let matches = isSameRecording(
-                    item,
-                    title: title,
-                    artists: artists,
-                    album: query.album,
-                    duration: query.duration
-                )
-                logger.debug("QQ unlock candidate match=\(matches, privacy: .public)")
-                guard matches else { continue }
-                if let resolved = await resolveDirect(
-                    source: .joox,
-                    id: item.id,
-                    bitrate: bitrate
-                ) {
-                    return resolved
-                }
-                try Task.checkCancellation()
-            }
+        } catch is CancellationError {
+            throw CancellationError()
         } catch {
+            let code = (error as? PyncmdError)?.diagnosticCode ?? "unexpected_error"
             logger.debug(
-                "QQ unlock search failed error=\(String(describing: type(of: error)), privacy: .public)"
+                "QQ unlock search failed error=\(code, privacy: .public)"
             )
-            return nil
+            throw ResolutionError.sourceFailed(.joox, error.localizedDescription)
         }
-        return nil
+        try Task.checkCancellation()
+        let matches = items.filter {
+            isSameRecording($0, title: title, artists: artists,
+                            album: query.album, duration: query.duration)
+        }
+        logger.debug("QQ unlock search candidates=\(items.count, privacy: .public) matched=\(matches.count, privacy: .public)")
+        var lastError: Error = ResolutionError.noMatchingRecording
+        var attemptedIDs = Set<String>()
+        for item in matches where attemptedIDs.insert(item.id).inserted {
+            try Task.checkCancellation()
+            do {
+                return try await resolveDirect(source: .joox, id: item.id,
+                                               bitrate: bitrate, client: client)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                lastError = error
+            }
+        }
+        throw lastError
     }
 
     static func isSameRecording(
@@ -215,8 +244,8 @@ nonisolated enum UnblockService {
             .lowercased()
     }
 
-    static func resolve(_ track: Track, bitrate: Int = 999) async -> Resolved? {
-        await resolve(UnblockQuery(track), bitrate: bitrate)
+    static func resolve(_ track: Track, bitrate: Int = 999) async throws -> Resolved {
+        try await resolve(UnblockQuery(track), bitrate: bitrate)
     }
 
     static func resolveLyrics(_ query: UnblockLyricsQuery) async throws -> ResolvedLyrics? {

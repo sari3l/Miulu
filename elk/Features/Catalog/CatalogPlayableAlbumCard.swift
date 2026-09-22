@@ -4,7 +4,9 @@ import SwiftUI
 struct CatalogPlayableAlbumCard: View {
     let album: MusicAlbumSnapshot
     var sourceTracks: [MusicTrackSnapshot] = []
+    var showsMetadata = true
 
+    @Environment(\.catalogLibraryMetadata) private var libraryMetadata
     @Environment(PlayerController.self) private var player
     @Environment(SearchState.self) private var search
     @Environment(\.modelContext) private var modelContext
@@ -14,15 +16,23 @@ struct CatalogPlayableAlbumCard: View {
 
     var body: some View {
         PlayableMediaCard(
-            title: album.title,
-            subtitle: album.artistNames.joined(separator: " / "),
+            title: MusicDisplayText.simplified(album.title),
+            subtitle: MusicDisplayText.simplified(album.artistNames.joined(separator: " / ")),
             seed: String(describing: album.id),
             url: album.artworkURL,
+            showsMetadata: showsMetadata,
             navigationValue: Route.catalogAlbum(album),
             playbackState: playbackState,
             playbackAction: playbackAction,
             navigationAccessibilityLabel: "查看专辑\(album.title)"
         )
+        .overlay(alignment: .topTrailing) {
+            if libraryMetadata.isFavorite(.album(album)) {
+                Image(systemName: "star.fill").foregroundStyle(.tint)
+                    .padding(7).background(.regularMaterial, in: Circle()).padding(8)
+                    .accessibilityLabel("已收藏").allowsHitTesting(false)
+            }
+        }
         .alert("操作失败", isPresented: $isShowingError) {
             Button("好", role: .cancel) {}
         } message: {
@@ -85,23 +95,8 @@ struct CatalogPlayableAlbumCard: View {
             return
         }
 
-        do {
-            let queue = try snapshots.map {
-                try CatalogSearchImporter.track(from: $0, in: modelContext)
-            }
-            guard let first = queue.first else { return }
-            try modelContext.save()
-            player.play(
-                first,
-                in: queue,
-                context: modelContext,
-                originCatalogAlbumID: album.id,
-                originTitle: album.title
-            )
-        } catch {
-            modelContext.rollback()
-            present(error)
-        }
+        player.playCatalog(snapshots[0], in: snapshots, context: modelContext,
+                           originCatalogAlbumID: album.id, originTitle: album.title)
     }
 
     private func present(_ error: Error) {
@@ -124,9 +119,10 @@ enum CatalogAlbumTrackResolver {
         var seenPageTracks = Set<MusicTrackSnapshot.ID>()
         var pageNumber = 1
 
-        if album.source == .joox,
-           !album.providerID.isEmpty,
+        if !album.providerID.isEmpty,
            !album.providerID.hasPrefix("display:") {
+            resolved = []
+            seen = []
             while true {
                 try Task.checkCancellation()
                 let page = try await search.albumTracks(

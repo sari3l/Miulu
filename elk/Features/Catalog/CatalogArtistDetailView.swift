@@ -8,21 +8,20 @@ struct CatalogArtistDetailView: View {
     @State private var catalogArtists: [MusicArtistSnapshot] = []
     @State private var catalogAlbums: [MusicAlbumSnapshot] = []
     @State private var matchingTracks: [MusicTrackSnapshot] = []
+    @State private var songsNextPage = 1
+    @State private var songsHaveMore = false
     @State private var matchingAlbums: [MusicAlbumSnapshot] = []
-    @State private var relatedArtists: [RelatedArtistItem] = []
     @State private var loadedArtworkURL: String?
     @State private var hasLoadedInitialPage = false
     @State private var isLoading = false
     @State private var errorMessage: String?
     @State private var requestGeneration = UUID()
-    @State private var heroHeight: CGFloat = 0
+    private let heroHeight: CGFloat = 320
 
     private var artworkURL: String? { loadedArtworkURL ?? artist.artworkURL }
     private var pageSize: Int { artist.source == .joox ? 20 : 24 }
-    private var usesNativeJooxDetail: Bool {
-        artist.source == .joox
-            && !artist.providerID.isEmpty
-            && !artist.providerID.hasPrefix("display:")
+    private var usesNativeDetail: Bool {
+        artist.hasProviderIdentity
     }
     private var route: CatalogQueryRoute {
         CatalogQueryRoute(query: artist.name, source: artist.source)
@@ -32,19 +31,14 @@ struct CatalogArtistDetailView: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 30) {
                 ArtistHeroHeader(
-                    name: artist.name,
+                    name: artist.displayName,
                     artworkSeed: artist.id.providerID,
                     artworkURL: artworkURL,
-                    sourceName: artist.source.displayName,
                     tracks: [],
-                    remoteTracks: matchingTracks
+                    remoteTracks: matchingTracks,
+                    artist: artist
                 )
-                .onGeometryChange(for: CGFloat.self) { proxy in
-                    proxy.size.height
-                } action: { newHeight in
-                    guard abs(newHeight - heroHeight) >= 1 else { return }
-                    heroHeight = newHeight
-                }
+
 
                 if isLoading, !hasLoadedInitialPage {
                     VStack(alignment: .leading, spacing: 24) {
@@ -58,12 +52,13 @@ struct CatalogArtistDetailView: View {
                     .padding(.horizontal, 20)
                     .frame(maxWidth: .infinity, minHeight: 220, alignment: .top)
                 } else if !showsCenteredState {
-                    CatalogTopTracksSection(
-                        title: "歌曲排行",
-                        tracks: Array(matchingTracks.prefix(24)),
-                        destination: .catalogSongs(
-                            route
-                        )
+                    ArtistLatestReleaseSection(
+                        albums: matchingAlbums,
+                        tracks: matchingTracks,
+                        destination: .catalogArtistSongs(CatalogArtistSongsRoute(
+                            artist: artist, tracks: matchingTracks, nextPage: songsNextPage,
+                            pageSize: pageSize, hasMore: songsHaveMore
+                        ))
                     )
 
                     CatalogAlbumGridSection(
@@ -88,11 +83,7 @@ struct CatalogArtistDetailView: View {
                         )
                     }
 
-                    RelatedArtistsSection(
-                        title: "合作艺人",
-                        artists: relatedArtists
-                    )
-                    .background(RelatedArtistsSection.backgroundColor)
+                    CatalogArtistCollaboratorsSection(artist: artist, seedTracks: matchingTracks)
                 }
             }
         }
@@ -118,7 +109,8 @@ struct CatalogArtistDetailView: View {
         .ignoresSafeArea(.container, edges: .top)
         .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
 #endif
-        .navigationTitle(artist.name)
+        .catalogLibraryMetadata()
+        .navigationTitle(artist.displayName)
             .toolbar {
 #if os(macOS)
                 ToolbarSpacer(.flexible, placement: .principal)
@@ -187,8 +179,9 @@ struct CatalogArtistDetailView: View {
         catalogArtists = []
         catalogAlbums = []
         matchingTracks = []
+        songsNextPage = 1
+        songsHaveMore = false
         matchingAlbums = []
-        relatedArtists = []
         loadedArtworkURL = nil
         hasLoadedInitialPage = false
         isLoading = false
@@ -210,7 +203,7 @@ struct CatalogArtistDetailView: View {
             }
         }
 
-        if usesNativeJooxDetail {
+        if usesNativeDetail {
             do {
                 let content = try await search.artistContent(
                     for: artist,
@@ -221,9 +214,11 @@ struct CatalogArtistDetailView: View {
                       !Task.isCancelled else { return }
 
                 catalogTracks = CatalogCollectionSupport.uniqued(
-                    catalogTracks + content.tracks.items,
+                    content.tracks.items,
                     by: \.id
                 )
+                songsNextPage = content.tracks.page + 1
+                songsHaveMore = content.tracks.hasMore && !content.tracks.items.isEmpty
                 catalogAlbums = CatalogCollectionSupport.uniqued(
                     catalogAlbums + content.albums.items,
                     by: \.id
@@ -262,7 +257,9 @@ struct CatalogArtistDetailView: View {
             return
         }
 
-        catalogTracks = CatalogCollectionSupport.uniqued(catalogTracks + page.tracks, by: \.id)
+        catalogTracks = CatalogCollectionSupport.uniqued(page.tracks, by: \.id)
+        songsNextPage = page.page + 1
+        songsHaveMore = page.hasMore && !page.tracks.isEmpty
         catalogArtists = CatalogCollectionSupport.uniqued(catalogArtists + page.artists, by: \.id)
         catalogAlbums = CatalogCollectionSupport.uniqued(catalogAlbums + page.albums, by: \.id)
         rebuildDerivedContent()
@@ -272,44 +269,36 @@ struct CatalogArtistDetailView: View {
 
     @MainActor
     private func rebuildDerivedContent() {
-        if usesNativeJooxDetail {
-            matchingTracks = catalogTracks
+        if usesNativeDetail {
+            matchingTracks = UnifiedCatalogIdentity.tracks(catalogTracks)
             matchingAlbums = CatalogCollectionSupport.uniqued(
                 catalogAlbums + catalogTracks.compactMap(\.albumSnapshot),
                 by: \.id
-            )
-            relatedArtists = RelatedArtistItem.catalogCollaborators(
-                in: catalogTracks,
-                excluding: artist
             )
             return
         }
 
         let tracks = catalogTracks.filter { track in
             track.artistSnapshots.contains { candidate in
-                matches(candidate, artist)
+                candidate.matches(artist)
             }
         }
         let directAlbums = catalogAlbums.filter { album in
             album.artists.contains { candidate in
-                matches(candidate, artist)
+                candidate.matches(artist)
             }
         }
 
-        matchingTracks = tracks
+        matchingTracks = UnifiedCatalogIdentity.tracks(tracks)
         matchingAlbums = CatalogCollectionSupport.uniqued(
             directAlbums + tracks.compactMap(\.albumSnapshot),
             by: \.id
-        )
-        relatedArtists = RelatedArtistItem.catalogCollaborators(
-            in: tracks,
-            excluding: artist
         )
 
         if loadedArtworkURL == nil {
             loadedArtworkURL = (catalogArtists + catalogTracks.flatMap(\.artistSnapshots))
                 .first { candidate in
-                    matches(candidate, artist) && candidate.artworkURL != nil
+                    candidate.matches(artist) && candidate.artworkURL != nil
                 }?
                 .artworkURL
         }
@@ -317,29 +306,20 @@ struct CatalogArtistDetailView: View {
 
     @MainActor
     private func seedFromCurrentSearch() {
+        // Search relevance is not an artist's ranking. Wait for the native
+        // first page so unrelated search seeds cannot lead the preview.
+        guard !usesNativeDetail else { return }
         guard let seed = search.remoteResults.first(where: { $0.source == artist.source })
         else { return }
 
         catalogTracks = seed.tracks.filter { track in
-            track.artistSnapshots.contains { $0.id == artist.id }
+            track.artistSnapshots.contains { $0.matches(artist) }
         }
         catalogArtists = seed.artists
         catalogAlbums = seed.albums.filter { album in
-            album.artists.contains { $0.id == artist.id }
+            album.artists.contains { $0.matches(artist) }
         }
         rebuildDerivedContent()
         hasLoadedInitialPage = !matchingTracks.isEmpty || !matchingAlbums.isEmpty
     }
-}
-
-private func matches(
-    _ candidate: MusicArtistSnapshot,
-    _ target: MusicArtistSnapshot
-) -> Bool {
-    guard candidate.source == target.source else { return false }
-    if !target.providerID.hasPrefix("display:") {
-        return candidate.id == target.id
-    }
-    return CatalogCollectionSupport.normalized(candidate.name)
-        == CatalogCollectionSupport.normalized(target.name)
 }

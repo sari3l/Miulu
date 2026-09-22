@@ -13,7 +13,14 @@ struct SearchResultsContent: View {
     let remoteResults: [SourceSearchResult]
     let isLoading: Bool
 
+    @Environment(\.catalogLibraryMetadata) private var libraryMetadata
     @Query(sort: \Playlist.name) private var playlists: [Playlist]
+    @State private var mergedResult: SourceSearchResult?
+
+    private struct MergeRequest: Equatable {
+        let results: [SourceSearchResult]
+        let identities: [String: String]
+    }
 
     var body: some View {
         Group {
@@ -32,6 +39,27 @@ struct SearchResultsContent: View {
             } else {
                 resultSections
             }
+        }
+        .task(id: MergeRequest(results: remoteResults, identities: libraryMetadata.identities)) {
+            let pages = remoteResults
+            let identities = libraryMetadata.identities
+            let source = source
+            let task = Task.detached(priority: .userInitiated) {
+                guard !pages.isEmpty else { return Optional<SourceSearchResult>.none }
+                let tracks = UnifiedCatalogIdentity.tracks(Self.interleaved(pages.map(\.tracks)), knownIdentities: identities)
+                let artists = UnifiedCatalogIdentity.artists(
+                    Self.interleaved(pages.map(\.artists)) + tracks.flatMap(\.artistSnapshots),
+                    recordings: tracks, knownIdentities: identities
+                )
+                let albums = UnifiedCatalogIdentity.albums(
+                    Self.interleaved(pages.map(\.albums)) + tracks.compactMap(\.albumSnapshot), knownIdentities: identities
+                )
+                let errors = pages.compactMap { page in page.errorMessage.map { "\(page.source.displayName)：\($0)" } }.joined(separator: "\n")
+                return SourceSearchResult(source: source, tracks: tracks, artists: artists, albums: albums, errorMessage: errors.isEmpty ? nil : errors)
+            }
+            let value = await task.value
+            guard !Task.isCancelled else { return }
+            mergedResult = value
         }
         .task(id: artworkPrefetchID) {
             if !artworkPrefetchRequests.isEmpty {
@@ -106,14 +134,18 @@ struct SearchResultsContent: View {
     }
 
     private var sourceAttribution: some View {
-        Text("搜索与播放由当前所选音乐服务提供")
+        Text("搜索与播放由已开启的音乐服务提供")
             .font(.caption)
             .foregroundStyle(.tertiary)
             .frame(maxWidth: .infinity, alignment: .center)
     }
 
-    private var result: SourceSearchResult? {
-        remoteResults.first { $0.source == source }
+    private var result: SourceSearchResult? { mergedResult }
+
+    nonisolated private static func interleaved<Item>(_ groups: [[Item]]) -> [Item] {
+        (0..<(groups.map(\.count).max() ?? 0)).flatMap { index in
+            groups.compactMap { index < $0.count ? $0[index] : nil }
+        }
     }
 
     private var hasRemoteContent: Bool {
@@ -136,12 +168,12 @@ struct SearchResultsContent: View {
 
     private var artists: [MusicArtistSnapshot] {
         guard let result else { return [] }
-        return stableUnique(result.artists + result.tracks.flatMap(\.artistSnapshots))
+        return result.artists
     }
 
     private var albums: [MusicAlbumSnapshot] {
         guard let result else { return [] }
-        return stableUnique(result.albums + result.tracks.compactMap(\.albumSnapshot))
+        return result.albums
     }
 
     private var bestResults: [BestSearchResult] {
@@ -195,6 +227,22 @@ struct SearchResultsContent: View {
         CatalogQueryRoute(query: query, source: source)
     }
 
+    @ViewBuilder private func collectionLink(title: String, albums: Bool) -> some View {
+        if remoteResults.count > 1 {
+            Menu {
+                ForEach(remoteResults) { result in
+                    let route = CatalogQueryRoute(query: query, source: result.source)
+                    NavigationLink(result.source.displayName, value: albums ? Route.catalogAlbums(route) : .catalogSongs(route))
+                }
+            } label: { SearchSectionTitle(title: title) }
+            .menuStyle(.borderlessButton)
+        } else {
+            NavigationLink(value: albums ? Route.catalogAlbums(route) : .catalogSongs(route)) {
+                SearchSectionTitle(title: title)
+            }
+        }
+    }
+
     private var bestResultsSection: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("最佳结果")
@@ -242,9 +290,7 @@ struct SearchResultsContent: View {
 
     private var albumsSection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            NavigationLink(value: Route.catalogAlbums(route)) {
-                SearchSectionTitle(title: "专辑")
-            }
+            collectionLink(title: "专辑", albums: true)
             .buttonStyle(.plain)
 
             ScrollView(.horizontal, showsIndicators: false) {
@@ -270,9 +316,7 @@ struct SearchResultsContent: View {
 
     private func songsSection(_ tracks: [MusicTrackSnapshot]) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            NavigationLink(value: Route.catalogSongs(route)) {
-                SearchSectionTitle(title: "歌曲")
-            }
+            collectionLink(title: "歌曲", albums: false)
             .buttonStyle(.plain)
 
             ScrollView(.horizontal, showsIndicators: false) {
@@ -329,8 +373,8 @@ struct SearchResultsContent: View {
             return playlist.name.localizedCaseInsensitiveContains(query)
                 || playlist.descriptionText.localizedCaseInsensitiveContains(query)
                 || playlist.orderedTracks.contains { track in
-                    track.name.localizedCaseInsensitiveContains(query)
-                        || track.artistName.localizedCaseInsensitiveContains(query)
+                    MusicDisplayText.matches(track.name, query: query)
+                        || MusicDisplayText.matches(track.artistName, query: query)
                         || track.albumName.localizedCaseInsensitiveContains(query)
                 }
         }
@@ -453,6 +497,7 @@ private struct SearchSectionTitle: View {
 }
 
 private struct ArtistSearchCard: View {
+    @Environment(\.catalogLibraryMetadata) private var libraryMetadata
     let artist: MusicArtistSnapshot
 
     var body: some View {
@@ -466,7 +511,12 @@ private struct ArtistSearchCard: View {
             .aspectRatio(1, contentMode: .fit)
             .frame(maxWidth: .infinity)
 
-            Text(artist.name)
+            HStack(spacing: 5) {
+                Text(MusicDisplayText.simplified(artist.name))
+                if libraryMetadata.isFavorite(.artist(artist)) {
+                    Image(systemName: "star.fill").foregroundStyle(.tint).accessibilityLabel("已收藏")
+                }
+            }
                 .font(.subheadline.weight(.medium))
                 .lineLimit(1)
                 .frame(height: 20, alignment: .top)
@@ -480,3 +530,5 @@ where Item.ID: Hashable {
     var seen = Set<Item.ID>()
     return items.filter { seen.insert($0.id).inserted }
 }
+
+private extension String { var nilIfEmpty: String? { isEmpty ? nil : self } }

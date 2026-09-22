@@ -3,14 +3,19 @@ import SwiftData
 
 extension View {
     func librarySearch(_ text: Binding<String>, prompt: String) -> some View {
+#if os(macOS)
         toolbar {
-            ToolbarSpacer(.flexible, placement: .primaryAction)
+            ToolbarSpacer(.flexible, placement: .principal)
+                .hidden()
+            ToolbarSpacer(.fixed, placement: .primaryAction)
             ToolbarItem(placement: .primaryAction) {
-                ToolbarSearchField(text: text, prompt: LocalizedStringKey(prompt), clearAccessibilityLabel: "清除搜索")
-                    .foregroundStyle(.primary)
+                LibraryToolbarSearchField(text: text, prompt: prompt)
+                    .frame(width: 220)
             }
-            .sharedBackgroundVisibility(.hidden)
         }
+#else
+        searchable(text: text, prompt: Text(prompt))
+#endif
     }
 
     func loadLibraryPlaylists() -> some View {

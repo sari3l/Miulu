@@ -13,21 +13,14 @@ struct ArtistDetailView: View {
 
     var body: some View {
         if let artist = artists.first {
-            let artistTracks = artist.tracks.sorted {
-                if $0.addedAt != $1.addedAt { return $0.addedAt > $1.addedAt }
-                return $0.name.localizedStandardCompare($1.name) == .orderedAscending
-            }
+            let artistTracks = artistRankingTracks(artist)
             let artistAlbums = artist.albums.sorted {
                 let leftDate = $0.releaseDate ?? .distantPast
                 let rightDate = $1.releaseDate ?? .distantPast
                 if leftDate != rightDate { return leftDate > rightDate }
                 return $0.name.localizedStandardCompare($1.name) == .orderedAscending
             }
-            let songsDestination: Route = artist.source == .mock
-                ? .librarySongs
-                : .catalogSongs(
-                    CatalogQueryRoute(query: artist.name, source: artist.source)
-                )
+            let songsDestination: Route = .artistSongs(artist.localID)
             let albumsDestination: Route = artist.source == .mock
                 ? .libraryAlbums
                 : .catalogAlbums(
@@ -39,13 +32,13 @@ struct ArtistDetailView: View {
                         name: artist.name,
                         artworkSeed: artistArtworkSeed(artist),
                         artworkURL: artist.artworkURL,
-                        sourceName: artist.source == .mock ? nil : artist.source.displayName,
                         tracks: artistTracks,
-                        remoteTracks: []
+                        remoteTracks: [],
+                        artist: RelatedArtistItem.snapshot(artist)
                     )
 
                     if !artist.bio.isEmpty {
-                        Text(artist.bio)
+                        Text(MusicDisplayText.simplified(artist.bio))
                             .foregroundStyle(.secondary)
                             .padding(.horizontal, 20)
                     }
@@ -75,24 +68,30 @@ struct ArtistDetailView: View {
                         )
                     }
 
-                    RelatedArtistsSection(
-                        title: "合作艺人",
-                        artists: RelatedArtistItem.localArtists(in: artistTracks)
-                            .filter {
-                                $0.name.compare(
-                                    artist.name,
-                                    options: [.caseInsensitive, .diacriticInsensitive]
-                                ) != .orderedSame
+                    if artist.source == .mock {
+                        RelatedArtistsSection(
+                            title: "合作艺人",
+                            artists: RelatedArtistItem.localArtists(in: artistTracks)
+                                .filter { !$0.artist.matches(RelatedArtistItem.snapshot(artist)) }
+                        )
+                        .background(RelatedArtistsSection.backgroundColor)
+                    } else {
+                        CatalogArtistCollaboratorsSection(
+                            artist: RelatedArtistItem.snapshot(artist),
+                            seedTracks: artistTracks.map { track in
+                                var snapshot = UnifiedRecordingStore.snapshot(track)
+                                snapshot.artistSnapshots = track.artists.map { RelatedArtistItem.snapshot($0) }
+                                return snapshot
                             }
-                    )
-                    .background(RelatedArtistsSection.backgroundColor)
+                        )
+                    }
                 }
             }
 #if os(macOS)
             .ignoresSafeArea(.container, edges: .top)
             .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
 #endif
-            .navigationTitle(artist.name)
+            .navigationTitle(MusicDisplayText.simplified(artist.name))
             .toolbar {
 #if os(macOS)
                 ToolbarSpacer(.flexible, placement: .principal)
@@ -109,5 +108,45 @@ struct ArtistDetailView: View {
         } else {
             ContentUnavailableView("找不到艺人", systemImage: "music.mic")
         }
+    }
+}
+
+/// Local previews keep their own library ordering when expanded as well.
+struct LocalArtistSongsView: View {
+    let localID: UUID
+    @Query private var artists: [Artist]
+
+    init(localID: UUID) {
+        self.localID = localID
+        let id = localID
+        _artists = Query(filter: #Predicate<Artist> { $0.localID == id })
+    }
+
+    var body: some View {
+        Group {
+            if let artist = artists.first {
+                let tracks = artistRankingTracks(artist)
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(tracks) { track in
+                            TrackRow(track: track, playbackQueue: tracks, playbackQueueTitle: "\(artist.name)的歌曲排行")
+                            Divider()
+                        }
+                    }
+                    .padding(.horizontal, 24)
+                    .padding(.bottom, 40)
+                }
+            } else {
+                ContentUnavailableView("找不到艺人", systemImage: "music.mic")
+            }
+        }
+        .navigationTitle("歌曲排行")
+    }
+}
+
+private func artistRankingTracks(_ artist: Artist) -> [Track] {
+    artist.tracks.sorted {
+        if $0.addedAt != $1.addedAt { return $0.addedAt > $1.addedAt }
+        return $0.name.localizedStandardCompare($1.name) == .orderedAscending
     }
 }

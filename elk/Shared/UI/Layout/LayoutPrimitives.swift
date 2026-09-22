@@ -89,7 +89,7 @@ struct Shelf<Item: Identifiable, Card: View>: View {
 
     private var titleLabel: some View {
         HStack(spacing: 7) {
-            Text(title)
+            Text(MusicDisplayText.simplified(title))
                 .font(.title2.weight(.bold))
 
             if showsTitleChevron {

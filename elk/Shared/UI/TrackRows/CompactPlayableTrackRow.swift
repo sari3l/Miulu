@@ -13,7 +13,6 @@ struct CompactPlayableTrackRow<AddControl: View, ActionsControl: View>: View {
     let isHovering: Bool
     let isInteractionFocused: Bool
     let showsBottomSeparator: Bool
-    let accessibilitySourceName: String
     let play: () -> Void
     let togglePlayback: () -> Void
     private let addControl: AddControl
@@ -32,7 +31,6 @@ struct CompactPlayableTrackRow<AddControl: View, ActionsControl: View>: View {
         isHovering: Bool,
         isInteractionFocused: Bool,
         showsBottomSeparator: Bool = false,
-        accessibilitySourceName: String,
         play: @escaping () -> Void,
         togglePlayback: @escaping () -> Void,
         @ViewBuilder addControl: () -> AddControl,
@@ -47,7 +45,6 @@ struct CompactPlayableTrackRow<AddControl: View, ActionsControl: View>: View {
         self.isHovering = isHovering
         self.isInteractionFocused = isInteractionFocused
         self.showsBottomSeparator = showsBottomSeparator
-        self.accessibilitySourceName = accessibilitySourceName
         self.play = play
         self.togglePlayback = togglePlayback
         self.addControl = addControl()
@@ -60,7 +57,7 @@ struct CompactPlayableTrackRow<AddControl: View, ActionsControl: View>: View {
 
             Button(action: play) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(name)
+                    Text(MusicDisplayText.simplified(name))
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(
                             isCurrent
@@ -69,7 +66,7 @@ struct CompactPlayableTrackRow<AddControl: View, ActionsControl: View>: View {
                         )
                         .lineLimit(1)
 
-                    Text(subtitle)
+                    Text(MusicDisplayText.simplified(subtitle))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -83,7 +80,7 @@ struct CompactPlayableTrackRow<AddControl: View, ActionsControl: View>: View {
             .accessibilityValue(
                 isCurrent
                     ? (isPlaying ? "正在播放" : "已暂停")
-                    : "未播放，来源\(accessibilitySourceName)"
+                    : "未播放"
             )
 
             HStack(spacing: 2) {

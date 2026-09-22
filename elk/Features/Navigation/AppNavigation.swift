@@ -39,6 +39,7 @@ enum Route: Hashable {
     case album(UUID)
     case playlist(UUID)
     case artist(UUID)
+    case artistSongs(UUID)
     case genre(UUID)
     case libraryPlaylists
     case libraryArtists
@@ -51,6 +52,7 @@ enum Route: Hashable {
     case catalogArtist(MusicArtistSnapshot)
     case catalogAlbum(MusicAlbumSnapshot)
     case catalogSongs(CatalogQueryRoute)
+    case catalogArtistSongs(CatalogArtistSongsRoute)
     case catalogAlbums(CatalogQueryRoute)
     case homeRecommendedTracks(HomeTrackQueueRoute)
     case homeRecommendedPlaylist(MusicPlaylistSnapshot)
@@ -61,9 +63,22 @@ nonisolated struct CatalogQueryRoute: Hashable, Sendable {
     let source: CatalogSource
 }
 
+/// Carry the displayed ranking into its full list. Further pages use the same
+/// provider artist ID and page size, never a new keyword search.
+nonisolated struct CatalogArtistSongsRoute: Hashable, Sendable {
+    let artist: MusicArtistSnapshot
+    let tracks: [MusicTrackSnapshot]
+    let nextPage: Int
+    let pageSize: Int
+    let hasMore: Bool
+
+    var queryRoute: CatalogQueryRoute { CatalogQueryRoute(query: artist.name, source: artist.source) }
+    var usesNativeDetail: Bool { artist.hasProviderIdentity }
+}
+
 struct SearchRequest: Hashable, Sendable {
     let query: String
-    let source: CatalogSource?
+    let sources: [CatalogSource]
 }
 
 struct SearchLoadRequest: Hashable, Sendable {
@@ -73,45 +88,53 @@ struct SearchLoadRequest: Hashable, Sendable {
 
 extension View {
     func withMusicDestinations() -> some View {
-        navigationDestination(for: Route.self) { route in
-            switch route {
-            case .album(let localID):
-                AlbumDetailView(localID: localID)
-            case .playlist(let localID):
-                PlaylistDetailView(localID: localID)
-            case .artist(let localID):
-                ArtistDetailView(localID: localID)
-            case .genre(let localID):
-                GenreDetailView(localID: localID)
-            case .libraryPlaylists:
-                PlaylistsView()
-            case .libraryArtists:
-                ArtistsView()
-            case .libraryAlbum(let id):
-                LibraryAlbumDetailView(albumID: id)
-            case .libraryAlbums:
-                AlbumsView()
-            case .librarySongs:
-                SongsView()
-            case .recentlyAdded:
-                RecentlyAddedView()
-            case .searchPlaylist(let playlist):
-                HomeRemotePlaylistDetailView(playlist: playlist, isPublicCatalog: true)
-            case .searchCategory(let category):
-                SearchCategoryView(category: category)
-            case .catalogArtist(let artist):
-                CatalogArtistDetailView(artist: artist)
-            case .catalogAlbum(let album):
-                CatalogAlbumDetailView(album: album)
-            case .catalogSongs(let route):
-                CatalogSongResultsView(route: route)
-            case .catalogAlbums(let route):
-                CatalogAlbumResultsView(route: route)
-            case .homeRecommendedTracks(let route):
-                HomeTrackQueueDetailView(route: route)
-            case .homeRecommendedPlaylist(let playlist):
-                HomeRemotePlaylistDetailView(playlist: playlist)
+        modifier(PlaybackBarContentInset())
+            .navigationDestination(for: Route.self) { route in
+            Group {
+                switch route {
+                case .album(let localID):
+                    AlbumDetailView(localID: localID)
+                case .playlist(let localID):
+                    PlaylistDetailView(localID: localID)
+                case .artist(let localID):
+                    ArtistDetailView(localID: localID)
+                case .artistSongs(let localID):
+                    LocalArtistSongsView(localID: localID)
+                case .genre(let localID):
+                    GenreDetailView(localID: localID)
+                case .libraryPlaylists:
+                    PlaylistsView()
+                case .libraryArtists:
+                    ArtistsView()
+                case .libraryAlbum(let id):
+                    LibraryAlbumDetailView(albumID: id)
+                case .libraryAlbums:
+                    AlbumsView()
+                case .librarySongs:
+                    SongsView()
+                case .recentlyAdded:
+                    RecentlyAddedView()
+                case .searchPlaylist(let playlist):
+                    HomeRemotePlaylistDetailView(playlist: playlist, isPublicCatalog: true)
+                case .searchCategory(let category):
+                    SearchCategoryView(category: category)
+                case .catalogArtist(let artist):
+                    CatalogArtistDetailView(artist: artist)
+                case .catalogAlbum(let album):
+                    CatalogAlbumDetailView(album: album)
+                case .catalogSongs(let route):
+                    CatalogSongResultsView(route: route)
+                case .catalogArtistSongs(let ranking):
+                    CatalogSongResultsView(route: ranking.queryRoute, artistRanking: ranking)
+                case .catalogAlbums(let route):
+                    CatalogAlbumResultsView(route: route)
+                case .homeRecommendedTracks(let route):
+                    HomeTrackQueueDetailView(route: route)
+                case .homeRecommendedPlaylist(let playlist):
+                    HomeRemotePlaylistDetailView(playlist: playlist)
+                }
             }
+            .modifier(PlaybackBarContentInset())
         }
     }
 }

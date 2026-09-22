@@ -116,21 +116,10 @@ require_pattern 'expectedDuration: request\.duration' \
     "$netease_service" \
     'NetEase preview fallback must compare the response with the catalog duration'
 
-netease_playback_routes="$({
-    awk '
-        /private func playbackRoutes\(for source: CatalogSource\)/ { in_function = 1; next }
-        in_function && /case \.netease:/ {
-            getline
-            gsub(/^[[:space:]]+|[[:space:]]+$/, "")
-            print
-            exit
-        }
-    ' "$player_controller"
-} )"
-if [[ "$netease_playback_routes" != '[.official, .unlock]' ]]; then
-    echo 'contract failed: NetEase playback must fall back from official to unlock' >&2
-    exit 1
-fi
+require_pattern 'PlaybackResolutionPlan\(' "$player_controller" \
+    'playback must resolve all recording endpoints through the shared plan'
+require_pattern 'officialSources: catalog\.registry\.catalogSources' "$player_controller" \
+    'official playback eligibility must use capabilities, not logged-in sources'
 
 require_pattern 'MusicSearchSuggestionSourceService, MusicRadioService' \
     "$qq_service" \
@@ -344,9 +333,9 @@ require_pattern '"songtype":' \
 require_pattern '"xcdn": 1' \
     "$qq_service" \
     'QQ Music playback must request the current CDN response shape'
-require_pattern 'let snapshot = try await authenticatedCredentialSnapshot\(\)' \
+require_pattern 'let snapshot = try await optionalCredentialSnapshot\(\)' \
     "$qq_service" \
-    'QQ Music playback must require the current website login boundary'
+    'QQ Music public playback must not require an account'
 require_pattern 'module: "music\.srfDissInfo\.aiDissInfo"' \
     "$qq_service" \
     'QQ Music playlist detail must use the current aiDissInfo module'
@@ -437,24 +426,14 @@ require_pattern 'source: \.joox' \
 require_pattern 'normalizedMatchText' \
     "$unlock_service" \
     'QQ entitlement fallback must normalize metadata before matching'
-require_pattern 'case \.qq:[[:space:]]*$' \
-    "$player_controller" \
-    'the playback router must keep an explicit QQ policy'
-require_pattern 'static let routes: \[PlaybackRoute\] = \[\.official, \.unlock\]' \
-    "$qq_fallback_policy" \
-    'QQ playback must make UnlockService available after the official request'
-require_pattern 'QQPlaybackFallbackPolicy\.shouldAdvanceToUnlock' \
-    "$player_controller" \
-    'QQ playback fallback must inspect the official failure before advancing'
-require_pattern 'fallbackReason\(for error: Error\)' \
-    "$qq_fallback_policy" \
-    'QQ playback must classify song-level failures before advancing to UnlockService'
 require_pattern 'QQPlaybackFallbackPolicy\.validateCredentialRevision' \
     "$qq_service" \
     'stale authenticated QQ responses must be cancelled before error classification'
-require_pattern 'QQPlaybackFallbackPolicy\.runtimeFallbackRoutes' \
-    "$player_controller" \
-    'a successful QQ official URL must not retain a runtime unlock fallback'
+require_pattern 'remainingRoutes: plan' "$player_controller" \
+    'successful URLs must retain the untried endpoints for runtime failures'
+require_pattern 'current == nil \? 0 : 1' "$qq_service" \
+    'QQ playback must permit an anonymous official request'
+
 require_pattern 'let requestedLimit = min\(limit, 99\)' \
     "$pyncmd_client" \
     'pyncmd search requests must respect the current maximum result count'

@@ -76,7 +76,7 @@ struct PlaylistLibrarySnapshot {
                 : track.artists.map { ($0.localRecord?.localID.uuidString ?? "\($0.sourceRaw):\($0.providerID)", $0.name, $0.artworkURL) }
             for (id, name, artwork) in credits {
                 if groups[id] == nil {
-                    groups[id] = LibraryArtistGroup(id: id, name: name, sourceArtworkURL: artwork, record: track.artists.first { ($0.localRecord?.localID.uuidString ?? "\($0.sourceRaw):\($0.providerID)") == id }?.localRecord, tracks: [])
+                    groups[id] = LibraryArtistGroup(id: id, name: MusicDisplayText.simplified(name), sourceArtworkURL: artwork, record: track.artists.first { ($0.localRecord?.localID.uuidString ?? "\($0.sourceRaw):\($0.providerID)") == id }?.localRecord, tracks: [])
                 }
                 if seenTracks[id, default: []].insert(track.sourceIdentity).inserted {
                     groups[id]?.tracks.append(track)
@@ -101,7 +101,7 @@ struct LibraryAlbumGroup: Identifiable {
     let tracks: [Track]
     var album: Album? { tracks.first?.album }
     var title: String { album?.name ?? tracks.first?.albumName.nonempty ?? "未知专辑" }
-    var artistName: String { album?.artistName ?? tracks.first?.artistName ?? "未知艺人" }
+    var artistName: String { MusicDisplayText.simplified(album?.artistName ?? tracks.first?.artistName ?? "未知艺人") }
     var artworkURL: String? { album?.localRecord?.artworkURL ?? album?.pictureID ?? tracks.first?.coverURL }
     var details: String { [album?.genreName ?? "", album?.yearText ?? ""].filter { !$0.isEmpty }.joined(separator: " · ") }
 
@@ -137,9 +137,9 @@ private extension String {
 }
 
 func libraryTrackMatches(_ track: Track, query: String) -> Bool {
-    let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    let term = MusicDisplayText.simplified(query.trimmingCharacters(in: .whitespacesAndNewlines))
     return term.isEmpty || [track.name, track.artistName, track.albumName, track.genreName]
-        .contains { $0.localizedStandardContains(term) }
+        .contains { MusicDisplayText.simplified($0).localizedStandardContains(term) }
 }
 
 extension Track {

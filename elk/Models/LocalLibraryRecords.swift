@@ -6,6 +6,7 @@ import SwiftData
 final class LocalTrackRecord {
     @Attribute(.unique) var localID: UUID
     var matchKey: String
+    var providerReferencesData: Data?
     var artworkURL: String?
     @Relationship(deleteRule: .nullify, inverse: \Track.localRecord)
     var variants: [Track] = []
@@ -21,6 +22,7 @@ final class LocalAlbumRecord {
     var isFavorite: Bool = false
     @Attribute(.unique) var localID: UUID
     var matchKey: String
+    var providerReferencesData: Data?
     var artworkURL: String?
     @Relationship(deleteRule: .nullify, inverse: \Album.localRecord)
     var variants: [Album] = []
@@ -39,6 +41,7 @@ final class LocalArtistRecord {
     var artworkCheckedAt: Date?
     @Attribute(.unique) var localID: UUID
     var matchKey: String
+    var providerReferencesData: Data?
     var artworkURL: String?
     @Relationship(deleteRule: .nullify, inverse: \Artist.localRecord)
     var variants: [Artist] = []

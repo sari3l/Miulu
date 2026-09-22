@@ -15,8 +15,21 @@ nonisolated struct CatalogEntityID: Codable, Hashable, Sendable {
     let providerID: String
 }
 
+/// Only endpoint fields are duplicated across services; display metadata lives
+/// once on the recording snapshot. Old cached snapshots decode without mappings.
+nonisolated struct CatalogTrackReference: Codable, Hashable, Sendable {
+    let id: CatalogEntityID
+    let playbackID: String
+    let providerType: Int?
+    let lyricID: String?
+    let duration: TimeInterval
+    var searchID: String { "\(id.source.rawValue):track:\(playbackID)" }
+}
+
 nonisolated struct MusicArtistSnapshot: Identifiable, Hashable, Codable, Sendable {
     let id: CatalogEntityID
+    var alternateIDs: [CatalogEntityID]?
+    var providerIDs: [CatalogEntityID] { Array(Set([id] + (alternateIDs ?? []))).sorted { String(describing: $0) < String(describing: $1) } }
     let name: String
     let artworkURL: String?
 
@@ -33,25 +46,53 @@ nonisolated struct MusicArtistSnapshot: Identifiable, Hashable, Codable, Sendabl
 
     var source: CatalogSource { id.source }
     var providerID: String { id.providerID }
+    var displayName: String { MusicDisplayText.simplified(name) }
+
+    var hasProviderIdentity: Bool {
+        Self.isProviderIdentity(id)
+    }
+
+    static func isProviderIdentity(_ id: CatalogEntityID) -> Bool {
+        id.kind == .artist && !id.providerID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !id.providerID.hasPrefix("display:")
+            && !id.providerID.hasPrefix("search-track:")
+    }
+
+    /// Name matching is only a fallback when an endpoint is missing. Equal
+    /// names must never override two different real provider identities.
+    func matches(_ other: MusicArtistSnapshot) -> Bool {
+        let ownIDs = providerIDs.filter(Self.isProviderIdentity)
+        let otherIDs = other.providerIDs.filter(Self.isProviderIdentity)
+        if !ownIDs.isEmpty && !otherIDs.isEmpty {
+            return !Set(ownIDs).isDisjoint(with: otherIDs)
+        }
+        let key = MusicDisplayText.normalized(name)
+        return source == other.source && !key.isEmpty && key == MusicDisplayText.normalized(other.name)
+    }
 }
 
 nonisolated struct MusicAlbumSnapshot: Identifiable, Hashable, Codable, Sendable {
     let id: CatalogEntityID
+    var alternateIDs: [CatalogEntityID]?
+    var providerIDs: [CatalogEntityID] { Array(Set([id] + (alternateIDs ?? []))).sorted { String(describing: $0) < String(describing: $1) } }
     let title: String
     let artists: [MusicArtistSnapshot]
     let artworkURL: String?
+    let releaseDate: Date?
 
     init(
         source: CatalogSource,
         providerID: String,
         title: String,
         artists: [MusicArtistSnapshot] = [],
-        artworkURL: String? = nil
+        artworkURL: String? = nil,
+        releaseDate: Date? = nil
     ) {
         id = CatalogEntityID(source: source, kind: .album, providerID: providerID)
         self.title = title
         self.artists = artists
         self.artworkURL = artworkURL
+        self.releaseDate = releaseDate
     }
 
     var source: CatalogSource { id.source }
@@ -72,10 +113,22 @@ nonisolated struct MusicTrackSnapshot: Identifiable, Hashable, Codable, Sendable
     let pictureID: String?
     let lyricID: String?
     let duration: TimeInterval
-    let artistSnapshots: [MusicArtistSnapshot]
+    var artistSnapshots: [MusicArtistSnapshot]
     let albumSnapshot: MusicAlbumSnapshot?
 
+    var alternateProviders: [CatalogTrackReference]?
+    var providerReferences: [CatalogTrackReference] {
+        let own = CatalogTrackReference(id: entityID, playbackID: playbackID, providerType: providerType, lyricID: lyricID, duration: duration)
+        var seen = Set<String>()
+        return ([own] + (alternateProviders ?? [])).filter { seen.insert($0.searchID).inserted }
+    }
+
     var id: String { "\(source.rawValue):track:\(playbackID)" }
+
+    var displayDuration: TimeInterval {
+        if duration.isFinite && duration > 0 { return duration }
+        return providerReferences.first { $0.duration.isFinite && $0.duration > 0 }?.duration ?? 0
+    }
 
     var entityID: CatalogEntityID {
         CatalogEntityID(source: source, kind: .track, providerID: catalogID)
@@ -238,7 +291,7 @@ nonisolated struct MusicCatalogService: Sendable {
         let requestedPage = max(page, 1)
         let requestedLimit = max(limit, 1)
         let requestedSources = registry.catalogSources.filter(sources.contains)
-        return await withTaskGroup(of: SourceSearchResult.self) { group in
+        let results = await withTaskGroup(of: SourceSearchResult.self) { group in
             for source in requestedSources {
                 guard let service = registry.catalogService(for: source) else { continue }
                 let sourceLimit = min(requestedLimit, source == .joox ? 100 : 50)
@@ -310,6 +363,8 @@ nonisolated struct MusicCatalogService: Sendable {
                 sourceOrder(lhs.source) < sourceOrder(rhs.source)
             }
         }
+        await ArtistCollaborationStore.shared.record(results.flatMap(\.tracks))
+        return results
     }
 
     func searchSuggestions(
@@ -349,11 +404,16 @@ nonisolated struct MusicCatalogService: Sendable {
         else {
             throw MusicServiceError.sourceUnavailable
         }
-        return try await service.albumTracks(
+        let result = try await service.albumTracks(
             id: albumID.providerID,
             page: max(page, 1),
             limit: max(limit, 1)
         )
+        guard result.items.allSatisfy({ $0.source == albumID.source }) else {
+            throw MusicServiceError.invalidResponse
+        }
+        await ArtistCollaborationStore.shared.record(result.items)
+        return result
     }
 
     func artistContent(
@@ -370,16 +430,53 @@ nonisolated struct MusicCatalogService: Sendable {
         limit: Int = 20
     ) async throws -> MusicArtistContent {
         try Task.checkCancellation()
-        guard artistID.kind == .artist,
+        guard MusicArtistSnapshot.isProviderIdentity(artistID),
               let service = registry.catalogDetailService(for: artistID.source)
         else {
             throw MusicServiceError.sourceUnavailable
         }
-        return try await service.artistContent(
+        let result = try await service.artistContent(
             id: artistID.providerID,
             page: max(page, 1),
             limit: max(limit, 1)
         )
+        await ArtistCollaborationStore.shared.record(result.tracks.items)
+        return result
+    }
+
+    func artistTrackSources(for artist: MusicArtistSnapshot) -> [CatalogEntityID] {
+        artist.providerIDs.filter {
+            MusicArtistSnapshot.isProviderIdentity($0) && registry.catalogDetailService(for: $0.source) != nil
+        }.sorted {
+            if $0 == artist.id { return $1 != artist.id }
+            if $1 == artist.id { return false }
+            return UnifiedCatalogIdentity.key($0) < UnifiedCatalogIdentity.key($1)
+        }
+    }
+
+    func artistHeroArtwork(for artist: MusicArtistSnapshot, recordings: [MusicTrackSnapshot]) async -> String? {
+        let knownArtist = await ArtistCollaborationStore.shared.identity(for: artist) ?? artist
+        return await ArtistHeroArtworkResolver.shared.artwork(for: knownArtist, recordings: recordings) { query in
+            guard let service = registry.catalogService(for: .qq) else { return [] }
+            return try await service.search(query, page: 1, limit: 50)
+        } validate: { url in
+            _ = try await RemoteArtworkCache.shared.data(for: url)
+        }
+    }
+
+    /// Full credited song pages, separate from the provider's short hot-song
+    /// preview and album list. Used to incrementally learn collaboration edges.
+    func artistTracks(for artistID: CatalogEntityID, page: Int, limit: Int) async throws -> MusicCatalogPage<MusicTrackSnapshot> {
+        try Task.checkCancellation()
+        guard MusicArtistSnapshot.isProviderIdentity(artistID),
+              let service = registry.catalogDetailService(for: artistID.source) else {
+            throw MusicServiceError.sourceUnavailable
+        }
+        let result = try await service.artistTracks(id: artistID.providerID, page: max(page, 1), limit: min(max(limit, 1), 50))
+        guard result.items.allSatisfy({ $0.source == artistID.source }) else { throw MusicServiceError.invalidResponse }
+        // The collaboration loader records each page with its cancellation
+        // generation, preventing stale pages from being inserted after leaving.
+        return result
     }
 
     func streamURL(for request: CatalogPlaybackRequest) async throws -> URL {
@@ -387,6 +484,27 @@ nonisolated struct MusicCatalogService: Sendable {
             throw MusicServiceError.sourceUnavailable
         }
         return try await service.streamURL(for: request)
+    }
+
+    /// Playback needs recording candidates only, not artist/album search pages.
+    /// The caller validates identity before trying any returned endpoint.
+    func playbackCandidates(for recording: MusicTrackSnapshot, sources: [CatalogSource]) async -> [MusicTrackSnapshot] {
+        let query = ([recording.title] + recording.artists.prefix(2)).joined(separator: " ")
+        return await withTaskGroup(of: (Int, [MusicTrackSnapshot]).self) { group in
+            for (index, source) in sources.enumerated() {
+                guard registry.officialPlaybackService(for: source) != nil,
+                      let service = registry.catalogService(for: source) else { continue }
+                group.addTask {
+                    do {
+                        try Task.checkCancellation()
+                        return (index, try await service.search(query, page: 1, limit: 12))
+                    } catch { return (index, []) }
+                }
+            }
+            var results: [(Int, [MusicTrackSnapshot])] = []
+            for await result in group { results.append(result) }
+            return results.sorted { $0.0 < $1.0 }.flatMap { $0.1 }
+        }
     }
 
     func lyrics(for request: CatalogLyricsRequest) async throws -> SourceLyrics {

@@ -3,9 +3,8 @@ import SwiftData
 
 #if os(macOS)
 private enum MacLibraryLayout {
-    static let sidebarWidth: CGFloat = 200
+    static let sidebarWidth: CGFloat = 210
     static let inspectorWidth: CGFloat = 260
-    static let minimumWindowHeight: CGFloat = 550
     static let miniPlayerBottomInset: CGFloat = 12
     static let miniPlayerContentSpacing: CGFloat = 12
 }
@@ -29,6 +28,10 @@ struct ContentView: View {
     @State private var isShowingCollectionError = false
     @State private var trackRowHoverState = TrackRowHoverState()
 #if os(macOS)
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isPlaybackLayerVisible = false
+    @State private var isPlaybackToolbarCovered = false
+    @State private var playbackPresentationRevision = 0
     @State private var macMiniPlayerHeight: CGFloat = 0
     @State private var macColumnVisibility: NavigationSplitViewVisibility = .all
 #endif
@@ -46,7 +49,7 @@ struct ContentView: View {
             do {
                 try LegacyMockCatalogCleanup.run(in: modelContext)
                 try library.bootstrap(in: modelContext)
-                player.restore(from: modelContext)
+                player.attach(to: modelContext)
                 await accounts.bootstrap()
                 try await syncAccountPlaylists()
             } catch {
@@ -84,47 +87,80 @@ struct ContentView: View {
 
 #if os(macOS)
     private var macRoot: some View {
-        Group {
-            if player.showNowPlaying {
-                MacNowPlayingView()
-                    .tint(.primary)
-                    .environment(\.colorScheme, .dark)
-                    .toolbar {
-                        NowPlayingNavigationToolbarItems()
-                        ToolbarSpacer(.flexible)
-                        NowPlayingPrimaryActionToolbarItems()
+        // Keep the navigation hierarchy mounted while the player covers it.
+        // Switching between conditional roots discarded scroll and view state.
+        macLibraryShell
+            .accessibilityHidden(player.showNowPlaying)
+            .overlay {
+                GeometryReader { geometry in
+                    // Disabling hit testing on NavigationSplitView also removes
+                    // its titlebar safe area on macOS. Intercept input above it
+                    // instead, keeping the covered page's layout unchanged.
+                    if player.showNowPlaying || isPlaybackLayerVisible {
+                        Color.clear
+                            .contentShape(.rect)
+                            .onTapGesture {}
+                            .accessibilityHidden(true)
                     }
-                    .ignoresSafeArea(.container, edges: .top)
-                    .frame(minWidth: 980, minHeight: 550)
-            } else {
-                splitShell
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    // Keep the player outside navigation destination hosting.
-                    // A pushed page may replace the stack's safe-area content.
-                    .overlay(alignment: .bottom) {
-                        HStack(spacing: 0) {
-                            if macColumnVisibility != .detailOnly {
-                                Color.clear
-                                    .frame(width: MacLibraryLayout.sidebarWidth)
-                                    .allowsHitTesting(false)
-                            }
-                            MacMiniPlayerView()
-                                .frame(maxWidth: .infinity)
-                                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-                                    guard abs(height - macMiniPlayerHeight) >= 1 else { return }
-                                    macMiniPlayerHeight = height
-                                }
-                            if player.isInspectorPresented {
-                                Color.clear
-                                    .frame(width: MacLibraryLayout.inspectorWidth)
-                                    .allowsHitTesting(false)
-                            }
-                        }
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.bottom, MacLibraryLayout.miniPlayerBottomInset)
+                    if isPlaybackLayerVisible {
+                        MacNowPlayingView()
+                            .frame(width: geometry.size.width, height: geometry.size.height)
+                            .tint(.primary)
+                            .environment(\.colorScheme, .dark)
+                            .transition(reduceMotion ? .opacity : .move(edge: .bottom))
                     }
+                }
+                .ignoresSafeArea(.container, edges: .top)
             }
-        }
+            .background {
+                PlaybackToolbarVisibility(isCovered: isPlaybackToolbarCovered)
+                    .frame(width: 0, height: 0)
+            }
+            .onChange(of: player.showNowPlaying, initial: true) { _, isPresented in
+                // Restore page controls before uncovering them; hide them only
+                // after the incoming layer has covered the entire titlebar.
+                playbackPresentationRevision += 1
+                let revision = playbackPresentationRevision
+                if !isPresented { isPlaybackToolbarCovered = false }
+                withAnimation(reduceMotion ? .easeOut(duration: 0.15) : .smooth(duration: 0.38)) {
+                    isPlaybackLayerVisible = isPresented
+                } completion: {
+                    if playbackPresentationRevision == revision, player.showNowPlaying == isPresented {
+                        isPlaybackToolbarCovered = isPresented
+                    }
+                }
+            }
+    }
+
+    private var macLibraryShell: some View {
+        splitShell
+            .environment(
+                \.playbackBarBottomClearance,
+                macMiniPlayerHeight + MacLibraryLayout.miniPlayerBottomInset + MacLibraryLayout.miniPlayerContentSpacing
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .overlay(alignment: .bottom) {
+                HStack(spacing: 0) {
+                    if macColumnVisibility != .detailOnly {
+                        Color.clear
+                            .frame(width: MacLibraryLayout.sidebarWidth)
+                            .allowsHitTesting(false)
+                    }
+                    MacMiniPlayerView()
+                        .frame(maxWidth: .infinity)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                            guard abs(height - macMiniPlayerHeight) >= 1 else { return }
+                            macMiniPlayerHeight = height
+                        }
+                    if player.isInspectorPresented {
+                        Color.clear
+                            .frame(width: MacLibraryLayout.inspectorWidth)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.bottom, MacLibraryLayout.miniPlayerBottomInset)
+            }
     }
 
 #endif
@@ -144,7 +180,7 @@ struct ContentView: View {
                     if showsSearchToolbar && search.showsSourceSwitcher {
                         ToolbarItem(placement: .primaryAction) {
                             SearchSourceSwitcher(
-                                selection: Bindable(search).selectedSource,
+                                selection: Bindable(search).enabledSources,
                                 sources: search.availableSources
                             )
                         }
@@ -152,29 +188,26 @@ struct ContentView: View {
                     }
                 }
             }
-            // Reserve space only; the interactive player lives above the split view.
-            .safeAreaInset(edge: .bottom, spacing: MacLibraryLayout.miniPlayerContentSpacing) {
-                Color.clear
-                    .frame(height: macMiniPlayerHeight + MacLibraryLayout.miniPlayerBottomInset)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-            }
             .overlay(alignment: .top) {
-                if showsSearchToolbar {
+                if showsSearchToolbar && !player.showNowPlaying {
                     MacSearchSuggestionsOverlay()
                 }
             }
         }
-        .frame(minWidth: 750, minHeight: 550)
         .inspector(isPresented: Bindable(player).isInspectorPresented) {
-            Group {
-                switch player.inspector {
-                case .lyrics:
-                    LyricsInspectorView()
-                case .queue:
-                    QueueInspectorView()
+            ZStack {
+                Group {
+                    switch player.inspector {
+                    case .lyrics:
+                        LyricsInspectorView()
+                    case .queue:
+                        QueueInspectorView()
+                    }
                 }
+                .id(player.inspector)
+                .transition(.opacity)
             }
+            .animation(reduceMotion ? nil : PlaybackControlMotion.stateChange, value: player.inspector)
             .toolbar {
                 // Keep the toolbar region stable without creating a control group.
                 ToolbarSpacer(.flexible, placement: .primaryAction)
@@ -192,7 +225,8 @@ struct ContentView: View {
 #endif
 
     private var showsSearchToolbar: Bool {
-        !player.showNowPlaying && macPath.isEmpty && selection == .search
+        // Keep toolbar items mounted while playback covers the page.
+        macPath.isEmpty && selection == .search
     }
 
 #if !os(macOS)

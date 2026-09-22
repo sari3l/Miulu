@@ -11,7 +11,7 @@ struct RemoteTrackRow: View {
     @Environment(SearchState.self) private var search
     @Environment(PlayerController.self) private var player
     @Environment(LibraryCollectionStore.self) private var library
-    @Environment(TrackRowHoverState.self) private var hoverState
+    @State private var isHovering = false
     @Environment(\.modelContext) private var modelContext
     @Query private var importedTracks: [Track]
     @Query(sort: \Playlist.name) private var playlists: [Playlist]
@@ -47,14 +47,13 @@ struct RemoteTrackRow: View {
                 CompactPlayableTrackRow(
                     artworkSeed: result.id,
                     artworkURL: result.artworkReference,
-                    name: result.title,
-                    subtitle: compactSubtitle,
+                    name: MusicDisplayText.simplified(result.title),
+                    subtitle: MusicDisplayText.simplified(compactSubtitle),
                     isCurrent: isCurrent,
                     isPlaying: isCurrent && player.isPlaying,
                     isHovering: isHovering,
                     isInteractionFocused: isAddFocused || isActionsFocused,
                     showsBottomSeparator: showsBottomSeparator,
-                    accessibilitySourceName: result.source.displayName,
                     play: play,
                     togglePlayback: togglePlayback
                 ) {
@@ -66,17 +65,16 @@ struct RemoteTrackRow: View {
                 TrackMetadataRow(
                     artworkSeed: result.id,
                     artworkURL: result.artworkReference,
-                    name: result.title,
-                    artistName: result.artistName,
-                    albumName: result.album,
-                    duration: result.duration,
+                    name: MusicDisplayText.simplified(result.title),
+                    artistName: MusicDisplayText.simplified(result.artistName),
+                    albumName: MusicDisplayText.simplified(result.album),
+                    duration: result.displayDuration,
                     isFavorite: importedTrack?.isFavorite == true,
                     isCurrent: isCurrent,
                     isPlaying: isCurrent && player.isPlaying,
                     isHovering: isHovering,
                     showsFavoriteControl: false,
                     showsActionsSlot: true,
-                    accessibilitySourceName: result.source.displayName,
                     play: play,
                     togglePlayback: togglePlayback,
                     toggleFavorite: toggleFavorite
@@ -90,16 +88,8 @@ struct RemoteTrackRow: View {
             }
         }
         .contentShape(Rectangle())
-        .onHover { hovering in
-            if hovering {
-                hoverState.setHovered(hoverID)
-            } else {
-                hoverState.clearHovered(hoverID)
-            }
-        }
-        .onDisappear {
-            hoverState.clearHovered(hoverID)
-        }
+        .onHover { isHovering = $0 }
+        .onDisappear { isHovering = false }
         .unhighlightedContextMenu { contextMenu }
         .alert("操作失败", isPresented: $isShowingError) {
             Button("好", role: .cancel) {}
@@ -166,13 +156,7 @@ struct RemoteTrackRow: View {
 #endif
     }
 
-    private var hoverID: TrackRowHoverID {
-        .remoteTrack(result.id)
-    }
 
-    private var isHovering: Bool {
-        hoverState.isHovered(hoverID)
-    }
 
     private var compactSubtitle: String {
         result.album.isEmpty ? result.artistName : result.album
@@ -245,22 +229,7 @@ struct RemoteTrackRow: View {
 
     private func play() {
         search.recordRecentResult(.track(result))
-        do {
-            let queue = try resolvedQueue()
-            guard let track = queue.first(where: {
-                $0.source == result.source && $0.playbackID == result.playbackID
-            }) else { return }
-            try modelContext.save()
-            player.play(
-                track,
-                in: queue,
-                context: modelContext,
-                originTitle: playbackQueueTitle
-            )
-        } catch {
-            modelContext.rollback()
-            present(error)
-        }
+        player.playCatalog(result, in: playbackQueue, context: modelContext, originTitle: playbackQueueTitle)
     }
 
     private func togglePlayback() {
@@ -309,15 +278,7 @@ struct RemoteTrackRow: View {
     }
 
     private func resolvedTrack() throws -> Track {
-        if let importedTrack { return importedTrack }
         return try CatalogSearchImporter.track(from: result, in: modelContext)
-    }
-
-    private func resolvedQueue() throws -> [Track] {
-        guard !playbackQueue.isEmpty else { return [try resolvedTrack()] }
-        return try playbackQueue.map {
-            try CatalogSearchImporter.track(from: $0, in: modelContext)
-        }
     }
 
     private func present(_ error: Error) {

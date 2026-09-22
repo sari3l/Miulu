@@ -8,24 +8,38 @@ struct SongsView: View {
     @Environment(\.modelContext) private var context
     @State private var searchText = ""
     @State private var sort = LibrarySongSort.title
+    @State private var sortDirection = LibrarySortDirection.ascending
+    @State private var favoritesOnly = false
 
     private var tracks: [Track] {
-        let candidates = library.snapshotCache.snapshot(entries: entries, context: context).tracks
-            .filter { libraryTrackMatches($0, query: searchText) }
-        // The shared snapshot already has title order.
-        guard sort != .title else { return candidates }
+        let snapshot = library.snapshotCache.snapshot(entries: entries, context: context)
+        let candidates = snapshot.tracks.filter {
+            (!favoritesOnly || $0.isFavorite) && libraryTrackMatches($0, query: searchText)
+        }
+        // Read model properties once rather than in the sorting comparator.
         let rows = candidates.map { track in
-            (track: track, name: track.name,
+            (track: track, name: track.name, id: track.localID.uuidString,
              artist: sort == .artist ? track.artistName : "",
-             plays: sort == .plays ? track.libraryPlayCount : 0)
+             album: sort == .album ? track.albumName : "",
+             duration: sort == .duration ? track.displayDuration : 0,
+             plays: sort == .plays ? track.libraryPlayCount : 0,
+             added: sort == .added ? snapshot.addedDates[track.libraryIdentity] ?? track.addedAt : .distantPast,
+             favorite: sort == .favorite && track.isFavorite ? 1 : 0)
         }
         return rows.sorted { lhs, rhs in
-            if sort == .plays, lhs.plays != rhs.plays { return lhs.plays > rhs.plays }
-            if sort == .artist {
-                let order = lhs.artist.localizedStandardCompare(rhs.artist)
-                if order != .orderedSame { return order == .orderedAscending }
+            let comparison: ComparisonResult
+            switch sort {
+            case .title: comparison = lhs.name.localizedStandardCompare(rhs.name)
+            case .artist: comparison = lhs.artist.localizedStandardCompare(rhs.artist)
+            case .album: comparison = lhs.album.localizedStandardCompare(rhs.album)
+            case .duration: comparison = libraryCompare(lhs.duration, rhs.duration)
+            case .plays: comparison = libraryCompare(lhs.plays, rhs.plays)
+            case .added: comparison = libraryCompare(lhs.added, rhs.added)
+            case .favorite: comparison = libraryCompare(lhs.favorite, rhs.favorite)
             }
-            return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+            if comparison != .orderedSame { return sortDirection.includes(comparison) }
+            let titleOrder = lhs.name.localizedStandardCompare(rhs.name)
+            return titleOrder == .orderedSame ? lhs.id < rhs.id : titleOrder == .orderedAscending
         }.map(\.track)
     }
 
@@ -35,24 +49,20 @@ struct SongsView: View {
 #if os(macOS)
             Table(tracks) {
                 TableColumn("标题") { track in
-                    LibrarySongTitleCell(track: track, queue: tracks, player: player, library: library, context: context)
+                    LibrarySongTitleCell(track: track, queue: tracks, player: player, library: library, context: context, showsFavoriteIndicator: false)
                 }.width(min: 160, ideal: 230, max: 340)
                 TableColumn("时长") { track in
-                    Text(Duration.seconds(track.duration).formatted(.time(pattern: .minuteSecond)))
+                    Text(Duration.seconds(track.displayDuration).formatted(.time(pattern: .minuteSecond)))
                         .monospacedDigit()
                 }.width(48)
-                TableColumn("艺人") { track in Text(track.artistName).lineLimit(1) }
+                TableColumn("艺人") { track in Text(MusicDisplayText.simplified(track.artistName)).lineLimit(1) }
                     .width(min: 85, ideal: 130, max: 180)
                 TableColumn("专辑") { track in
                     NavigationLink(value: Route.libraryAlbum(LibraryAlbumGroup.key(track))) {
-                        Text(track.albumName.isEmpty ? "未知专辑" : track.albumName).lineLimit(1)
+                        Text(MusicDisplayText.simplified(track.albumName.isEmpty ? "未知专辑" : track.albumName)).lineLimit(1)
                     }.buttonStyle(.plain)
                 }.width(min: 100, ideal: 150, max: 210)
-                TableColumn("类型") { track in Text(track.genreName).lineLimit(1) }.width(60)
-                TableColumn("来源") { track in
-                    Text(track.playbackVariants.map { $0.source.displayName }.joined(separator: " / "))
-                        .font(.caption).lineLimit(1)
-                }.width(75)
+                TableColumn("收藏") { track in LibrarySongFavoriteCell(track: track, library: library, context: context) }.width(40)
                 TableColumn("播放次数") { track in
                     Text(track.libraryPlayCount.formatted()).monospacedDigit()
                         .frame(maxWidth: .infinity, alignment: .trailing)
@@ -77,20 +87,29 @@ struct SongsView: View {
         .librarySearch($searchText, prompt: "在歌曲中查找")
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
-                Menu("排序", systemImage: "line.3.horizontal.decrease") {
-                    Picker("排序", selection: $sort) {
-                        Text("标题").tag(LibrarySongSort.title)
-                        Text("艺人").tag(LibrarySongSort.artist)
-                        Text("播放次数").tag(LibrarySongSort.plays)
-                    }
-                }
+                LibraryFilterSortMenu(allTitle: "所有歌曲", favoritesOnly: $favoritesOnly,
+                                      field: $sort, direction: $sortDirection)
             }
         }
         .loadLibraryPlaylists()
     }
 }
 
-private enum LibrarySongSort { case title, artist, plays }
+private enum LibrarySongSort: LibrarySortOption {
+    case title, plays, duration, added, favorite, artist, album
+
+    var title: String {
+        switch self {
+        case .title: "标题"
+        case .plays: "播放次数"
+        case .duration: "时长"
+        case .added: "添加日期"
+        case .favorite: "喜爱"
+        case .artist: "艺人"
+        case .album: "专辑"
+        }
+    }
+}
 
 struct LibrarySongTitleCell: View {
     let track: Track
@@ -99,27 +118,38 @@ struct LibrarySongTitleCell: View {
     let player: PlayerController
     let library: LibraryCollectionStore
     let context: ModelContext
+    var showsFavoriteIndicator = true
+    @State private var isHovering = false
+    @FocusState private var isActionsFocused: Bool
     @State private var errorMessage: String?
 
     var body: some View {
         HStack(spacing: 8) {
-            Image(systemName: "star.fill")
-                .foregroundStyle(.tint).opacity(track.isFavorite ? 1 : 0)
-                .frame(width: 16)
-                .accessibilityHidden(!track.isFavorite)
-                .accessibilityLabel("已收藏")
+            if showsFavoriteIndicator {
+                Image(systemName: "star.fill")
+                    .foregroundStyle(.tint).opacity(track.isFavorite ? 1 : 0)
+                    .frame(width: 16)
+                    .accessibilityHidden(!track.isFavorite)
+                    .accessibilityLabel("已收藏")
+            }
             Button { play(track) } label: {
                 HStack(spacing: 6) {
                     if player.currentTrack?.libraryIdentity == track.libraryIdentity {
                         Image(systemName: "speaker.wave.2.fill").foregroundStyle(.tint)
                     }
-                    Text(track.name).lineLimit(1)
+                    Text(MusicDisplayText.simplified(track.name)).lineLimit(1)
                 }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
             }.buttonStyle(.plain)
             Menu { actions } label: { Image(systemName: "ellipsis") }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                 .accessibilityLabel("\(track.name)的更多操作")
+                .focused($isActionsFocused)
+#if os(macOS)
+                .opacity(isHovering || isActionsFocused ? 1 : 0)
+                .allowsHitTesting(isHovering || isActionsFocused)
+#endif
         }
+        .onHover { isHovering = $0 }
         .unhighlightedContextMenu { actions }
         .alert("操作失败", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
             Button("好") { errorMessage = nil }
@@ -147,5 +177,35 @@ struct LibrarySongTitleCell: View {
     private func play(_ variant: Track) {
         let resolvedQueue = queue.map { $0.libraryIdentity == track.libraryIdentity ? variant : $0 }
         player.play(variant, in: resolvedQueue, context: context, originTitle: queueTitle)
+    }
+}
+
+private struct LibrarySongFavoriteCell: View {
+    let track: Track
+    let library: LibraryCollectionStore
+    let context: ModelContext
+    @State private var isHovering = false
+    @State private var errorMessage: String?
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
+        Button {
+            do { try library.toggleFavorite(track, in: context) }
+            catch { errorMessage = error.localizedDescription }
+        } label: {
+            Image(systemName: track.isFavorite ? "star.fill" : "star")
+                .foregroundStyle(.tint)
+                .opacity(track.isFavorite || isHovering || isFocused ? 1 : 0)
+                .frame(maxWidth: .infinity, minHeight: 24)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .focused($isFocused)
+        .onHover { isHovering = $0 }
+        .accessibilityLabel("\(track.isFavorite ? "取消收藏" : "收藏")\(track.name)")
+        .help(track.isFavorite ? "取消收藏" : "收藏")
+        .alert("操作失败", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
+            Button("好") { errorMessage = nil }
+        } message: { Text(errorMessage ?? "") }
     }
 }

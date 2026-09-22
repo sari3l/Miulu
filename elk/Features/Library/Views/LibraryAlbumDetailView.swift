@@ -59,13 +59,13 @@ struct LibraryAlbumSection: View {
                     .frame(width: showsHero ? 230 : 150, height: showsHero ? 230 : 150)
                 VStack(alignment: .leading, spacing: 12) {
                     HStack {
-                        Text(album.title).font(showsHero ? .largeTitle.bold() : .title2.bold())
+                        Text(MusicDisplayText.simplified(album.title)).font(showsHero ? .largeTitle.bold() : .title2.bold())
                         if !showsHero, let record = album.album?.localRecord {
                             LibraryFavoriteButton(isFavorite: Binding(get: { record.isFavorite }, set: { record.isFavorite = $0 }), name: album.title)
                         }
                     }
-                    Text(album.artistName).foregroundStyle(.secondary)
-                    if !album.details.isEmpty { Text(album.details).font(.subheadline).foregroundStyle(.secondary) }
+                    Text(MusicDisplayText.simplified(album.artistName)).foregroundStyle(.secondary)
+                    if !album.details.isEmpty { Text(MusicDisplayText.simplified(album.details)).font(.subheadline).foregroundStyle(.secondary) }
                     Text("\(album.tracks.count) 首已收藏歌曲").font(.subheadline).foregroundStyle(.secondary)
                     PlayShuffleButtons { play(tracks) } shuffle: { play(tracks.shuffled()) }
                         .disabled(tracks.isEmpty)

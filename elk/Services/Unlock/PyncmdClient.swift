@@ -44,6 +44,18 @@ nonisolated enum PyncmdError: LocalizedError, Sendable {
     case serviceUnavailable
     case streamUnavailable
 
+    /// Stable diagnostics without logging URLs, query text, or server payloads.
+    var diagnosticCode: String {
+        switch self {
+        case .invalidSource: "invalid_source"
+        case .invalidRequest: "invalid_request"
+        case .invalidResponse: "invalid_response"
+        case .requestRejected: "request_rejected"
+        case .serviceUnavailable: "service_unavailable"
+        case .streamUnavailable: "stream_unavailable"
+        }
+    }
+
     var errorDescription: String? {
         switch self {
         case .invalidSource:
@@ -195,6 +207,10 @@ actor PyncmdClient {
         components.queryItems = parameters
             .sorted { $0.key < $1.key }
             .map(URLQueryItem.init(name:value:))
+        // URLQueryItem leaves literal '+' intact. PHP form decoding treats it
+        // as a space, corrupting Base64 Joox IDs (and search terms such as C++).
+        components.percentEncodedQuery = components.percentEncodedQuery?
+            .replacingOccurrences(of: "+", with: "%2B")
         guard let url = components.url,
               url.scheme?.lowercased() == "https",
               url.host?.lowercased() == Self.apiURL.host?.lowercased()

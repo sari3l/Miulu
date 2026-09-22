@@ -102,7 +102,7 @@ struct LibraryLinkRow: View {
                 .font(.title3)
                 .foregroundStyle(appTheme.accentForeground)
                 .frame(width: 28)
-            Text(title)
+            Text(MusicDisplayText.simplified(title))
                 .font(.body.weight(.semibold))
             Spacer()
             Image(systemName: "chevron.right")

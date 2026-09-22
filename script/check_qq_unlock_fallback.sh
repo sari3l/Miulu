@@ -13,4 +13,4 @@ xcrun swiftc \
     "$project_root/script/check_qq_unlock_fallback.swift" \
     -o "$temporary_directory/check-qq-unlock"
 
-"$temporary_directory/check-qq-unlock"
+"$temporary_directory/check-qq-unlock" "$@"

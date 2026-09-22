@@ -5,6 +5,9 @@ struct ArtistsView: View {
     @Query private var entries: [PlaylistEntry]
     @State private var selectedArtistID: String?
     @State private var searchText = ""
+    @State private var favoritesOnly = false
+    @State private var sort = LibraryArtistSort.name
+    @State private var sortDirection = LibrarySortDirection.ascending
     @Environment(PlayerController.self) private var player
     @Environment(LibraryCollectionStore.self) private var collection
     @Environment(\.appTheme) private var appTheme
@@ -13,39 +16,40 @@ struct ArtistsView: View {
     var body: some View {
         let library = collection.snapshotCache.snapshot(entries: entries, context: context)
         let artists = library.artists.filter {
-            searchText.isEmpty || $0.name.localizedStandardContains(searchText)
-                || $0.tracks.contains { libraryTrackMatches($0, query: searchText) }
+            (!favoritesOnly || $0.record?.isFavorite == true) && (
+                searchText.isEmpty || MusicDisplayText.matches($0.name, query: searchText)
+                    || $0.tracks.contains { libraryTrackMatches($0, query: searchText) }
+            )
+        }.sorted { lhs, rhs in
+            let comparison = sort == .name
+                ? lhs.name.localizedStandardCompare(rhs.name)
+                : libraryCompare(lhs.tracks.count, rhs.tracks.count)
+            return comparison == .orderedSame ? lhs.id < rhs.id : sortDirection.includes(comparison)
         }
         let selectedArtist = artists.first { $0.id == selectedArtistID }
-        let title = selectedArtist?.name ?? "所有艺人"
-        let candidates = selectedArtist?.tracks ?? library.tracks
-        let tracks = selectedArtist?.name.localizedStandardContains(searchText) == true
+        let title = selectedArtist?.name ?? (favoritesOnly ? "喜爱的艺人" : "所有艺人")
+        let visibleIdentities = favoritesOnly ? Set(artists.flatMap { $0.tracks.map(\.libraryIdentity) }) : nil
+        let candidates = selectedArtist?.tracks ?? library.tracks.filter {
+            visibleIdentities?.contains($0.libraryIdentity) ?? true
+        }
+        let tracks = selectedArtist.map { MusicDisplayText.matches($0.name, query: searchText) } == true
             ? candidates : candidates.filter { libraryTrackMatches($0, query: searchText) }
         GeometryReader { geometry in
             HStack(spacing: 0) {
                 artistList(artists).frame(width: min(300, max(180, geometry.size.width * 0.28)))
                 Divider()
-                albumList(tracks: tracks, title: title).frame(maxWidth: .infinity, maxHeight: .infinity)
+                albumList(tracks: tracks, title: title, artistRecord: selectedArtist?.record)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .navigationTitle("艺人")
+        .librarySearch($searchText, prompt: "在艺人中查找")
         .toolbar {
-#if os(macOS)
-                ToolbarSpacer(.flexible, placement: .principal)
-                    .hidden()
-#endif
-                ToolbarSpacer(.flexible, placement: .primaryAction)
-            if let record = selectedArtist?.record {
-                ToolbarItem(placement: .primaryAction) {
-                    LibraryFavoriteButton(
-                        isFavorite: Binding(get: { record.isFavorite }, set: { record.isFavorite = $0 }),
-                        name: title,
-                        usesToolbarStyle: true
-                    )
-                }
+            ToolbarItem(placement: .primaryAction) {
+                LibraryFilterSortMenu(allTitle: "所有艺人", favoritesOnly: $favoritesOnly,
+                                      field: $sort, direction: $sortDirection)
             }
         }
-        .librarySearch($searchText, prompt: "在艺人中查找")
         .loadLibraryPlaylists()
     }
 
@@ -53,7 +57,7 @@ struct ArtistsView: View {
         ScrollView {
             LazyVStack(spacing: 2) {
                 Button { selectedArtistID = nil } label: {
-                    Label("所有艺人", systemImage: "music.mic")
+                    Label(favoritesOnly ? "喜爱的艺人" : "所有艺人", systemImage: "music.mic")
                         .frame(maxWidth: .infinity, alignment: .leading).padding(14)
                 }
                 .buttonStyle(.plain)
@@ -69,10 +73,16 @@ struct ArtistsView: View {
                                     .font(.system(size: 42)).foregroundStyle(.secondary)
                                     .frame(width: 44, height: 44)
                             }
-                            Text(artist.name).lineLimit(2)
-                            if artist.record?.isFavorite == true {
-                                Image(systemName: "star.fill")
-                                    .foregroundStyle(selectedArtistID == artist.id ? Color.white : appTheme.tint)
+                            HStack(spacing: 6) {
+                                Text(artist.name).lineLimit(2)
+                                if artist.record?.isFavorite == true {
+                                    Image(systemName: "star.fill")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(selectedArtistID == artist.id ? Color.white : appTheme.tint)
+                                        .fixedSize()
+                                        .accessibilityLabel("已收藏艺人")
+                                        .help("已收藏艺人")
+                                }
                             }
                             Spacer(minLength: 0)
                         }
@@ -95,13 +105,21 @@ struct ArtistsView: View {
         }
     }
 
-    private func albumList(tracks: [Track], title: String) -> some View {
+    private func albumList(tracks: [Track], title: String, artistRecord: LocalArtistRecord?) -> some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 36) {
                 HStack {
                     VStack(alignment: .leading, spacing: 10) {
                         HStack {
                             Text(title).font(.largeTitle.bold())
+                            if let record = artistRecord {
+                                LibraryFavoriteButton(
+                                    isFavorite: Binding(get: { record.isFavorite }, set: { record.isFavorite = $0 }),
+                                    name: title
+                                )
+                                .font(.title2)
+                                .foregroundStyle(appTheme.tint)
+                            }
                         }
                         Text("\(tracks.count) 首歌曲").foregroundStyle(.secondary)
                     }
@@ -126,4 +144,9 @@ struct ArtistsView: View {
         guard let first = tracks.first else { return }
         player.play(first, in: tracks, context: context, originTitle: title)
     }
+}
+
+private enum LibraryArtistSort: LibrarySortOption {
+    case name, trackCount
+    var title: String { self == .name ? "艺人" : "歌曲数量" }
 }

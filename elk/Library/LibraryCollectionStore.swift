@@ -54,13 +54,13 @@ final class LibraryCollectionStore {
 
     private static let favoritesProviderID = "elk-system-favorites"
     private static let recentProviderID = "elk-system-recently-played"
-    private static let recentLimit = 200
 
     init(registry: MusicSourceRegistry) {
         self.registry = registry
     }
 
     func bootstrap(in context: ModelContext) throws {
+        try prepareLibrary(in: context)
         let playlists = try context.fetch(FetchDescriptor<Playlist>())
         let favorites = ensureSystemPlaylist(
             kind: .favorites,
@@ -81,6 +81,9 @@ final class LibraryCollectionStore {
             in: context
         )
         normalize(favorites, in: context)
+        for playlist in playlists where playlist.ownership == .local && playlist.kind == .playlist {
+            normalize(playlist, in: context)
+        }
         trimAndNormalizeRecent(recent, in: context)
         try context.save()
     }
@@ -119,7 +122,8 @@ final class LibraryCollectionStore {
         track.isFavorite
     }
 
-    func toggleFavorite(_ track: Track, in context: ModelContext) throws {
+    func toggleFavorite(_ selected: Track, in context: ModelContext) throws {
+        let track = try CatalogSearchImporter.materialize(selected, in: context)
         let favorites = ensureSystemPlaylist(
             kind: .favorites,
             providerID: Self.favoritesProviderID,
@@ -160,27 +164,7 @@ final class LibraryCollectionStore {
             from: try context.fetch(FetchDescriptor<Playlist>()),
             in: context
         )
-        let matches = entries(for: track, in: recent)
-        let entry: PlaylistEntry
-        if let existing = matches.first {
-            entry = existing
-            for duplicate in matches.dropFirst() {
-                delete(duplicate, from: recent, in: context)
-            }
-        } else {
-            entry = PlaylistEntry(
-                position: 0,
-                addedAt: playedAt,
-                lastPlayedAt: playedAt,
-                playlist: recent,
-                track: track
-            )
-            context.insert(entry)
-        }
-        entry.addedAt = playedAt
-        entry.lastPlayedAt = playedAt
-        track.playCount += 1
-        trimAndNormalizeRecent(recent, prioritizing: entry, in: context)
+        RecentPlaybackHistory.record(track, in: recent, context: context, playedAt: playedAt)
         try context.save()
         return recent
     }
@@ -279,11 +263,12 @@ final class LibraryCollectionStore {
     }
 
     func add(
-        _ track: Track,
+        _ selected: Track,
         to playlist: Playlist,
         in context: ModelContext
     ) async throws {
         guard playlist.canAddTracks else { throw CollectionError.playlistNotEditable }
+        let track = try CatalogSearchImporter.materialize(selected, in: context)
         guard playlist.accepts(track) else { throw CollectionError.incompatibleSource }
         guard !contains(track, in: playlist) else { return }
 
@@ -653,7 +638,7 @@ final class LibraryCollectionStore {
                     context.delete(entry)
                     continue
                 }
-                if knownIDs.insert(trackID).inserted {
+                if canonical.kind == .recentlyPlayed || knownIDs.insert(trackID).inserted {
                     entry.playlist = canonical
                 } else {
                     context.delete(entry)
@@ -681,7 +666,11 @@ final class LibraryCollectionStore {
     }
 
     private func contains(_ track: Track, in playlist: Playlist) -> Bool {
-        playlist.entries.contains { $0.track?.localID == track.localID }
+        playlist.entries.contains {
+            playlist.ownership == .local
+                ? $0.track?.libraryIdentity == track.libraryIdentity
+                : $0.track?.localID == track.localID
+        }
     }
 
     private func delete(
@@ -695,10 +684,11 @@ final class LibraryCollectionStore {
     }
 
     private func normalize(_ playlist: Playlist, in context: ModelContext) {
-        var seen = Set<UUID>()
+        var seen = Set<String>()
         var valid: [PlaylistEntry] = []
         for entry in playlist.orderedEntries {
-            guard let trackID = entry.track?.localID, seen.insert(trackID).inserted else {
+            let identity = playlist.ownership == .local ? entry.track?.libraryIdentity : entry.track?.localID.uuidString
+            guard let identity, seen.insert(identity).inserted else {
                 delete(entry, from: playlist, in: context)
                 continue
             }
@@ -711,33 +701,9 @@ final class LibraryCollectionStore {
 
     private func trimAndNormalizeRecent(
         _ playlist: Playlist,
-        prioritizing priorityEntry: PlaylistEntry? = nil,
         in context: ModelContext
     ) {
-        var seen = Set<UUID>()
-        var ordered = playlist.entries.sorted {
-            if $0 === priorityEntry { return $1 !== priorityEntry }
-            if $1 === priorityEntry { return false }
-            let lhsDate = $0.lastPlayedAt ?? $0.addedAt
-            let rhsDate = $1.lastPlayedAt ?? $1.addedAt
-            if lhsDate != rhsDate { return lhsDate > rhsDate }
-            return $0.position < $1.position
-        }
-        ordered = ordered.filter { entry in
-            guard let trackID = entry.track?.localID, seen.insert(trackID).inserted else {
-                delete(entry, from: playlist, in: context)
-                return false
-            }
-            return true
-        }
-        for entry in ordered.dropFirst(Self.recentLimit) {
-            delete(entry, from: playlist, in: context)
-        }
-        for (position, entry) in ordered.prefix(Self.recentLimit).enumerated() {
-            if entry.position != position {
-                entry.position = position
-            }
-        }
+        RecentPlaybackHistory.normalize(playlist, in: context)
     }
 
     func loadArtistArtwork(_ record: LocalArtistRecord, context: ModelContext) async {

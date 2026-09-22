@@ -65,15 +65,6 @@ struct PlaylistTrackListSkeleton: View {
                         )
                 }
 
-                if layout.showsSourceColumn {
-                    SkeletonBlock(cornerRadius: 5)
-                        .frame(width: 54, height: 18)
-                        .frame(
-                            width: PlaylistTrackColumnMetrics.sourceWidth,
-                            alignment: .leading
-                        )
-                }
-
                 skeletonLine(maxWidth: durationWidth(at: index))
                     .frame(
                         width: PlaylistTrackColumnMetrics.durationWidth,
