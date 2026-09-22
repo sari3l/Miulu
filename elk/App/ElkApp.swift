@@ -20,10 +20,17 @@ struct ElkApp: App {
         let catalog = MusicCatalogService(registry: registry)
         let library = LibraryCollectionStore(registry: registry)
         let player = PlayerController(catalog: catalog, library: library)
+        let accounts = MusicAccountStore(registry: registry)
         _library = State(initialValue: library)
         _player = State(initialValue: player)
         _search = State(initialValue: SearchState(catalog: catalog))
-        _accounts = State(initialValue: MusicAccountStore(registry: registry))
+        _accounts = State(initialValue: accounts)
+#if os(iOS)
+        CarPlayServices.shared = CarPlayServices(
+            player: player, library: library, accounts: accounts,
+            context: sharedModelContainer.mainContext
+        )
+#endif
 #if os(macOS)
         desktopLyricsController = DesktopLyricsPanelController(player: player)
 #endif

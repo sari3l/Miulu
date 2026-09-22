@@ -47,11 +47,15 @@ struct ContentView: View {
         .environment(trackRowHoverState)
         .task {
             do {
+#if os(iOS)
+                try await CarPlayServices.shared?.bootstrap()
+#else
                 try LegacyMockCatalogCleanup.run(in: modelContext)
                 try library.bootstrap(in: modelContext)
                 player.attach(to: modelContext)
                 await accounts.bootstrap()
                 try await syncAccountPlaylists()
+#endif
             } catch {
                 presentCollectionError(error)
             }
