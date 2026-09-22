@@ -14,14 +14,21 @@ struct SearchResultCardLabel<Artwork: View>: View {
     let title: String
     let subtitle: String
     var size: SearchResultCardSize = .regular
+    var isFavorite = false
     @ViewBuilder let artwork: () -> Artwork
 
     var body: some View {
         HStack(spacing: 12) {
             artwork()
             VStack(alignment: .leading, spacing: 3) {
-                Text(title).font(.subheadline.weight(.semibold)).lineLimit(1)
-                Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                HStack(spacing: 5) {
+                    Text(MusicDisplayText.simplified(title)).lineLimit(1)
+                    if isFavorite {
+                        Image(systemName: "star.fill").foregroundStyle(.tint)
+                            .font(.caption).accessibilityLabel("已收藏")
+                    }
+                }.font(.subheadline.weight(.semibold))
+                Text(MusicDisplayText.simplified(subtitle)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
             .layoutPriority(1)
             .frame(maxWidth: .infinity, alignment: .leading)

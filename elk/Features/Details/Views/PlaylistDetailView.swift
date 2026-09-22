@@ -1,7 +1,7 @@
 import SwiftUI
 import SwiftData
 
-private enum PlaylistSortField: String, CaseIterable, Identifiable {
+private enum PlaylistSortField: String, LibrarySortOption, Identifiable {
     case playlistOrder
     case title
     case genre
@@ -25,20 +25,6 @@ private enum PlaylistSortField: String, CaseIterable, Identifiable {
     }
 }
 
-private enum PlaylistSortDirection: String, CaseIterable, Identifiable {
-    case ascending
-    case descending
-
-    var id: Self { self }
-
-    var title: String {
-        switch self {
-        case .ascending: "升序"
-        case .descending: "降序"
-        }
-    }
-}
-
 struct PlaylistDetailView: View {
     let localID: UUID
     let onPlaylistDeleted: (() -> Void)?
@@ -50,8 +36,9 @@ struct PlaylistDetailView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var isRefreshing = false
     @State private var playlistSearchText = ""
+    @State private var favoritesOnly = false
     @State private var sortField: PlaylistSortField = .playlistOrder
-    @State private var sortDirection: PlaylistSortDirection = .ascending
+    @State private var sortDirection: LibrarySortDirection = .ascending
     @State private var isEditingPlaylist = false
     @State private var alertTitle = "操作失败"
     @State private var errorMessage = ""
@@ -133,7 +120,7 @@ struct PlaylistDetailView: View {
                     TrackCollectionSummary(
                         trackCount: tracks.count,
                         totalDuration: tracks.reduce(0) {
-                            $0 + max(0, $1.duration)
+                            $0 + max(0, $1.displayDuration)
                         }
                     )
                     .listRowInsets(EdgeInsets())
@@ -173,43 +160,16 @@ struct PlaylistDetailView: View {
                     .allowsHitTesting(false)
                 }
             }
-            .navigationTitle(playlist.name)
+            .navigationTitle(MusicDisplayText.simplified(playlist.name))
+            .librarySearch($playlistSearchText, prompt: "在播放列表中查找")
             .toolbar {
-#if os(macOS)
-                ToolbarSpacer(.flexible, placement: .principal)
-                .hidden()
-#endif
-
-                ToolbarItemGroup(placement: .primaryAction) {
-                    downloadButton(hasTracks: !tracks.isEmpty)
-                    actionsMenu(
-                        playlist: playlist,
-                        tracks: visibleTracks,
-                        hasAnyTracks: !tracks.isEmpty
-                    )
-                }
-
-                ToolbarSpacer(.fixed, placement: .primaryAction)
-
                 ToolbarItem(placement: .primaryAction) {
-                    PlaylistSortMenu(
-                        field: $sortField,
-                        direction: $sortDirection
-                    )
+                    LibraryFilterSortMenu(allTitle: "所有歌曲", favoritesOnly: $favoritesOnly,
+                                          field: $sortField, direction: $sortDirection) {
+                        Divider()
+                        actionsMenu(playlist: playlist, tracks: visibleTracks, hasAnyTracks: !tracks.isEmpty)
+                    }
                 }
-
-                ToolbarSpacer(.fixed, placement: .primaryAction)
-
-                ToolbarItem(placement: .primaryAction) {
-                    ToolbarSearchField(
-                        text: $playlistSearchText,
-                        prompt: "在播放列表中查找",
-                        clearAccessibilityLabel: "清除播放列表搜索"
-                    )
-                    .foregroundStyle(.primary)
-                    .tint(.primary)
-                }
-                .sharedBackgroundVisibility(.hidden)
             }
             .task(id: playlist.localID) {
                 guard playlist.ownership == .account,
@@ -219,6 +179,7 @@ struct PlaylistDetailView: View {
             }
             .onChange(of: localID) {
                 playlistSearchText = ""
+                favoritesOnly = false
                 sortField = .playlistOrder
                 sortDirection = .ascending
             }
@@ -264,7 +225,7 @@ struct PlaylistDetailView: View {
             in: .whitespacesAndNewlines
         )
         let filtered = playlist.orderedEntries.filter { entry in
-            guard let track = entry.track else { return false }
+            guard let track = entry.track, !favoritesOnly || track.isFavorite else { return false }
             guard !query.isEmpty else { return true }
             return [
                 track.name,
@@ -318,7 +279,7 @@ struct PlaylistDetailView: View {
         case .album:
             return compare(left.albumName, right.albumName)
         case .duration:
-            return compare(left.duration, right.duration)
+            return compare(left.displayDuration, right.displayDuration)
         }
     }
 
@@ -334,17 +295,6 @@ struct PlaylistDetailView: View {
         if lhs < rhs { return .orderedAscending }
         if lhs > rhs { return .orderedDescending }
         return .orderedSame
-    }
-
-    private func downloadButton(hasTracks: Bool) -> some View {
-        Button {
-            presentDownloadNotice()
-        } label: {
-            Label("下载播放列表", systemImage: "arrow.down")
-        }
-        .disabled(!hasTracks)
-        .tint(.primary)
-        .help("下载播放列表")
     }
 
     private func actionsMenu(
@@ -406,12 +356,12 @@ struct PlaylistDetailView: View {
                 }
             }
         } label: {
-            Label("更多播放列表操作", systemImage: "ellipsis")
+            Label("播放列表操作", systemImage: "ellipsis")
         }
         .tint(.primary)
         .menuIndicator(.hidden)
         .help("更多播放列表操作")
-        .accessibilityLabel("更多播放列表操作")
+        .accessibilityLabel("播放列表操作")
     }
 
     private func canEditMetadata(_ playlist: Playlist) -> Bool {
@@ -485,48 +435,6 @@ struct PlaylistDetailView: View {
     }
 }
 
-private struct PlaylistSortMenu: View {
-    @Binding var field: PlaylistSortField
-    @Binding var direction: PlaylistSortDirection
-
-    var body: some View {
-        Menu {
-            ForEach(PlaylistSortField.allCases) { option in
-                Button {
-                    field = option
-                } label: {
-                    if field == option {
-                        Label(option.title, systemImage: "checkmark")
-                    } else {
-                        Text(option.title)
-                    }
-                }
-            }
-
-            Divider()
-
-            ForEach(PlaylistSortDirection.allCases) { option in
-                Button {
-                    direction = option
-                } label: {
-                    if direction == option {
-                        Label(option.title, systemImage: "checkmark")
-                    } else {
-                        Text(option.title)
-                    }
-                }
-            }
-        } label: {
-            Label("排序", systemImage: "line.3.horizontal.decrease")
-        }
-        .tint(.primary)
-        .menuIndicator(.hidden)
-        .help("排序播放列表")
-        .accessibilityLabel("排序播放列表")
-        .accessibilityValue("\(field.title)，\(direction.title)")
-    }
-}
-
 private struct PlaylistDetailHeader: View {
     @Environment(\.appTheme) private var appTheme
 
@@ -546,7 +454,7 @@ private struct PlaylistDetailHeader: View {
         } metadata: {
             VStack(alignment: .leading, spacing: 9) {
                 HStack(spacing: 8) {
-                    Text(playlist.name)
+                    Text(MusicDisplayText.simplified(playlist.name))
                         .font(.largeTitle.weight(.bold))
                         .lineLimit(2)
 
@@ -565,14 +473,6 @@ private struct PlaylistDetailHeader: View {
                 }
 
                 HStack(spacing: 10) {
-                    if playlist.ownership == .account {
-                        SourceBadge(source: playlist.source)
-                    } else if playlist.kind == .playlist && !playlist.isSystemCollection {
-                        Label("可混合音乐来源", systemImage: "square.stack.3d.up")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-
                     Text("\(trackCount) 首")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
@@ -591,6 +491,8 @@ private struct PlaylistDetailHeader: View {
                         .font(.system(size: 96, weight: .bold))
                         .foregroundStyle(appTheme.accentForeground)
                 }
+        } else if playlist.kind == .recentlyPlayed {
+            RecentlyPlayedArtwork(entries: playlist.entries)
         } else {
             ArtworkView(
                 seed: playlist.coverSeed,

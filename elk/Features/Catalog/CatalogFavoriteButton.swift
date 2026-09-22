@@ -8,7 +8,9 @@ struct CatalogFavoriteButton: View {
     }
     let target: Target
     var tracks: [MusicTrackSnapshot] = []
+    @Environment(\.appTheme) private var appTheme
     @Environment(\.modelContext) private var context
+    @Environment(\.catalogLibraryMetadata) private var metadata
     @Query private var artists: [Artist]
     @Query private var albums: [Album]
     @State private var errorMessage: String?
@@ -32,16 +34,15 @@ struct CatalogFavoriteButton: View {
             case .artist(let snapshot):
                 if let record = artists.first?.localRecord {
                     @Bindable var record = record
-                    LibraryFavoriteButton(isFavorite: $record.isFavorite, name: snapshot.name, usesToolbarStyle: true)
+                    LibraryFavoriteButton(isFavorite: $record.isFavorite, name: MusicDisplayText.simplified(snapshot.name), usesToolbarStyle: true)
                 } else { pendingButton }
             case .album(let snapshot):
                 if let record = albums.first?.localRecord {
                     @Bindable var record = record
-                    LibraryFavoriteButton(isFavorite: $record.isFavorite, name: snapshot.title, usesToolbarStyle: true)
+                    LibraryFavoriteButton(isFavorite: $record.isFavorite, name: MusicDisplayText.simplified(snapshot.title), usesToolbarStyle: true)
                 } else { pendingButton }
             }
         }
-        .task(id: Preparation(target: target, tracks: tracks)) { prepare() }
         .alert("收藏状态加载失败", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
             Button("重试", action: prepare)
             Button("取消", role: .cancel) { errorMessage = nil }
@@ -49,22 +50,28 @@ struct CatalogFavoriteButton: View {
     }
 
     private var pendingButton: some View {
-        Button("加载收藏状态", systemImage: "star", action: prepare)
-            .labelStyle(.iconOnly)
+        Button(action: prepare) {
+            Label(isFavorite ? "取消收藏" : "收藏", systemImage: isFavorite ? "star.fill" : "star")
+                .labelStyle(.iconOnly)
+                .foregroundStyle(isFavorite ? appTheme.accentForeground : Color.primary)
+        }
+    }
+
+    private var isFavorite: Bool {
+        switch target {
+        case .artist(let value): metadata.isFavorite(.artist(value))
+        case .album(let value): metadata.isFavorite(.album(value))
+        }
     }
 
     private func prepare() {
         do {
-            try CatalogFavoriteStore.prepare(tracks: tracks, in: context)
             switch target {
-            case .artist(let artist): _ = try CatalogFavoriteStore.artist(artist, in: context)
-            case .album(let album): _ = try CatalogFavoriteStore.album(album, in: context)
+            case .artist(let artist): try CatalogFavoriteStore.artist(artist, in: context).localRecord?.isFavorite.toggle()
+            case .album(let album): try CatalogFavoriteStore.album(album, in: context).localRecord?.isFavorite.toggle()
             }
+            try context.save()
         } catch { errorMessage = error.localizedDescription }
     }
 
-    private struct Preparation: Hashable {
-        let target: Target
-        let tracks: [MusicTrackSnapshot]
-    }
 }

@@ -400,6 +400,14 @@ nonisolated protocol MusicCatalogDetailService: MusicCatalogSourceService {
         page: Int,
         limit: Int
     ) async throws -> MusicArtistContent
+
+    func artistTracks(id: String, page: Int, limit: Int) async throws -> MusicCatalogPage<MusicTrackSnapshot>
+}
+
+extension MusicCatalogDetailService {
+    func artistTracks(id: String, page: Int, limit: Int) async throws -> MusicCatalogPage<MusicTrackSnapshot> {
+        try await artistContent(id: id, page: page, limit: limit).tracks
+    }
 }
 
 /// Official playback capability. Joox deliberately does not conform: its

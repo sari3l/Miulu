@@ -13,7 +13,6 @@ struct TrackRow: View {
     var playbackQueueTitle: String? = nil
     var currentPlaylist: Playlist? = nil
     var playlistEntry: PlaylistEntry? = nil
-    var showsSourceBadge = false
     var playsWithinCurrentQueue = false
     var playlistLayout: PlaylistTrackLayout? = nil
     var presentation: TrackRowPresentation = .standard
@@ -35,11 +34,10 @@ struct TrackRow: View {
                 PlaylistTrackMetadataRow(
                     artworkSeed: track.sourceIdentity,
                     artworkURL: track.coverURL,
-                    name: track.name,
-                    artistName: track.artistName,
-                    albumName: track.albumName,
-                    source: track.source,
-                    duration: track.duration,
+                    name: MusicDisplayText.simplified(track.name),
+                    artistName: MusicDisplayText.simplified(track.artistName),
+                    albumName: MusicDisplayText.simplified(track.albumName),
+                    duration: track.displayDuration,
                     isFavorite: track.isFavorite,
                     layout: playlistLayout,
                     isCurrent: isCurrent,
@@ -54,14 +52,13 @@ struct TrackRow: View {
                 CompactPlayableTrackRow(
                     artworkSeed: track.sourceIdentity,
                     artworkURL: track.coverURL,
-                    name: track.name,
+                    name: MusicDisplayText.simplified(track.name),
                     subtitle: compactSubtitle,
                     isCurrent: isCurrent,
                     isPlaying: isCurrent && player.isPlaying,
                     isHovering: isHovering,
                     isInteractionFocused: isAddFocused || isActionsFocused,
                     showsBottomSeparator: showsBottomSeparator,
-                    accessibilitySourceName: track.source.displayName,
                     play: play,
                     togglePlayback: togglePlayback
                 ) {
@@ -73,18 +70,16 @@ struct TrackRow: View {
                 TrackMetadataRow(
                     artworkSeed: track.sourceIdentity,
                     artworkURL: track.coverURL,
-                    name: track.name,
-                    artistName: track.artistName,
-                    albumName: track.albumName,
-                    duration: track.duration,
+                    name: MusicDisplayText.simplified(track.name),
+                    artistName: MusicDisplayText.simplified(track.artistName),
+                    albumName: MusicDisplayText.simplified(track.albumName),
+                    duration: track.displayDuration,
                     isFavorite: track.isFavorite,
                     isCurrent: isCurrent,
                     isPlaying: isCurrent && player.isPlaying,
                     isHovering: isHovering,
                     index: index,
-                    sourceName: showsSourceBadge ? track.source.displayName : nil,
                     showsActionsSlot: true,
-                    accessibilitySourceName: track.source.displayName,
                     play: play,
                     togglePlayback: togglePlayback,
                     toggleFavorite: toggleFavorite
@@ -289,7 +284,7 @@ struct TrackRow: View {
     }
 
     private var isCurrent: Bool {
-        player.currentTrack?.localID == track.localID
+        player.currentTrack?.libraryIdentity == track.libraryIdentity
     }
 
     private var addDestinations: [Playlist] {

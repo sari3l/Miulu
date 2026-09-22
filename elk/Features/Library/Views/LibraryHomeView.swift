@@ -45,8 +45,8 @@ struct LibraryHomeView: View {
                             )
                             .frame(width: 50, height: 50)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(album.title)
-                                Text(album.artistName)
+                                Text(MusicDisplayText.simplified(album.title))
+                                Text(MusicDisplayText.simplified(album.artistName))
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }

@@ -40,8 +40,8 @@ final class SystemMediaControls {
 
         let isActuallyPlaying = player.routePlayer.timeControlStatus == .playing
         var info: [String: Any] = [
-            MPMediaItemPropertyTitle: track.name,
-            MPMediaItemPropertyArtist: track.artistName,
+            MPMediaItemPropertyTitle: MusicDisplayText.simplified(track.name),
+            MPMediaItemPropertyArtist: MusicDisplayText.simplified(track.artistName),
             MPNowPlayingInfoPropertyElapsedPlaybackTime: player.currentTime,
             MPNowPlayingInfoPropertyPlaybackRate: isActuallyPlaying ? 1.0 : 0.0,
             MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0,
@@ -50,7 +50,7 @@ final class SystemMediaControls {
         ]
 
         if !track.albumName.isEmpty {
-            info[MPMediaItemPropertyAlbumTitle] = track.albumName
+            info[MPMediaItemPropertyAlbumTitle] = MusicDisplayText.simplified(track.albumName)
         }
         if player.duration > 0 {
             info[MPMediaItemPropertyPlaybackDuration] = player.duration

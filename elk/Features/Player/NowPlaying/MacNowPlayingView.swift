@@ -7,6 +7,7 @@ struct MacNowPlayingView: View {
     @Environment(LibraryCollectionStore.self) private var library
     @Environment(\.modelContext) private var modelContext
     @Environment(\.appTheme) private var appTheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var favoriteErrorMessage = ""
     @State private var isShowingFavoriteError = false
 
@@ -23,27 +24,56 @@ struct MacNowPlayingView: View {
                     .frame(width: stageWidth, height: geometry.size.height)
                     .environment(\.colorScheme, .dark)
                 if let panel = player.nowPlayingPanel {
-                    Group {
-                        switch panel {
-                        case .lyrics:
-                            SynchronizedLyricsView(presentation: .nowPlaying)
-                                .padding(.top, toolbarInset)
-                        case .queue:
-                            QueueInspectorView(
-                                presentation: .nowPlaying,
-                                topContentInset: toolbarInset
-                            )
+                    ZStack {
+                        Group {
+                            switch panel {
+                            case .lyrics:
+                                SynchronizedLyricsView(presentation: .nowPlaying)
+                                    .padding(.top, toolbarInset)
+                            case .queue:
+                                QueueInspectorView(
+                                    presentation: .nowPlaying,
+                                    topContentInset: toolbarInset
+                                )
+                            }
                         }
+                        .id(panel)
+                        .transition(.opacity)
                     }
                     .frame(width: panelWidth, height: geometry.size.height)
                     .environment(\.colorScheme, .dark)
-                    .transition(.move(edge: .trailing).combined(with: .opacity))
+                    .transition(reduceMotion ? .opacity : .move(edge: .trailing).combined(with: .opacity))
                 }
             }
             .frame(width: geometry.size.width, height: geometry.size.height)
-            .animation(.easeInOut(duration: 0.22), value: player.nowPlayingPanel)
+            .animation(reduceMotion ? nil : PlaybackControlMotion.panel, value: player.nowPlayingPanel)
         }
         .background { backdrop }
+        .overlay(alignment: .top) {
+            HStack(spacing: 16) {
+                // The window's own traffic lights stay above this overlay.
+                Color.clear
+                    .frame(width: 54, height: 16)
+                    .accessibilityHidden(true)
+                Button(action: player.dismissNowPlaying) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 15, weight: .medium))
+                        .frame(width: 36, height: 36)
+                }
+                .buttonStyle(PlaybackControlButtonStyle())
+                .glassEffect(.clear, in: .capsule)
+                .keyboardShortcut(.cancelAction)
+                .accessibilityLabel("关闭播放页")
+                .help("关闭播放页（Esc）")
+                Spacer()
+                NowPlayingVolumeControls()
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 12)
+            .background {
+                Color.clear.contentShape(Rectangle()).gesture(WindowDragGesture())
+            }
+        }
         .overlay(alignment: .bottomTrailing) {
             accessoryCluster
                 .padding(.trailing, 18)
@@ -95,14 +125,13 @@ struct MacNowPlayingView: View {
                 .foregroundStyle(.primary)
                 .frame(width: 28, height: 28)
                 .background {
-                    if isActive {
-                        Circle()
-                            .fill(.white.opacity(0.42))
-                    }
+                    Circle()
+                        .fill(.white.opacity(isActive ? 0.42 : 0))
                 }
                 .contentShape(.circle)
+                .playbackControlTransition(symbol: systemName, isActive: isActive)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PlaybackControlButtonStyle())
         .accessibilityLabel(title)
         .accessibilityValue(isActive ? "已显示" : "已隐藏")
         .accessibilityAddTraits(isActive ? .isSelected : [])
@@ -151,8 +180,10 @@ struct MacNowPlayingView: View {
                     Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
                         .font(.system(size: 28))
                         .frame(width: 40, height: 40)
+                        .playbackControlTransition(symbol: player.isPlaying ? "pause.fill" : "play.fill")
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PlaybackControlButtonStyle())
+                .accessibilityLabel(player.isPlaying ? "暂停" : "播放")
                 .disabled(player.currentTrack == nil)
                 Spacer(minLength: 28)
                 transportButton("forward.fill") { player.next() }
@@ -171,12 +202,12 @@ struct MacNowPlayingView: View {
 
     private var trackMetadata: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(player.currentTrack?.name ?? "未在播放")
+            Text(MusicDisplayText.simplified(player.currentTrack?.name ?? "未在播放"))
                 .font(.title2.weight(.semibold))
                 .lineLimit(1)
                 .truncationMode(.tail)
 
-            Text(player.currentTrack.map(trackSubtitle) ?? " ")
+            Text(MusicDisplayText.simplified(player.currentTrack.map(trackSubtitle) ?? " "))
                 .foregroundStyle(.white.opacity(0.7))
                 .lineLimit(1)
                 .truncationMode(.tail)
@@ -213,8 +244,9 @@ struct MacNowPlayingView: View {
                 .foregroundStyle(track.isFavorite ? appTheme.accentForeground : Color.primary)
                 .frame(width: 28, height: 28)
                 .contentShape(Rectangle())
+                .playbackControlTransition(symbol: track.isFavorite ? "star.fill" : "star", isActive: track.isFavorite)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PlaybackControlButtonStyle())
         .accessibilityLabel(track.isFavorite ? "取消喜欢" : "喜欢")
         .help(track.isFavorite ? "取消喜欢" : "喜欢")
     }
@@ -264,8 +296,9 @@ struct MacNowPlayingView: View {
                     active ? appTheme.accentForeground : Color.white.opacity(0.78)
                 )
                 .frame(width: 28, height: 28)
+                .playbackControlTransition(symbol: systemName, isActive: active)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PlaybackControlButtonStyle())
     }
 }
 

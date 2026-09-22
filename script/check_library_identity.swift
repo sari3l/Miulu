@@ -1,11 +1,17 @@
 import Foundation
 import SwiftData
 
+nonisolated struct PyncmdArtworkRequest {
+    init?(source: CatalogSource, id: String, size: Int) { return nil }
+    var reference: String { "" }
+}
+
 @main
 struct LibraryIdentityProbe {
     @MainActor static func main() throws {
         let url = URL(fileURLWithPath: CommandLine.arguments[1])
         try checkCache()
+        try checkArtistPresentation()
         let savedID = try seedAndCheck(url: url)
         let container = try ModelContainer(for: Schema(ElkSchema.models), configurations: [ModelConfiguration(url: url)])
         let context = ModelContext(container)
@@ -21,6 +27,38 @@ struct LibraryIdentityProbe {
         let fallbackRecords = try context.fetch(FetchDescriptor<LocalAlbumRecord>()).filter { $0.matchKey.hasPrefix("library-group:") }
         precondition(fallbackRecords.count == 1 && fallbackRecords[0].isFavorite, "Display-only album favorite must persist")
         print("PASS: independent favorites, playlist-only membership, cross-source identities, distinct versions, ambiguous names, removal, counts, persisted IDs and source album routes")
+    }
+
+    @MainActor static func checkArtistPresentation() throws {
+        let container = try ModelContainer(for: Schema(ElkSchema.models), configurations: [ModelConfiguration(isStoredInMemoryOnly: true)])
+        let context = ModelContext(container)
+        let artist = Artist(source: .netease, providerID: "jay", name: "周杰倫", isInLibrary: false)
+        let track = Track(source: .netease, providerID: "nocturne", playbackID: "nocturne", name: "夜曲",
+                          artistNames: ["周杰倫"], albumName: "十一月的蕭邦", duration: 226, artists: [artist])
+        let playlist = Playlist(source: .mock, providerID: "artist-presentation", name: "Saved")
+        context.insert(PlaylistEntry(position: 0, playlist: playlist, track: track))
+        try LocalLibraryIdentityStore.reconcile(in: context)
+        let cache = PlaylistLibraryCache()
+        let entries = try context.fetch(FetchDescriptor<PlaylistEntry>())
+        let snapshot = cache.snapshot(entries: entries, context: context)
+        let group = snapshot.artists.first!
+        precondition(group.name == "周杰伦")
+        precondition(snapshot.albums.first?.artistName == "周杰伦")
+        precondition(artist.name == "周杰倫", "Display conversion must preserve provider metadata")
+        precondition(MusicDisplayText.simplified("張學友 / BIGBANG") == "张学友 / BIGBANG")
+        for query in ["周杰伦", "周杰倫"] {
+            precondition(MusicDisplayText.matches(group.name, query: query))
+            precondition(libraryTrackMatches(track, query: query))
+        }
+        let record = artist.localRecord!
+        precondition(group.record === record && !record.isFavorite)
+        record.isFavorite = true
+        try context.save()
+        precondition(cache.snapshot(entries: entries, context: context).artists.first?.record?.isFavorite == true,
+                     "Cached artist rows must reflect favorite changes")
+        record.isFavorite = false
+        precondition(group.record?.isFavorite == false)
+        print("PASS: simplified artist presentation, original metadata, traditional/simplified search and live artist favorites")
     }
 
     @MainActor static func checkCache() throws {

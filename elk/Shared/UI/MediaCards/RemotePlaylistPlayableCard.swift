@@ -41,7 +41,7 @@ struct RemotePlaylistPlayableCard: View {
             "播放失败，点击重试"
         case .idle:
             playlist.subtitle.isEmpty
-                ? "\(playlist.trackCount) 首 · \(playlist.source.displayName)"
+                ? "\(playlist.trackCount) 首"
                 : playlist.subtitle
         }
     }

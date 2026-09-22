@@ -44,27 +44,19 @@ struct ElkApp: App {
     }()
 
     var body: some Scene {
+#if os(macOS)
         WindowGroup {
-            AppThemeContainer {
-                ContentView()
-                    .environment(player)
-                    .environment(search)
-                    .environment(accounts)
-                    .environment(library)
-            }
-#if os(macOS)
-            .task {
-                desktopLyricsController.syncWithStoredPreference()
-            }
-#endif
+            mainContent
+                .background {
+                    MacWindowMinimumSize(width: 960, height: 600)
+                }
+                .task {
+                    desktopLyricsController.syncWithStoredPreference()
+                }
         }
-#if os(macOS)
         .windowStyle(.hiddenTitleBar)
-//        .windowResizability(.contentMinSize)
-#endif
         .modelContainer(sharedModelContainer)
 
-#if os(macOS)
         Settings {
             AppThemeContainer {
                 ElkSettingsView { isDesktopLyricsEnabled in
@@ -75,6 +67,21 @@ struct ElkApp: App {
         }
         .windowStyle(.hiddenTitleBar)
         .windowResizability(.contentSize)
+#else
+        WindowGroup {
+            mainContent
+        }
+        .modelContainer(sharedModelContainer)
 #endif
+    }
+
+    private var mainContent: some View {
+        AppThemeContainer {
+            ContentView()
+                .environment(player)
+                .environment(search)
+                .environment(accounts)
+                .environment(library)
+        }
     }
 }

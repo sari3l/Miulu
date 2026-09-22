@@ -56,8 +56,12 @@ struct QQUnlockFallbackProbe {
         )
         try verifyFallbackPolicy()
         try verifyRecordingMatch()
-        guard let result = await UnblockService.resolve(query, bitrate: 999),
-              result.url.scheme?.lowercased() == "https",
+        if CommandLine.arguments.contains("--offline") {
+            print("QQ classification and recording-match probe: ok")
+            return
+        }
+        let result = try await UnblockService.resolve(query, bitrate: 999)
+        guard result.url.scheme?.lowercased() == "https",
               result.bitrate > 0,
               result.size > 0
         else {
@@ -70,123 +74,11 @@ struct QQUnlockFallbackProbe {
     }
 
     private static func verifyFallbackPolicy() throws {
-        let unlockResolutionError = QQPlaybackFallbackPolicy.resolutionError(
-            source: .qq,
-            failedRoute: .unlock,
-            previousError: "permission",
-            currentError: "route"
-        )
-
-        guard QQPlaybackFallbackPolicy.routes == [.official, .unlock],
-        QQPlaybackFallbackPolicy.runtimeFallbackRoutes(
-            source: .qq,
-            resolvedRoute: .official,
-            remainingRoutes: [.unlock]
-        ).isEmpty,
-        QQPlaybackFallbackPolicy.runtimeFallbackRoutes(
-            source: .netease,
-            resolvedRoute: .official,
-            remainingRoutes: [.unlock]
-        ) == [.unlock],
-        case .playbackPermissionDenied = QQPlaybackFallbackPolicy.error(
-            forResponseCode: 104003
-        ),
-        case .playbackPermissionDenied = QQPlaybackFallbackPolicy.errorForUnavailableResponseCodes(
-            [104003, 104003]
-        ),
-        QQPlaybackFallbackPolicy.shouldAdvanceToUnlock(
-            source: .qq,
-            failedRoute: .official,
-            error: MusicServiceError.playbackPermissionDenied
-        ),
-        QQPlaybackFallbackPolicy.shouldAdvanceToUnlock(
-            source: .qq,
-            failedRoute: .official,
-            error: MusicServiceError.loginExpired
-        ),
-        QQPlaybackFallbackPolicy.shouldAdvanceToUnlock(
-            source: .qq,
-            failedRoute: .official,
-            error: MusicServiceError.loginRequired
-        ),
-        QQPlaybackFallbackPolicy.shouldAdvanceToUnlock(
-            source: .qq,
-            failedRoute: .official,
-            error: MusicServiceError.streamUnavailable
-        ),
-        QQPlaybackFallbackPolicy.shouldAdvanceToUnlock(
-            source: .qq,
-            failedRoute: .official,
-            error: MusicServiceError.playbackCredentialUnavailable
-        ),
-        !QQPlaybackFallbackPolicy.shouldAdvanceToUnlock(
-            source: .qq,
-            failedRoute: .official,
-            error: MusicServiceError.transientNetwork("offline")
-        ),
-        QQPlaybackFallbackPolicy.shouldAdvanceToUnlock(
-            source: .qq,
-            failedRoute: .official,
-            error: QQPlaybackFallbackPolicy.error(forResponseCode: 104004)
-        ),
-        !QQPlaybackFallbackPolicy.shouldAdvanceToUnlock(
-            source: .qq,
-            failedRoute: .official,
-            error: QQPlaybackFallbackPolicy.error(forResponseCode: 104013)
-        ),
-        !QQPlaybackFallbackPolicy.shouldAdvanceToUnlock(
-            source: .qq,
-            failedRoute: .official,
-            error: QQPlaybackFallbackPolicy.error(forResponseCode: -1)
-        ),
-        QQPlaybackFallbackPolicy.shouldAdvanceToUnlock(
-            source: .qq,
-            failedRoute: .official,
-            error: QQPlaybackFallbackPolicy.errorForUnavailableResponseCodes([104003, 104004])
-        ),
-        !QQPlaybackFallbackPolicy.shouldAdvanceToUnlock(
-            source: .qq,
-            failedRoute: .official,
-            error: QQPlaybackFallbackPolicy.errorForUnavailableResponseCodes([104003, 104013])
-        ),
-        !QQPlaybackFallbackPolicy.shouldAdvanceToUnlock(
-            source: .qq,
-            failedRoute: .official,
-            error: QQPlaybackFallbackPolicy.errorForUnavailableResponseCodes([104003, 999999])
-        ),
-        !QQPlaybackFallbackPolicy.shouldAdvanceToUnlock(
-            source: .qq,
-            failedRoute: .official,
-            error: QQPlaybackFallbackPolicy.errorForUnavailableResponseCodes([104004, 999999])
-        ),
-        !QQPlaybackFallbackPolicy.shouldAdvanceToUnlock(
-            source: .netease,
-            failedRoute: .official,
-            error: MusicServiceError.playbackPermissionDenied
-        ),
-        !QQPlaybackFallbackPolicy.shouldAdvanceToUnlock(
-            source: .qq,
-            failedRoute: .unlock,
-            error: MusicServiceError.playbackPermissionDenied
-        ),
-        QQPlaybackFallbackPolicy.resolutionError(
-            source: .qq,
-            failedRoute: .official,
-            previousError: nil,
-            currentError: "permission"
-        ) == "permission",
-        unlockResolutionError == "未找到可信的同版本音源",
-        !unlockResolutionError.contains("UnlockService"),
-        QQPlaybackFallbackPolicy.attachedTerminalError(
-            source: .qq,
-            resolvedRoute: .unlock,
-            resolutionError: "permission"
-        ) == nil,
-        QQPlaybackFallbackPolicy.attachedTerminalError(
-            source: .netease,
-            resolvedRoute: .unlock,
-            resolutionError: "official"
-        ) == "official" else {
+        guard case .playbackPermissionDenied = QQPlaybackFallbackPolicy.error(forResponseCode: 104003),
+              case .playbackCredentialUnavailable = QQPlaybackFallbackPolicy.errorForUnavailableResponseCodes([104003, 104004]),
+              case .requestFailed = QQPlaybackFallbackPolicy.errorForUnavailableResponseCodes([104003, 104013]),
+              case .requestFailed = QQPlaybackFallbackPolicy.errorForUnavailableResponseCodes([104003, 999999]),
+              case .streamUnavailable = QQPlaybackFallbackPolicy.errorForUnavailableResponseCodes([0]) else {
             throw ProbeError.policyRegression
         }
 

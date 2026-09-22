@@ -51,7 +51,6 @@ struct HomeFeaturedItemLink: View {
         HomeFeaturedCard(
             title: item.title,
             subtitle: cardSubtitle,
-            source: item.source,
             artworkSeed: item.artworkSeed,
             artworkURL: item.artworkURL
         )
@@ -250,7 +249,6 @@ private struct HomeFeaturedPlaybackOverlay: View {
 private struct HomeFeaturedCard: View, Equatable {
     let title: String
     let subtitle: String
-    let source: CatalogSource
     let artworkSeed: String
     let artworkURL: String?
 
@@ -270,16 +268,12 @@ private struct HomeFeaturedCard: View, Equatable {
             )
             .clipShape(.rect(cornerRadius: 14))
         }
-        .overlay(alignment: .topTrailing) {
-            SourceBadge(source: source, isEmphasized: true)
-                .padding(14)
-        }
         .overlay(alignment: .bottomLeading) {
             VStack(alignment: .leading, spacing: 4) {
-                Text(title)
+                Text(MusicDisplayText.simplified(title))
                     .font(.title3.weight(.bold))
                     .lineLimit(2)
-                Text(subtitle)
+                Text(MusicDisplayText.simplified(subtitle))
                     .font(.subheadline)
                     .lineLimit(2)
                     .foregroundStyle(.white.opacity(0.82))

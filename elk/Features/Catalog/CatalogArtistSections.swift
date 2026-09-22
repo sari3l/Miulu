@@ -5,21 +5,37 @@ struct ArtistHeroHeader: View {
     let name: String
     let artworkSeed: String
     let artworkURL: String?
-    let sourceName: String?
     let tracks: [Track]
     let remoteTracks: [MusicTrackSnapshot]
+    let artist: MusicArtistSnapshot
 
     @Environment(PlayerController.self) private var player
+    @Environment(SearchState.self) private var search
     @Environment(\.modelContext) private var modelContext
     @Environment(\.appTheme) private var appTheme
     @State private var errorMessage = ""
     @State private var isShowingError = false
+    @State private var preferredArtworkURL: String?
+
+    private struct ArtworkLookup: Hashable {
+        let artist: MusicArtistSnapshot
+        let recordings: [MusicTrackSnapshot]
+    }
+
+    private var artworkLookup: ArtworkLookup {
+        let recordings = remoteTracks.isEmpty ? tracks.prefix(24).map { track in
+            var snapshot = UnifiedRecordingStore.snapshot(track)
+            snapshot.artistSnapshots = track.artists.map { RelatedArtistItem.snapshot($0) }
+            return snapshot
+        } : Array(remoteTracks.prefix(24))
+        return ArtworkLookup(artist: artist, recordings: recordings)
+    }
 
     var body: some View {
         ZStack(alignment: .bottomLeading) {
             ArtworkView(
                 seed: artworkSeed,
-                url: artworkURL,
+                url: preferredArtworkURL ?? artworkURL,
                 cornerRadius: 0,
                 showsNote: false,
                 targetSize: 1200
@@ -27,7 +43,6 @@ struct ArtistHeroHeader: View {
             .frame(maxWidth: .infinity)
             .frame(height: 320)
             .clipped()
-            .backgroundExtensionEffect()
             .overlay {
                 LinearGradient(
                     colors: [.clear, .black.opacity(0.68)],
@@ -49,19 +64,20 @@ struct ArtistHeroHeader: View {
                 .accessibilityLabel("播放\(name)的歌曲")
 
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(name)
+                    Text(MusicDisplayText.simplified(name))
                         .font(.largeTitle.weight(.bold))
                         .foregroundStyle(.white)
-                    if let sourceName {
-                        Text(sourceName)
-                            .font(.subheadline)
-                            .foregroundStyle(.white.opacity(0.78))
-                    }
                 }
             }
             .padding(24)
         }
         .accessibilityElement(children: .contain)
+        .task(id: artworkLookup) {
+            let lookup = artworkLookup
+            let preferred = await search.artistHeroArtwork(for: lookup.artist, recordings: lookup.recordings)
+            guard !Task.isCancelled else { return }
+            preferredArtworkURL = preferred
+        }
         .alert("播放失败", isPresented: $isShowingError) {
             Button("好", role: .cancel) {}
         } message: {
@@ -80,23 +96,7 @@ struct ArtistHeroHeader: View {
             return
         }
         guard !remoteTracks.isEmpty else { return }
-        do {
-            let queue = try remoteTracks.map {
-                try CatalogSearchImporter.track(from: $0, in: modelContext)
-            }
-            guard let first = queue.first else { return }
-            try modelContext.save()
-            player.play(
-                first,
-                in: queue,
-                context: modelContext,
-                originTitle: name
-            )
-        } catch {
-            modelContext.rollback()
-            errorMessage = error.localizedDescription
-            isShowingError = true
-        }
+        player.playCatalog(remoteTracks[0], in: remoteTracks, context: modelContext, originTitle: name)
     }
 }
 
@@ -109,7 +109,7 @@ struct RelatedArtistsSection: View {
     var body: some View {
         if !artists.isEmpty {
             VStack(alignment: .leading, spacing: 12) {
-                Text(title)
+                Text(MusicDisplayText.simplified(title))
                     .font(.title2.weight(.bold))
                     .padding(.horizontal, 20)
 
@@ -157,128 +157,71 @@ struct RelatedArtistsSection: View {
     }
 }
 
-struct RelatedArtistItem: Identifiable {
-    let id: String
-    let name: String
-    let artworkURL: String?
-    let artworkSeed: String
-    let appearanceCount: Int
-    let route: Route
+/// Use release metadata when present; preserve the provider's ordering otherwise.
+struct ArtistLatestReleaseSection: View {
+    let albums: [MusicAlbumSnapshot]
+    let tracks: [MusicTrackSnapshot]
+    let destination: Route
+    @State private var usesWideLayout = true
 
-    static func localArtists(in tracks: [Track]) -> [RelatedArtistItem] {
-        struct Accumulator {
-            var count: Int
-            var localArtist: Artist?
-            var source: CatalogSource
-            var artworkURL: String?
-        }
+    private var latestAlbum: MusicAlbumSnapshot? {
+        albums.filter { $0.releaseDate != nil }.max {
+            $0.releaseDate! < $1.releaseDate!
+        } ?? albums.first
+    }
 
-        var values: [String: Accumulator] = [:]
-        var names: [String: String] = [:]
-
-        for track in tracks {
-            var candidates: [(name: String, artist: Artist?, artwork: String?)] = []
-            if !track.artists.isEmpty {
-                candidates.append(contentsOf: track.artists.map {
-                    ($0.name, $0, $0.artworkURL)
-                })
-            } else if let artist = track.album?.artist {
-                candidates.append((artist.name, artist, artist.artworkURL))
+    var body: some View {
+        Group {
+            if usesWideLayout {
+                HStack(alignment: .top, spacing: 28) {
+                    if let album = latestAlbum { releaseCard(album).frame(width: 350) }
+                    ranking.frame(minWidth: 0, maxWidth: .infinity)
+                }
             } else {
-                candidates.append(contentsOf: track.artistNames.map {
-                    ($0, nil, nil)
-                })
-            }
-
-            var seenInTrack: Set<String> = []
-            for candidate in candidates {
-                let trimmed = candidate.name.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !trimmed.isEmpty else { continue }
-                let key = "\(track.source.rawValue):\(CatalogCollectionSupport.normalized(trimmed))"
-                guard seenInTrack.insert(key).inserted else { continue }
-                names[key] = trimmed
-                let existing = values[key]
-                values[key] = Accumulator(
-                    count: (existing?.count ?? 0) + 1,
-                    localArtist: existing?.localArtist ?? candidate.artist,
-                    source: track.source,
-                    artworkURL: existing?.artworkURL ?? candidate.artwork
-                )
+                VStack(alignment: .leading, spacing: 24) {
+                    if let album = latestAlbum { releaseCard(album) }
+                    ranking
+                }
             }
         }
-
-        return values.map { key, value in
-            let name = names[key] ?? "未知艺人"
-            if let localArtist = value.localArtist,
-               !localArtist.providerID.hasPrefix("search-track:") {
-                return RelatedArtistItem(
-                    id: key,
-                    name: name,
-                    artworkURL: localArtist.artworkURL,
-                    artworkSeed: artistArtworkSeed(localArtist),
-                    appearanceCount: value.count,
-                    route: .artist(localArtist.localID)
-                )
-            }
-            let snapshot = MusicArtistSnapshot(
-                source: value.source,
-                providerID: value.localArtist?.providerID
-                    ?? "display:\(CatalogCollectionSupport.normalized(name))",
-                name: name,
-                artworkURL: value.localArtist?.artworkURL ?? value.artworkURL
-            )
-            return RelatedArtistItem(
-                id: key,
-                name: name,
-                artworkURL: value.localArtist?.artworkURL ?? value.artworkURL,
-                artworkSeed: key,
-                appearanceCount: value.count,
-                route: .catalogArtist(snapshot)
-            )
-        }
-        .sorted {
-            $0.appearanceCount == $1.appearanceCount
-                ? $0.name.localizedStandardCompare($1.name) == .orderedAscending
-                : $0.appearanceCount > $1.appearanceCount
-        }
+        .padding(.horizontal, 20)
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+        .onGeometryChange(for: Bool.self) { proxy in
+            proxy.size.width >= 350 + 28 + 330 + 40
+        } action: { usesWideLayout = $0 }
     }
 
-    static func catalogArtists(in tracks: [MusicTrackSnapshot]) -> [RelatedArtistItem] {
-        var snapshots: [CatalogEntityID: MusicArtistSnapshot] = [:]
-        var counts: [CatalogEntityID: Int] = [:]
-        for track in tracks {
-            for artist in CatalogCollectionSupport.uniqued(track.artistSnapshots, by: \.id) {
-                snapshots[artist.id] = artist
-                counts[artist.id, default: 0] += 1
-            }
-        }
-        return snapshots.values.map { artist in
-            RelatedArtistItem(
-                id: "\(artist.source.rawValue):\(artist.providerID)",
-                name: artist.name,
-                artworkURL: artist.artworkURL,
-                artworkSeed: artist.providerID,
-                appearanceCount: counts[artist.id, default: 0],
-                route: .catalogArtist(artist)
-            )
-        }
-        .sorted {
-            $0.appearanceCount == $1.appearanceCount
-                ? $0.name.localizedStandardCompare($1.name) == .orderedAscending
-                : $0.appearanceCount > $1.appearanceCount
-        }
+    private var ranking: some View {
+        CatalogTopTracksSection(title: "歌曲排行", tracks: tracks, destination: destination, horizontalInset: 0)
     }
 
-    static func catalogCollaborators(
-        in tracks: [MusicTrackSnapshot],
-        excluding artist: MusicArtistSnapshot
-    ) -> [RelatedArtistItem] {
-        catalogArtists(in: tracks).filter { item in
-            if !artist.providerID.hasPrefix("display:") {
-                return item.id != "\(artist.source.rawValue):\(artist.providerID)"
+    private func releaseCard(_ album: MusicAlbumSnapshot) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(album.releaseDate == nil ? "近期专辑" : "最新专辑")
+                .font(.title2.bold())
+            HStack(alignment: .center, spacing: 16) {
+                CatalogPlayableAlbumCard(album: album, sourceTracks: tracks, showsMetadata: false)
+                    .frame(width: ArtistRankingLayout.contentHeight, height: ArtistRankingLayout.contentHeight)
+                VStack(alignment: .leading, spacing: 6) {
+                    if let date = album.releaseDate {
+                        Text(date.formatted(.dateTime.year().month().day().locale(Locale(identifier: "zh_Hans_CN"))))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    NavigationLink(value: Route.catalogAlbum(album)) {
+                        Text(MusicDisplayText.simplified(album.title))
+                            .font(.title3.weight(.semibold))
+                            .lineLimit(3)
+                    }
+                    .buttonStyle(.plain)
+                    Text(MusicDisplayText.simplified(album.artistNames.joined(separator: " / ")))
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                    CatalogFavoriteButton(target: .album(album))
+                        .buttonStyle(.bordered)
+                        .buttonBorderShape(.circle)
+                        .padding(.top, 4)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            return CatalogCollectionSupport.normalized(item.name)
-                != CatalogCollectionSupport.normalized(artist.name)
         }
     }
 }

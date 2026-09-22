@@ -284,7 +284,7 @@ struct QueueInspectorView: View {
             }
 
             if let subtitle {
-                Text(subtitle)
+                Text(MusicDisplayText.simplified(subtitle))
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -440,11 +440,11 @@ private struct InspectorQueueRow: View {
                     .frame(width: 34, height: 34)
 
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(track.name)
+                        Text(MusicDisplayText.simplified(track.name))
                             .font(.body.weight(.medium))
                             .foregroundStyle(.primary)
                             .lineLimit(1)
-                        Text(trackDetail)
+                        Text(MusicDisplayText.simplified(trackDetail))
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)

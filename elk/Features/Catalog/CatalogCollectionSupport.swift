@@ -2,11 +2,7 @@ import Foundation
 
 enum CatalogCollectionSupport {
     static func normalized(_ value: String) -> String {
-        value
-            .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .split(whereSeparator: \.isWhitespace)
-            .joined(separator: " ")
+        MusicDisplayText.normalized(value)
     }
 
     static func uniqued<Element, Key: Hashable>(

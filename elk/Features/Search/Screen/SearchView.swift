@@ -24,13 +24,14 @@ struct SearchView: View {
             } else {
                 CenteredContentState {
                     ContentUnavailableView(
-                        "没有可用的音乐服务",
+                        "请选择搜索来源",
                         systemImage: "music.note.list",
-                        description: Text("请先连接音乐服务，再开始搜索。")
+                        description: Text("开启上方的音乐来源后开始搜索。")
                     )
                 }
             }
         }
+        .catalogLibraryMetadata()
         .navigationTitle("搜索")
 #if os(macOS)
         .searchable(text: $search.text, placement: .toolbarPrincipal, prompt: "搜索")
@@ -55,7 +56,7 @@ struct SearchView: View {
                 HStack {
                     Spacer(minLength: 0)
                     SearchSourceSwitcher(
-                        selection: $search.selectedSource,
+                        selection: $search.enabledSources,
                         sources: search.availableSources
                     )
                 }
@@ -272,7 +273,7 @@ private extension MusicSearchSuggestion.Kind {
 }
 
 struct SearchSourceSwitcher: View {
-    @Binding var selection: CatalogSource?
+    @Binding var selection: Set<CatalogSource>
     let sources: [CatalogSource]
     @FocusState private var focusedSource: CatalogSource?
 
@@ -286,24 +287,17 @@ struct SearchSourceSwitcher: View {
         .padding(.vertical, 4)
         .fixedSize()
         .glassEffect()
-        .accessibilityRepresentation {
-            Picker("搜索音乐来源", selection: $selection) {
-                ForEach(sources) { source in
-                    Text(source.displayName)
-                        .tag(source as CatalogSource?)
-                }
-            }
-            .pickerStyle(.palette)
-        }
     }
 
     private func sourceButton(_ source: CatalogSource) -> some View {
-        let isSelected = selection == source
+        let isSelected = selection.contains(source)
 
-        return Button {
-            selection = source
-            focusedSource = source
-        } label: {
+        return Toggle(isOn: Binding(
+            get: { selection.contains(source) },
+            set: { enabled in
+                if enabled { selection.insert(source) } else { selection.remove(source) }
+            }
+        )) {
             SearchSourceLogo(source: source, isSelected: isSelected)
                 .frame(width: buttonWidth, height: buttonHeight)
                 .background(
@@ -312,6 +306,7 @@ struct SearchSourceSwitcher: View {
                 )
                 .contentShape(.capsule)
         }
+        .toggleStyle(.button)
         .buttonStyle(.plain)
         .focusable()
         .focusEffectDisabled()
@@ -329,9 +324,9 @@ struct SearchSourceSwitcher: View {
             }
             return .handled
         }
-        .help("使用\(source.displayName)搜索")
+        .help("\(isSelected ? "关闭" : "开启")\(source.displayName)搜索")
         .accessibilityLabel(source.displayName)
-        .accessibilityValue(isSelected ? "已选择" : "未选择")
+        .accessibilityValue(isSelected ? "已开启" : "已关闭")
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
@@ -355,7 +350,6 @@ struct SearchSourceSwitcher: View {
         guard let index = sources.firstIndex(of: source), !sources.isEmpty else { return }
         let nextIndex = (index + offset + sources.count) % sources.count
         let nextSource = sources[nextIndex]
-        selection = nextSource
         focusedSource = nextSource
     }
 }

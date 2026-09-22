@@ -54,14 +54,14 @@ struct HomeDiscoveryItem: Identifiable {
     var mediaSubtitle: String {
         switch content {
         case .playlist:
-            "歌单 · \(source.displayName)"
+            "歌单"
         case .album, .track:
-            "\(subtitle) · \(source.displayName)"
+            "\(subtitle)"
         }
     }
 
     var accessibilityLabel: String {
-        "\(title)，\(subtitle)，来源\(source.displayName)"
+        "\(title)，\(subtitle)"
     }
 }
 
@@ -165,7 +165,7 @@ struct HomeFeaturedRecommendation: Identifiable {
         id = "featured:\(remotePlaylist.id)"
         title = remotePlaylist.title
         subtitle = remotePlaylist.subtitle.isEmpty
-            ? "\(remotePlaylist.trackCount) 首 · \(remotePlaylist.source.displayName)"
+            ? "\(remotePlaylist.trackCount) 首"
             : remotePlaylist.subtitle
         source = remotePlaylist.source
         artworkSeed = remotePlaylist.id
@@ -193,7 +193,7 @@ struct HomeFeaturedRecommendation: Identifiable {
     }
 
     var accessibilityLabel: String {
-        "\(title)，\(subtitle)，来源\(source.displayName)"
+        "\(title)，\(subtitle)"
     }
 
     var catalogDeduplicationKey: String? {

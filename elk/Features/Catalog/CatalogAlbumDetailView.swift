@@ -14,14 +14,13 @@ struct CatalogAlbumDetailView: View {
     @State private var loadTask: Task<Void, Never>?
     @State private var detailHeaderHeight: CGFloat = 0
 
-    private var usesNativeJooxDetail: Bool {
-        album.source == .joox
-            && !album.providerID.isEmpty
+    private var usesNativeDetail: Bool {
+        !album.providerID.isEmpty
             && !album.providerID.hasPrefix("display:")
     }
 
     var body: some View {
-        let layout = PlaylistTrackLayout(content: .album, ownership: .account)
+        let layout = PlaylistTrackLayout(content: .album)
         List {
             CatalogAlbumHeroHeader(album: album, tracks: tracks)
                 .onGeometryChange(for: CGFloat.self) { proxy in
@@ -127,7 +126,8 @@ struct CatalogAlbumDetailView: View {
                 .allowsHitTesting(false)
             }
         }
-        .navigationTitle(album.title)
+        .catalogLibraryMetadata()
+        .navigationTitle(MusicDisplayText.simplified(album.title))
             .toolbar {
 #if os(macOS)
                 ToolbarSpacer(.flexible, placement: .principal)
@@ -196,7 +196,7 @@ struct CatalogAlbumDetailView: View {
             if generation == requestGeneration { isLoading = false }
         }
 
-        if usesNativeJooxDetail {
+        if usesNativeDetail {
             while hasMore {
                 let requestedPage = nextPage
                 do {
@@ -212,7 +212,10 @@ struct CatalogAlbumDetailView: View {
                     let previousTrackCount = detailPageTrackIDs.count
                     detailPageTrackIDs.formUnion(page.items.map(\.id))
                     let madeProgress = detailPageTrackIDs.count > previousTrackCount
-                    tracks = CatalogCollectionSupport.uniqued(tracks + page.items, by: \.id)
+                    // Search seeds are provisional; the native endpoint owns
+                    // the album's track order and complete membership.
+                    let ordered = requestedPage == 1 ? page.items : tracks + page.items
+                    tracks = CatalogCollectionSupport.uniqued(ordered, by: \.id)
                     nextPage = requestedPage + 1
                     hasMore = page.hasMore && madeProgress
                     hasLoadedInitialPage = true

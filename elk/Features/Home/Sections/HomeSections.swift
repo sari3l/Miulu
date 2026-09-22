@@ -257,7 +257,7 @@ private struct HomeRecentlyPlayedItem: Identifiable {
 
         if let albumTitle, builder.identity.isAlbum {
             title = albumTitle
-            subtitle = "专辑 · \(representativeTrack.artistName) · \(representativeTrack.source.displayName)"
+            subtitle = "专辑 · \(representativeTrack.artistName)"
             artworkSeed = album.map(albumArtworkSeed)
                 ?? "\(representativeTrack.sourceRaw):album:\(builder.identity.seed)"
             artworkURL = Self.firstArtworkURL(
@@ -265,7 +265,7 @@ private struct HomeRecentlyPlayedItem: Identifiable {
             )
         } else {
             title = representativeTrack.name
-            subtitle = "\(representativeTrack.artistName) · \(representativeTrack.source.displayName)"
+            subtitle = "\(representativeTrack.artistName)"
             artworkSeed = representativeTrack.sourceIdentity
             artworkURL = representativeTrack.coverURL
         }

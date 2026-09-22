@@ -191,6 +191,9 @@ final class Album {
 
 @Model
 final class Track {
+    /// Session-only catalogue metadata for unplayed queue entries. Never stored
+    /// in SwiftData; materialization keeps the original artist and album IDs.
+    @Transient var pendingCatalogSnapshotData: Data?
     var localRecord: LocalTrackRecord?
     @Attribute(.unique) var localID: UUID
     var sourceRaw: String
@@ -227,6 +230,27 @@ final class Track {
     }
 
     var sourceIdentity: String { "\(sourceRaw):\(playbackID)" }
+
+    /// Presentation can use another endpoint's metadata without changing the
+    /// original provider payload or the playback route.
+    var displayDuration: TimeInterval {
+        if duration.isFinite && duration > 0 { return duration }
+        if let known = localRecord?.variants.first(where: { $0.duration.isFinite && $0.duration > 0 }) {
+            return known.duration
+        }
+        let references = localRecord?.providerReferencesData.flatMap {
+            try? JSONDecoder().decode([CatalogTrackReference].self, from: $0)
+        } ?? []
+        return references.first { $0.duration.isFinite && $0.duration > 0 }?.duration ?? 0
+    }
+
+    var recordingSources: [CatalogSource] {
+        let references = localRecord?.providerReferencesData.flatMap {
+            try? JSONDecoder().decode([CatalogTrackReference].self, from: $0)
+        } ?? []
+        return Set([source] + (localRecord?.variants.map(\.source) ?? []) + references.map { $0.id.source })
+            .sorted { $0.rawValue < $1.rawValue }
+    }
 
     var isFavorite: Bool {
         (localRecord?.variants ?? [self]).contains { variant in
@@ -398,6 +422,8 @@ final class Playlist {
 
 @Model
 final class PlaylistEntry {
+    /// Aggregated listens for a recently played recording. Zero migrates legacy history.
+    var recentPlayCount: Int = 0
     @Attribute(.unique) var localID: UUID
     var position: Int
     var addedAt: Date

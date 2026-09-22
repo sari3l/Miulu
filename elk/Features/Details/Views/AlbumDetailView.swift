@@ -38,10 +38,10 @@ struct LocalAlbumDetailContent: View {
     @State private var detailHeaderHeight: CGFloat = 0
 
     var body: some View {
-        let layout = PlaylistTrackLayout(content: .album, ownership: .local)
+        let layout = PlaylistTrackLayout(content: .album)
         List {
             AlbumDetailHero(
-                title: title, artistName: artistName, source: album?.source,
+                title: title, artistName: artistName,
                 artworkURL: artworkURL, seed: seed, trackCount: tracks.count,
                 details: [album?.genreName ?? "", album?.yearText ?? ""].filter { !$0.isEmpty }.joined(separator: " · "),
                 artistRoute: album?.artist.map { Route.artist($0.localID) },
@@ -125,7 +125,7 @@ struct LocalAlbumDetailContent: View {
                 .allowsHitTesting(false)
             }
         }
-        .navigationTitle(title)
+        .navigationTitle(MusicDisplayText.simplified(title))
         .toolbar {
 #if os(macOS)
             ToolbarSpacer(.flexible, placement: .principal)

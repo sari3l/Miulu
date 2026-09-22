@@ -7,20 +7,20 @@ import Foundation
 /// are persisted, exclusively through the source-specific Keychain entry.
 actor NeteaseMusicService: MusicSourceService, MusicHomeRecommendationService,
     MusicRadioService, MusicCategorizedSearchSourceService,
-    MusicSearchSuggestionSourceService, MusicPublicPlaylistSourceService
+    MusicSearchSuggestionSourceService, MusicPublicPlaylistSourceService, MusicCatalogDetailService
 {
     static let shared = NeteaseMusicService()
 
     nonisolated let source: CatalogSource = .netease
     nonisolated let supportedLoginMethods: [MusicLoginMethod] = [.serviceApp]
 
-    private static let webOrigin = "https://music.163.com"
-    private static let eapiOrigin = "https://interface.music.163.com"
-    private static let userAgent =
+    nonisolated private static let webOrigin = "https://music.163.com"
+    nonisolated private static let eapiOrigin = "https://interface.music.163.com"
+    nonisolated private static let userAgent =
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) " +
         "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36"
-    private static let artistArtworkLookupLimit = 4
-    private static let artistArtworkLookupConcurrency = 2
+    nonisolated private static let artistArtworkLookupLimit = 4
+    nonisolated private static let artistArtworkLookupConcurrency = 2
 
     private let session: URLSession
     private var cookieJar: [String: String] = [:]
@@ -30,7 +30,11 @@ actor NeteaseMusicService: MusicSourceService, MusicHomeRecommendationService,
     private var activeLoginToken: String?
     // Keep only successful stable-ID matches. Missing artwork is deliberately
     // uncached so a later search can retry the optional enrichment request.
-    private let artistArtworkURLCache = NSCache<NSNumber, NSString>()
+    private let artistArtworkURLCache: NSCache<NSNumber, NSString> = {
+        let cache = NSCache<NSNumber, NSString>()
+        cache.countLimit = 512
+        return cache
+    }()
     private var artistArtworkLookupOffset = 0
 
     init(session: URLSession? = nil) {
@@ -42,7 +46,56 @@ actor NeteaseMusicService: MusicSourceService, MusicHomeRecommendationService,
         configuration.timeoutIntervalForRequest = 15
         configuration.timeoutIntervalForResource = 25
         self.session = URLSession(configuration: configuration)
-        artistArtworkURLCache.countLimit = 512
+    }
+
+    func artistContent(id: String, page: Int, limit: Int) async throws -> MusicArtistContent {
+        guard let artistID = positiveInt64(id) else { throw MusicServiceError.sourceUnavailable }
+        let pageSize = min(max(limit, 1), 100)
+        let (offset, overflow) = (max(page, 1) - 1).multipliedReportingOverflow(by: pageSize)
+        guard !overflow else { throw MusicServiceError.invalidResponse }
+        let songsData = try await weapi(path: "/v1/artist/\(artistID)", payload: [:])
+        let songs: NeteaseArtistDetailResponse = try await decodeBusinessResponse(songsData, authenticatedRequest: false)
+        let albumsData = try await weapi(path: "/artist/albums/\(artistID)", payload: ["limit": pageSize, "offset": offset, "total": true])
+        let albums: NeteaseArtistAlbumsResponse = try await decodeBusinessResponse(albumsData, authenticatedRequest: false)
+        let allTracks = (songs.hotSongs ?? []).compactMap(catalogTrack(from:))
+        let tracks = Array(allTracks.dropFirst(offset).prefix(pageSize))
+        return MusicArtistContent(
+            tracks: MusicCatalogPage(items: tracks, page: page, pageSize: pageSize,
+                                     totalCount: allTracks.count, hasMore: offset < allTracks.count && tracks.count < allTracks.count - offset),
+            albums: MusicCatalogPage(items: (albums.hotAlbums ?? []).compactMap(catalogAlbum(from:)),
+                                     page: page, pageSize: pageSize, totalCount: nil, hasMore: albums.more ?? false)
+        )
+    }
+
+    func artistTracks(id: String, page: Int, limit: Int) async throws -> MusicCatalogPage<MusicTrackSnapshot> {
+        try Task.checkCancellation()
+        guard let artistID = positiveInt64(id) else { throw MusicServiceError.sourceUnavailable }
+        let pageSize = min(max(limit, 1), 100)
+        let requestedPage = max(page, 1)
+        let (offset, overflow) = (requestedPage - 1).multipliedReportingOverflow(by: pageSize)
+        guard !overflow else { throw MusicServiceError.invalidResponse }
+        let data = try await weapi(path: "/v1/artist/songs", payload: [
+            "id": artistID, "order": "hot", "limit": pageSize, "offset": offset,
+            "work_type": 1, "private_cloud": "true",
+        ])
+        let response: NeteaseArtistSongsResponse = try await decodeBusinessResponse(data, authenticatedRequest: false)
+        guard let songs = response.songs else { throw MusicServiceError.invalidResponse }
+        return MusicCatalogPage(items: songs.compactMap(catalogTrack(from:)), page: requestedPage,
+                                pageSize: pageSize, totalCount: response.total,
+                                hasMore: response.more ?? (songs.count == pageSize))
+    }
+
+    func albumTracks(id: String, page: Int, limit: Int) async throws -> MusicCatalogPage<MusicTrackSnapshot> {
+        guard let albumID = positiveInt64(id) else { throw MusicServiceError.sourceUnavailable }
+        let data = try await weapi(path: "/v1/album/\(albumID)", payload: [:])
+        let response: NeteaseAlbumDetailResponse = try await decodeBusinessResponse(data, authenticatedRequest: false)
+        let all = (response.songs ?? []).compactMap(catalogTrack(from:))
+        let pageSize = min(max(limit, 1), 100)
+        let (offset, overflow) = (max(page, 1) - 1).multipliedReportingOverflow(by: pageSize)
+        guard !overflow else { throw MusicServiceError.invalidResponse }
+        let items = Array(all.dropFirst(offset).prefix(pageSize))
+        return MusicCatalogPage(items: items, page: page, pageSize: pageSize,
+                                totalCount: all.count, hasMore: offset < all.count && items.count < all.count - offset)
     }
 
     func clearArtworkCache() {
@@ -1473,7 +1526,8 @@ actor NeteaseMusicService: MusicSourceService, MusicHomeRecommendationService,
             artists: artists,
             artworkURL: secureURLString(album.pictureURL)
                 ?? secureURLString(album.blurPictureURL)
-                ?? NeteaseCrypto.artworkURL(pictureID: album.pictureID)
+                ?? NeteaseCrypto.artworkURL(pictureID: album.pictureID),
+            releaseDate: album.publishTime.map { Date(timeIntervalSince1970: Double($0) / 1000) }
         )
     }
 
@@ -2270,6 +2324,7 @@ nonisolated private struct NeteaseCatalogArtist: Decodable {
 }
 
 nonisolated private struct NeteaseCatalogAlbum: Decodable {
+    let publishTime: Int64?
     let id: Int64
     let name: String
     let pictureID: Int64?
@@ -2279,7 +2334,7 @@ nonisolated private struct NeteaseCatalogAlbum: Decodable {
     let artist: NeteaseSearchArtist?
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, artists, artist
+        case id, name, artists, artist, publishTime
         case pictureID = "picId"
         case pictureURL = "picUrl"
         case blurPictureURL = "blurPicUrl"
@@ -2287,6 +2342,7 @@ nonisolated private struct NeteaseCatalogAlbum: Decodable {
 
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
+        publishTime = values.lossyInt64(forKey: .publishTime)
         id = values.lossyInt64(forKey: .id) ?? 0
         name = (try? values.decodeIfPresent(String.self, forKey: .name)) ?? ""
         pictureID = values.lossyInt64(forKey: .pictureID)
@@ -2526,4 +2582,20 @@ nonisolated private extension KeyedDecodingContainer {
         }
         return nil
     }
+}
+
+nonisolated private struct NeteaseArtistDetailResponse: Decodable {
+    let hotSongs: [NeteasePlaylistTrack]?
+}
+nonisolated private struct NeteaseArtistSongsResponse: Decodable {
+    let songs: [NeteasePlaylistTrack]?
+    let total: Int?
+    let more: Bool?
+}
+nonisolated private struct NeteaseArtistAlbumsResponse: Decodable {
+    let hotAlbums: [NeteaseCatalogAlbum]?
+    let more: Bool?
+}
+nonisolated private struct NeteaseAlbumDetailResponse: Decodable {
+    let songs: [NeteasePlaylistTrack]?
 }

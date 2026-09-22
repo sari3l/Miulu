@@ -8,20 +8,16 @@ struct PlaylistTrackLayout: Equatable {
     }
 
     let content: Content
-    let ownership: PlaylistOwnership
 
     init(playlist: Playlist) {
         content = playlist.kind == .favorites ? .favorites : .regular
-        ownership = playlist.ownership
     }
 
-    init(content: Content, ownership: PlaylistOwnership) {
+    init(content: Content) {
         self.content = content
-        self.ownership = ownership
     }
 
     var showsAlbumColumn: Bool { content == .regular }
-    var showsSourceColumn: Bool { ownership == .local && content != .album }
     var usesAlbumSubtitle: Bool { content == .favorites }
 }
 
@@ -34,7 +30,6 @@ enum PlaylistTrackColumnMetrics {
     static let albumMinWidth: CGFloat = 100
     static let albumIdealWidth: CGFloat = 165
     static let albumMaxWidth: CGFloat = 220
-    static let sourceWidth: CGFloat = 80
     static let durationWidth: CGFloat = 46
     static let actionsWidth: CGFloat = 28
     static let spacing: CGFloat = 12
@@ -86,14 +81,6 @@ struct PlaylistTrackColumnHeader: View {
                         minWidth: PlaylistTrackColumnMetrics.albumMinWidth,
                         idealWidth: PlaylistTrackColumnMetrics.albumIdealWidth,
                         maxWidth: PlaylistTrackColumnMetrics.albumMaxWidth,
-                        alignment: .leading
-                    )
-            }
-
-            if layout.showsSourceColumn {
-                Text("来源")
-                    .frame(
-                        width: PlaylistTrackColumnMetrics.sourceWidth,
                         alignment: .leading
                     )
             }

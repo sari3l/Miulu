@@ -17,7 +17,7 @@ struct SearchLandingView: View {
                         if !search.activeRecentQueries.isEmpty {
                             Button("清除", action: search.clearRecentSearches)
                                 .buttonStyle(.plain).foregroundStyle(.tint)
-                                .accessibilityLabel("清除\(source.displayName)的最近搜索")
+                                .accessibilityLabel("清除最近搜索")
                         }
                     }
                     if search.activeRecentQueries.isEmpty {
@@ -106,7 +106,7 @@ private struct SearchCategoryCard: View {
     }
 
     var body: some View {
-        CategoryCard(title: category.title, seed: category.id, colors: (colors + colors).map(ColorHex.init))
+        CategoryCard(title: category.title, seed: category.id, colors: (colors + colors).map { ColorHex($0) })
             .accessibilityLabel("\(category.group)，\(category.title)")
     }
 }
@@ -127,8 +127,8 @@ struct SearchCategoryView: View {
                         VStack(alignment: .leading, spacing: 8) {
                             ArtworkView(seed: playlist.id, url: playlist.artworkURL, cornerRadius: 10, targetSize: 400)
                                 .aspectRatio(1, contentMode: .fit)
-                            Text(playlist.title).font(.headline).lineLimit(2)
-                            Text(playlist.subtitle).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                            Text(MusicDisplayText.simplified(playlist.title)).font(.headline).lineLimit(2)
+                            Text(MusicDisplayText.simplified(playlist.subtitle)).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
                         }
                     }.buttonStyle(.plain)
                 }

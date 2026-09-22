@@ -7,19 +7,42 @@ struct AlbumsView: View {
     @Query private var albumRecords: [LocalAlbumRecord]
     @State private var errorMessage: String?
     @State private var searchText = ""
+    @State private var favoritesOnly = false
+    @State private var sort = LibraryAlbumSort.title
+    @State private var sortDirection = LibrarySortDirection.ascending
     @Environment(PlayerController.self) private var player
     @Environment(\.modelContext) private var context
 
+    private var records: [String: LocalAlbumRecord] {
+        Dictionary(albumRecords.map { ($0.matchKey, $0) }, uniquingKeysWith: { first, _ in first })
+    }
+
     private var albums: [LibraryAlbumGroup] {
-        collectionStore.snapshotCache.snapshot(entries: entries, context: context).albums.filter {
-            searchText.isEmpty || $0.title.localizedStandardContains(searchText)
-                || $0.artistName.localizedStandardContains(searchText)
+        let records = records
+        let candidates = collectionStore.snapshotCache.snapshot(entries: entries, context: context).albums.filter {
+            let record = $0.album?.localRecord ?? records["library-group:" + $0.id]
+            return (!favoritesOnly || record?.isFavorite == true) && (
+                searchText.isEmpty || MusicDisplayText.matches($0.title, query: searchText)
+                    || MusicDisplayText.matches($0.artistName, query: searchText)
+            )
         }
+        let rows = candidates.map {
+            (album: $0, title: $0.title, artist: $0.artistName, date: $0.album?.releaseDate ?? .distantPast)
+        }
+        return rows.sorted { lhs, rhs in
+            let comparison: ComparisonResult
+            switch sort {
+            case .title: comparison = lhs.title.localizedStandardCompare(rhs.title)
+            case .artist: comparison = lhs.artist.localizedStandardCompare(rhs.artist)
+            case .releaseDate: comparison = libraryCompare(lhs.date, rhs.date)
+            }
+            return comparison == .orderedSame ? lhs.album.id < rhs.album.id : sortDirection.includes(comparison)
+        }.map(\.album)
     }
 
     var body: some View {
         let albums = albums
-        let records = Dictionary(albumRecords.map { ($0.matchKey, $0) }, uniquingKeysWith: { first, _ in first })
+        let records = records
         ScrollView {
             ResponsiveMediaGrid(items: albums) { album in
                 PlayableMediaCard(
@@ -51,6 +74,12 @@ struct AlbumsView: View {
         }
         .navigationTitle("专辑")
         .librarySearch($searchText, prompt: "在专辑中查找")
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                LibraryFilterSortMenu(allTitle: "所有专辑", favoritesOnly: $favoritesOnly,
+                                      field: $sort, direction: $sortDirection)
+            }
+        }
         .loadLibraryPlaylists()
         .task(id: albums.map(\.id)) {
             do {
@@ -70,4 +99,15 @@ struct AlbumsView: View {
         return album.tracks.contains { ($0.album?.localRecord?.variants ?? [$0.album].compactMap { $0 }).contains { $0.localID == origin } }
     }
 
+}
+
+private enum LibraryAlbumSort: LibrarySortOption {
+    case title, artist, releaseDate
+    var title: String {
+        switch self {
+        case .title: "标题"
+        case .artist: "艺人"
+        case .releaseDate: "发行日期"
+        }
+    }
 }

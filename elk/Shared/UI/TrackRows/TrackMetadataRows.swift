@@ -61,10 +61,8 @@ struct TrackMetadataRow: View {
     let isPlaying: Bool
     let isHovering: Bool
     var index: Int? = nil
-    var sourceName: String? = nil
     var showsFavoriteControl = true
     var showsActionsSlot = false
-    let accessibilitySourceName: String
     let play: () -> Void
     let togglePlayback: () -> Void
     let toggleFavorite: () -> Void
@@ -87,27 +85,15 @@ struct TrackMetadataRow: View {
 
             Button(action: play) {
                 VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 6) {
-                        Text(name)
-                            .foregroundStyle(
-                                isCurrent
-                                    ? appTheme.accentText(in: colorScheme)
-                                    : .primary
-                            )
-                            .lineLimit(1)
+                    Text(MusicDisplayText.simplified(name))
+                        .foregroundStyle(
+                            isCurrent
+                                ? appTheme.accentText(in: colorScheme)
+                                : .primary
+                        )
+                        .lineLimit(1)
 
-                        if let sourceName {
-                            Text(sourceName)
-                                .font(.caption2.weight(.medium))
-                                .foregroundStyle(.secondary)
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 2)
-                                .background(.quaternary, in: Capsule())
-                                .fixedSize()
-                        }
-                    }
-
-                    Text(artistName)
+                    Text(MusicDisplayText.simplified(artistName))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -141,7 +127,7 @@ struct TrackMetadataRow: View {
             Button(action: play) {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 16) {
-                        Text(albumName.isEmpty ? "未知专辑" : albumName)
+                        Text(MusicDisplayText.simplified(albumName.isEmpty ? "未知专辑" : albumName))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
@@ -183,7 +169,7 @@ struct TrackMetadataRow: View {
         let durationText = duration > 0 ? duration.mmss : "未知时长"
         let favorite = isFavorite ? "已喜欢" : "未喜欢"
         let position = index.map { "第\($0)首，" } ?? ""
-        return "\(position)\(name)，\(artistName)，专辑\(album)，时长\(durationText)，\(favorite)，来源\(accessibilitySourceName)"
+        return MusicDisplayText.simplified("\(position)\(name)，\(artistName)，专辑\(album)，时长\(durationText)，\(favorite)")
     }
 
     private var durationLabel: some View {
@@ -272,7 +258,6 @@ struct PlaylistTrackMetadataRow: View {
     let name: String
     let artistName: String
     let albumName: String
-    let source: CatalogSource
     let duration: TimeInterval
     let isFavorite: Bool
     let layout: PlaylistTrackLayout
@@ -293,7 +278,7 @@ struct PlaylistTrackMetadataRow: View {
             HStack(spacing: PlaylistTrackColumnMetrics.spacing) {
                 songMetadata
 
-                Text(artistName)
+                Text(MusicDisplayText.simplified(artistName))
                     .font(.caption)
                     .foregroundStyle(secondaryForeground)
                     .lineLimit(1)
@@ -305,7 +290,7 @@ struct PlaylistTrackMetadataRow: View {
                     )
 
                 if layout.showsAlbumColumn {
-                    Text(resolvedAlbumName)
+                    Text(MusicDisplayText.simplified(resolvedAlbumName))
                         .font(.caption)
                         .foregroundStyle(secondaryForeground)
                         .lineLimit(1)
@@ -313,14 +298,6 @@ struct PlaylistTrackMetadataRow: View {
                             minWidth: PlaylistTrackColumnMetrics.albumMinWidth,
                             idealWidth: PlaylistTrackColumnMetrics.albumIdealWidth,
                             maxWidth: PlaylistTrackColumnMetrics.albumMaxWidth,
-                            alignment: .leading
-                        )
-                }
-
-                if layout.showsSourceColumn {
-                    SourceBadge(source: source, isEmphasized: isCurrent)
-                        .frame(
-                            width: PlaylistTrackColumnMetrics.sourceWidth,
                             alignment: .leading
                         )
                 }
@@ -403,12 +380,12 @@ struct PlaylistTrackMetadataRow: View {
 
     private var songMetadata: some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(name)
+            Text(MusicDisplayText.simplified(name))
                 .foregroundStyle(primaryForeground)
                 .lineLimit(1)
 
             if layout.usesAlbumSubtitle {
-                Text(resolvedAlbumName)
+                Text(MusicDisplayText.simplified(resolvedAlbumName))
                     .font(.caption)
                     .foregroundStyle(secondaryForeground)
                     .lineLimit(1)
@@ -511,7 +488,7 @@ struct PlaylistTrackMetadataRow: View {
     private var accessibilityLabel: String {
         let durationText = duration > 0 ? duration.mmss : "未知时长"
         let favorite = isFavorite ? "已喜欢" : "未喜欢"
-        return "\(name)，\(artistName)，专辑\(resolvedAlbumName)，来源\(source.displayName)，时长\(durationText)，\(favorite)"
+        return MusicDisplayText.simplified("\(name)，\(artistName)，专辑\(resolvedAlbumName)，时长\(durationText)，\(favorite)")
     }
 }
 

@@ -365,7 +365,7 @@ playback_payload="$(
                     songmid: [$mid],
                     songtype: [$songType],
                     uin: "0",
-                    loginflag: 1,
+                    loginflag: 0,
                     platform: "20",
                     xcdn: 1
                 }

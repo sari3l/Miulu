@@ -103,13 +103,12 @@ private struct HomeRecommendationTrackList: View {
     let retry: (() -> Void)?
 
     var body: some View {
-        let layout = PlaylistTrackLayout(content: .regular, ownership: .account)
+        let layout = PlaylistTrackLayout(content: .regular)
 
         List {
             HomeRecommendationHeroHeader(
                 title: title,
                 subtitle: subtitle,
-                source: source,
                 artworkSeed: artworkSeed,
                 artworkURL: artworkURL,
                 tracks: tracks,
@@ -176,8 +175,7 @@ private struct HomeRecommendationLoadStateRow: View {
             case .loading:
                 PlaylistTrackListSkeleton(
                     layout: PlaylistTrackLayout(
-                        content: .regular,
-                        ownership: .account
+                        content: .regular
                     )
                 )
             case .failed(let message):
@@ -212,7 +210,6 @@ private struct HomeRecommendationLoadStateRow: View {
 private struct HomeRecommendationHeroHeader: View {
     let title: String
     let subtitle: String
-    let source: CatalogSource
     let artworkSeed: String
     let artworkURL: String?
     let tracks: [MusicTrackSnapshot]
@@ -238,20 +235,18 @@ private struct HomeRecommendationHeroHeader: View {
             )
         } metadata: {
             VStack(alignment: .leading, spacing: 9) {
-                Text(title)
+                Text(MusicDisplayText.simplified(title))
                     .font(.largeTitle.weight(.bold))
                     .lineLimit(2)
 
                 if !subtitle.isEmpty {
-                    Text(subtitle)
+                    Text(MusicDisplayText.simplified(subtitle))
                         .font(.title3)
                         .foregroundStyle(.secondary)
                         .lineLimit(3)
                 }
 
                 HStack(spacing: 10) {
-                    SourceBadge(source: source)
-
                     Text("\(tracks.count) 首")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
@@ -267,24 +262,8 @@ private struct HomeRecommendationHeroHeader: View {
 
     private func play(_ snapshots: [MusicTrackSnapshot]) {
         guard !snapshots.isEmpty else { return }
-        do {
-            let queue = try snapshots.map {
-                try CatalogSearchImporter.track(from: $0, in: modelContext)
-            }
-            guard let first = queue.first else { return }
-            try modelContext.save()
-            player.play(
-                first,
-                in: queue,
-                context: modelContext,
-                originRemotePlaylistID: remotePlaylistID,
-                originTitle: title
-            )
-        } catch {
-            modelContext.rollback()
-            errorMessage = error.localizedDescription
-            isShowingError = true
-        }
+        player.playCatalog(snapshots[0], in: snapshots, context: modelContext,
+                           originRemotePlaylistID: remotePlaylistID, originTitle: title)
     }
 
     private var remotePlaylistID: String? {

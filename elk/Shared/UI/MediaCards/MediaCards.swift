@@ -28,7 +28,7 @@ struct CategoryCard: View {
         ArtworkView(seed: seed, hexColors: colors, cornerRadius: 14, showsNote: false)
             .aspectRatio(1.7, contentMode: .fit)
             .overlay(alignment: .bottomLeading) {
-                Text(title)
+                Text(MusicDisplayText.simplified(title))
                     .font(.title3.weight(.semibold))
                     .foregroundStyle(.white)
                     .shadow(color: .black.opacity(0.35), radius: 6, y: 1)
@@ -45,6 +45,7 @@ struct MediaCard: View, Equatable {
     var artworkTargetSize: CGFloat = 512
     var reservesFavoriteSpace = false
     var hidesMetadata = false
+    var showsMetadata = true
 
     var body: some View {
         VStack(alignment: .leading, spacing: MediaCardMetrics.spacing) {
@@ -58,21 +59,23 @@ struct MediaCard: View, Equatable {
             .frame(maxWidth: .infinity)
             .shadow(color: .black.opacity(0.18), radius: 10, y: 6)
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.subheadline.weight(.semibold))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .padding(.trailing, reservesFavoriteSpace ? 28 : 0)
+            if showsMetadata {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(MusicDisplayText.simplified(title))
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .padding(.trailing, reservesFavoriteSpace ? 28 : 0)
 
-                Text(subtitle)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+                    Text(MusicDisplayText.simplified(subtitle))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                .frame(height: MediaCardMetrics.metadataHeight, alignment: .topLeading)
+                .opacity(hidesMetadata ? 0 : 1)
             }
-            .frame(height: MediaCardMetrics.metadataHeight, alignment: .topLeading)
-            .opacity(hidesMetadata ? 0 : 1)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
@@ -97,6 +100,7 @@ struct PlayableMediaCard<NavigationValue: Hashable>: View {
     var artworkTargetSize: CGFloat = 512
     var reservesFavoriteSpace = false
     var favorite: Binding<Bool>? = nil
+    var showsMetadata = true
     let navigationValue: NavigationValue?
     let playbackState: MediaCardPlaybackState
     let playbackAction: () -> Void
@@ -111,10 +115,10 @@ struct PlayableMediaCard<NavigationValue: Hashable>: View {
 
             playbackButton
                 .padding(.trailing, 10)
-                .padding(.bottom, 60)
+                .padding(.bottom, showsMetadata ? 60 : 10)
         }
         .overlay(alignment: .bottomLeading) {
-            if let favorite {
+            if let favorite, showsMetadata {
                 MediaCardFavoriteMetadata(title: title, subtitle: subtitle, isFavorite: favorite, isHovering: isHovering)
                     .frame(height: MediaCardMetrics.metadataHeight, alignment: .topLeading)
             }
@@ -152,7 +156,8 @@ struct PlayableMediaCard<NavigationValue: Hashable>: View {
             url: url,
             artworkTargetSize: artworkTargetSize,
             reservesFavoriteSpace: reservesFavoriteSpace,
-            hidesMetadata: favorite != nil
+            hidesMetadata: favorite != nil,
+            showsMetadata: showsMetadata
         )
         .equatable()
     }

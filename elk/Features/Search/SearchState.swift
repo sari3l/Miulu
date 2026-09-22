@@ -27,22 +27,21 @@ final class SearchState {
     private(set) var recentResultCards: [String: [String: BestSearchResult]]
 
     func recentResult(for query: String) -> BestSearchResult? {
-        guard let activeSource else { return nil }
-        return recentResultCards[activeSource.rawValue]?[query]
+        return recentResultCards["all"]?[query]
     }
 
     func recordRecentResult(_ item: BestSearchResult) {
-        guard !submittedQuery.isEmpty, let activeSource else { return }
+        guard !submittedQuery.isEmpty else { return }
         let source: CatalogSource
         switch item {
         case .artist(let artist): source = artist.source
         case .album(let album): source = album.source
         case .track(let track): source = track.source
         }
-        guard source == activeSource else { return }
-        recentResultCards[source.rawValue, default: [:]][submittedQuery] = item
+        guard enabledSources.contains(source) else { return }
+        recentResultCards["all", default: [:]][submittedQuery] = item
         let retained = Set(activeRecentQueries)
-        recentResultCards[source.rawValue] = recentResultCards[source.rawValue]?.filter { retained.contains($0.key) }
+        recentResultCards["all"] = recentResultCards["all"]?.filter { retained.contains($0.key) }
         persistRecentResultCards()
     }
 
@@ -56,8 +55,7 @@ final class SearchState {
     @ObservationIgnored private let defaults: UserDefaults
 
     var activeRecentQueries: [String] {
-        guard let activeSource else { return [] }
-        return recentQueries[activeSource.rawValue] ?? []
+        Array((recentQueries["all"] ?? []).prefix(5))
     }
 
     func publicPlaylistTracks(for playlist: MusicPlaylistSnapshot) async throws -> [MusicTrackSnapshot] {
@@ -71,14 +69,17 @@ final class SearchState {
     }
 
     func clearRecentSearches() {
-        guard let activeSource else { return }
-        recentQueries[activeSource.rawValue] = []
-        recentResultCards[activeSource.rawValue] = [:]
+        recentQueries = [:]
+        recentResultCards = [:]
         persistRecentResultCards()
         defaults.set(recentQueries, forKey: "search.recentQueries")
     }
     private(set) var submittedQuery = ""
-    var selectedSource: CatalogSource?
+    var enabledSources: Set<CatalogSource> {
+        didSet {
+            defaults.set(enabledSources.map(\.rawValue).sorted(), forKey: "search.enabledSources")
+        }
+    }
     private(set) var suggestions: [MusicSearchSuggestion] = []
     private(set) var isLoadingSuggestions = false
     private(set) var suggestionErrorMessage: String?
@@ -111,13 +112,31 @@ final class SearchState {
         self.recentQueries = defaults.dictionary(forKey: "search.recentQueries") as? [String: [String]] ?? [:]
         self.catalog = catalog
         self.searchableSources = catalog.availableSources
-        self.selectedSource = Self.orderedRemoteSources(catalog.availableSources).first
+        let savedSources = defaults.stringArray(forKey: "search.enabledSources")
+        self.enabledSources = savedSources.map { Set($0.compactMap(CatalogSource.init(rawValue:))).intersection(catalog.availableSources) }
+            ?? catalog.availableSources
+        if recentQueries["all"] == nil {
+            var seen = Set<String>()
+            recentQueries["all"] = Array(Self.orderedRemoteSources(catalog.availableSources)
+                .flatMap { recentQueries[$0.rawValue] ?? [] }.filter { seen.insert($0).inserted }.prefix(5))
+            for source in Self.orderedRemoteSources(catalog.availableSources) {
+                for query in recentQueries["all"] ?? [] where recentResultCards["all"]?[query] == nil {
+                    recentResultCards["all", default: [:]][query] = recentResultCards[source.rawValue]?[query]
+                }
+            }
+        }
+        let history = Array((recentQueries["all"] ?? []).prefix(5))
+        recentQueries = ["all": history]
+        recentResultCards = ["all": (recentResultCards["all"] ?? [:]).filter { history.contains($0.key) }]
+        defaults.set(recentQueries, forKey: "search.recentQueries")
+        persistRecentResultCards()
     }
 
     var activeSource: CatalogSource? {
-        guard let selectedSource, searchableSources.contains(selectedSource) else { return nil }
-        return selectedSource
+        activeSources.first
     }
+
+    var activeSources: [CatalogSource] { availableSources.filter(enabledSources.contains) }
 
     var showsSourceSwitcher: Bool {
         availableSources.count > 1
@@ -138,7 +157,7 @@ final class SearchState {
     var request: SearchRequest {
         SearchRequest(
             query: submittedQuery,
-            source: activeSource
+            sources: activeSources
         )
     }
 
@@ -157,10 +176,13 @@ final class SearchState {
     func submitSearch(_ query: String? = nil) {
         let normalizedQuery = Self.normalized(query ?? text)
         text = normalizedQuery
-        if !normalizedQuery.isEmpty, let activeSource {
+        if !normalizedQuery.isEmpty {
             var entries = activeRecentQueries.filter { $0.localizedCaseInsensitiveCompare(normalizedQuery) != .orderedSame }
             entries.insert(normalizedQuery, at: 0)
-            recentQueries[activeSource.rawValue] = Array(entries.prefix(20))
+            recentQueries["all"] = Array(entries.prefix(5))
+            let retained = Set(recentQueries["all"] ?? [])
+            recentResultCards["all"] = recentResultCards["all"]?.filter { retained.contains($0.key) }
+            persistRecentResultCards()
             defaults.set(recentQueries, forKey: "search.recentQueries")
         }
 
@@ -168,9 +190,9 @@ final class SearchState {
         if isSameQuery {
             let requested = SearchRequest(
                 query: normalizedQuery,
-                source: activeSource
+                sources: activeSources
             )
-            if !normalizedQuery.isEmpty, requested.source != nil {
+            if !normalizedQuery.isEmpty, !requested.sources.isEmpty {
                 forcedReloadRequests.insert(requested)
             }
         } else {
@@ -252,7 +274,7 @@ final class SearchState {
     func refreshRemoteResults() async {
         guard !hasPendingQuery else { return }
         let requested = request
-        guard !requested.query.isEmpty, let source = requested.source else {
+        guard !requested.query.isEmpty, !requested.sources.isEmpty else {
             clearRemoteResults()
             return
         }
@@ -284,12 +306,23 @@ final class SearchState {
             finishLoading(requested, id: loadID)
             return
         }
-        let results = await catalog.search(
-            requested.query,
-            sources: [source],
-            page: 1,
-            limit: source == .joox ? 20 : 24
-        )
+        let results = await withTaskGroup(of: [SourceSearchResult].self) { group in
+            for source in requested.sources {
+                group.addTask { [catalog] in
+                    await catalog.search(requested.query, sources: [source], page: 1, limit: 20)
+                }
+            }
+            var completed: [SourceSearchResult] = []
+            for await page in group {
+                guard !Task.isCancelled, request == requested, loadingID == loadID else {
+                    group.cancelAll()
+                    break
+                }
+                completed.append(contentsOf: page)
+                remoteResults = requested.sources.compactMap { source in completed.first { $0.source == source } }
+            }
+            return remoteResults
+        }
         guard !Task.isCancelled,
               request == requested,
               loadingRequest == requested,
@@ -373,6 +406,18 @@ final class SearchState {
             page: page,
             limit: limit
         )
+    }
+
+    func artistTrackSources(for artist: MusicArtistSnapshot) -> [CatalogEntityID] {
+        catalog.artistTrackSources(for: artist)
+    }
+
+    func artistHeroArtwork(for artist: MusicArtistSnapshot, recordings: [MusicTrackSnapshot]) async -> String? {
+        await catalog.artistHeroArtwork(for: artist, recordings: recordings)
+    }
+
+    func artistTracks(for artistID: CatalogEntityID, page: Int, limit: Int) async throws -> MusicCatalogPage<MusicTrackSnapshot> {
+        try await catalog.artistTracks(for: artistID, page: page, limit: limit)
     }
 
     func clearRemoteResults() {

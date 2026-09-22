@@ -1003,6 +1003,41 @@ actor QQMusicService: MusicSourceService, MusicCategorizedSearchSourceService,
         }
     }
 
+    func artistTracks(id: String, page: Int, limit: Int) async throws -> MusicCatalogPage<MusicTrackSnapshot> {
+        try Task.checkCancellation()
+        let artistID = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !artistID.isEmpty else { throw MusicServiceError.sourceUnavailable }
+        let snapshot = try await optionalCredentialSnapshot()
+        do {
+            return try await artistTracks(id: artistID, page: max(page, 1), pageSize: min(max(limit, 1), 50), snapshot: snapshot)
+        } catch MusicServiceError.loginExpired where snapshot.credential != nil {
+            return try await artistTracks(id: artistID, page: max(page, 1), pageSize: min(max(limit, 1), 50),
+                                          snapshot: credentialSnapshot(credential: nil))
+        }
+    }
+
+    private func artistTracks(
+        id artistID: String, page: Int, pageSize: Int, snapshot: QQCredentialSnapshot
+    ) async throws -> MusicCatalogPage<MusicTrackSnapshot> {
+        let begin = try pageOffset(page: page, pageSize: pageSize)
+        let envelope = try await postMusicU(
+            requestKey: "songs",
+            module: "musichall.song_list_server",
+            method: "GetSingerSongList",
+            parameter: ["singerMid": artistID, "order": 1, "begin": begin, "num": pageSize],
+            credential: snapshot.credential,
+            common: webCommon(credential: snapshot.credential),
+            credentialRevision: snapshot.authenticatedRevision
+        )
+        let payload = dictionary(envelope["data"]) ?? envelope
+        guard let rawTracks = array(payload["songList"]) else { throw MusicServiceError.invalidResponse }
+        let total = int(payload["totalNum"])
+        return MusicCatalogPage(
+            items: mapSearchTracks(rawTracks), page: page, pageSize: pageSize, totalCount: total,
+            hasMore: catalogHasMore(begin: begin, returnedCount: rawTracks.count, totalCount: total, pageSize: pageSize)
+        )
+    }
+
     private func artistContent(
         id artistID: String,
         page: Int,
@@ -1011,20 +1046,7 @@ actor QQMusicService: MusicSourceService, MusicCategorizedSearchSourceService,
     ) async throws -> MusicArtistContent {
         let current = snapshot.credential
         let begin = try pageOffset(page: page, pageSize: pageSize)
-        let tracksEnvelope = try await postMusicU(
-            requestKey: "songs",
-            module: "musichall.song_list_server",
-            method: "GetSingerSongList",
-            parameter: [
-                "singerMid": artistID,
-                "order": 1,
-                "begin": begin,
-                "num": pageSize,
-            ],
-            credential: current,
-            common: webCommon(credential: current),
-            credentialRevision: snapshot.authenticatedRevision
-        )
+        let tracks = try await artistTracks(id: artistID, page: page, pageSize: pageSize, snapshot: snapshot)
         try Task.checkCancellation()
         let albumsEnvelope = try await postMusicU(
             requestKey: "albums",
@@ -1043,30 +1065,15 @@ actor QQMusicService: MusicSourceService, MusicCategorizedSearchSourceService,
             credentialRevision: snapshot.authenticatedRevision
         )
 
-        let trackPayload = dictionary(tracksEnvelope["data"]) ?? tracksEnvelope
         let albumPayload = dictionary(albumsEnvelope["data"]) ?? albumsEnvelope
-        guard let rawTracks = array(trackPayload["songList"]),
-              let rawAlbums = array(albumPayload["albumList"]) else {
+        guard let rawAlbums = array(albumPayload["albumList"]) else {
             throw MusicServiceError.invalidResponse
         }
 
-        let tracks = mapSearchTracks(rawTracks)
         let albums = mapArtistAlbums(rawAlbums, artistID: artistID)
-        let trackTotal = int(trackPayload["totalNum"])
         let albumTotal = int(albumPayload["total"])
         return MusicArtistContent(
-            tracks: MusicCatalogPage(
-                items: tracks,
-                page: page,
-                pageSize: pageSize,
-                totalCount: trackTotal,
-                hasMore: catalogHasMore(
-                    begin: begin,
-                    returnedCount: rawTracks.count,
-                    totalCount: trackTotal,
-                    pageSize: pageSize
-                )
-            ),
+            tracks: tracks,
             albums: MusicCatalogPage(
                 items: albums,
                 page: page,
@@ -1139,9 +1146,19 @@ actor QQMusicService: MusicSourceService, MusicCategorizedSearchSourceService,
                 providerID: providerID,
                 title: title,
                 artists: artists,
-                artworkURL: artwork
+                artworkURL: artwork,
+                releaseDate: Self.albumReleaseDate(firstNonEmptyString(album["pubTime"], album["publishDate"], album["publicTime"]))
             )
         }
+    }
+
+    nonisolated private static func albumReleaseDate(_ value: String?) -> Date? {
+        guard let value else { return nil }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter.date(from: String(value.prefix(10)))
     }
 
     // MARK: - Home recommendations
@@ -1766,12 +1783,21 @@ actor QQMusicService: MusicSourceService, MusicCategorizedSearchSourceService,
         guard request.source == .qq, !request.playbackID.isEmpty else {
             throw MusicServiceError.streamUnavailable
         }
-        let snapshot = try await authenticatedCredentialSnapshot()
-        return try await officialStreamURL(
-            playbackID: request.playbackID,
-            providerType: request.providerType ?? 0,
-            snapshot: snapshot
-        )
+        let snapshot = try await optionalCredentialSnapshot()
+        do {
+            return try await officialStreamURL(
+                playbackID: request.playbackID,
+                providerType: request.providerType ?? 0,
+                snapshot: snapshot
+            )
+        } catch MusicServiceError.loginExpired where snapshot.credential != nil {
+            // Public playback must still be tried after an optional session expires.
+            return try await officialStreamURL(
+                playbackID: request.playbackID,
+                providerType: request.providerType ?? 0,
+                snapshot: credentialSnapshot(credential: nil)
+            )
+        }
     }
 
     private func officialStreamURL(
@@ -1779,9 +1805,8 @@ actor QQMusicService: MusicSourceService, MusicCategorizedSearchSourceService,
         providerType: Int,
         snapshot: QQCredentialSnapshot
     ) async throws -> URL {
-        guard providerType >= 0, let current = snapshot.credential else {
-            throw MusicServiceError.loginRequired
-        }
+        guard providerType >= 0 else { throw MusicServiceError.streamUnavailable }
+        let current = snapshot.credential
         let envelope = try await postMusicU(
             requestKey: "music.vkey.GetEVkey.GetUrl",
             module: "music.vkey.GetEVkey",
@@ -1790,8 +1815,8 @@ actor QQMusicService: MusicSourceService, MusicCategorizedSearchSourceService,
                 "guid": randomGUID(),
                 "songmid": [playbackID],
                 "songtype": [providerType],
-                "uin": current.musicID,
-                "loginflag": 1,
+                "uin": current?.musicID ?? "0",
+                "loginflag": current == nil ? 0 : 1,
                 "platform": "20",
                 "xcdn": 1,
             ],
