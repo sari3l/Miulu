@@ -1,43 +1,71 @@
-# Playlist library and source mappings
+# Library entities and optional sources
 
-The library uses `PlaylistEntry` membership in saved playlists and favorites.
-Recently played, radio/mix queues and catalog caches do not confer membership.
-Removing one entry leaves the song visible while another saved entry remains.
+`LocalTrackRecord`, `LocalArtistRecord` and `LocalAlbumRecord` are durable entities.
+They own stable UUIDs, shared display metadata and their artist/album relationships.
+Artist and album favorites live on their entities; song favorites and saved-library
+membership come from `PlaylistEntry.record`. Lifetime play counts live on the song
+entity. Recently played entries keep their own aggregated listen count.
 
-`LocalTrackRecord`, `LocalAlbumRecord` and `LocalArtistRecord` persist local UUIDs.
-Their variants retain the original source and provider IDs. Playlist entries and
-playback still reference provider `Track` models; the local records never replace
-a provider ID with a display name or another service's ID.
+Each entity has zero or more confirmed provider references. Song references contain
+only provider/catalog/playback/lyrics IDs, media type and duration; artist and album
+references contain provider IDs. Missing mappings are valid and never represented
+by invented provider IDs. Matching retains version labels, requires recording
+evidence for artist aliases and does not merge album editions on title alone.
 
-Artwork is maintained on the local records. Artist portraits retain their
-source and provider ID; missing portraits are fetched using an exact provider
-identity match, never a name-only match. Linked variants share the persisted
-portrait, and unsuccessful lookups are throttled for an hour.
+`CatalogSearchImporter` persists one entity and known references, returning a
+transient `Track` projection. Artist and album projections are transient too.
+Browsing and unplayed queue entries do not import provider models or whole artist
+catalogues. A projection uses the entity UUID, so choosing another provider does
+not change membership, favorites or play counts. Account playlist entries retain
+the exact original endpoint separately for remote add/remove operations.
 
-Automatic recording matching requires exact normalized title, album and sorted
-artist credits, plus positive durations within two seconds across all variants.
-Version labels are retained. Multiple candidates, incomplete metadata and
-same-source distinct IDs remain separate. Shared recordings provide evidence
-for linking their album and artist variants. This deliberately does not infer
-aliases, translated names or homonymous artists from names alone.
+## Migration and cache eviction
 
-Library search and artist/album playback operate on the saved subset. Full album
-navigation uses the provider snapshot; multiple sources offer a source choice.
-The song menu can also play a chosen provider variant. Default playback retains
-the earliest saved variant; no automatic cross-provider failover is introduced.
+The existing `elk-v2` store uses additive SwiftData schema migration. Library
+preparation reconciles old identities, copies metadata, moves entries to entities,
+and transfers count deltas with a per-legacy-track migration marker. It freezes
+legacy recent-history counts before deleting old `Track`, `Artist` and `Album`
+rows. Deleting a provider row nullifies its old relationship; it cannot cascade
+into playlist membership. Migration is idempotent and does not replace entity IDs.
+Local audio URLs and embedded lyrics are preserved on their local entities.
 
-Play counts persist on provider tracks and are summed by local recording. The
-existing once-per-playback-generation callback increments after playback starts;
-pause/resume does not increment again. Existing tracks start at zero because
-historical counts were not stored. Same-item seek/repeat is not a new generation.
+Provider objects are no longer a second persistent music library. Catalogue detail
+and lyrics responses use a disposable memory cache (16 MiB of payloads, at most
+128 responses, expiry and LRU eviction). Search has bounded expiring page caches
+(24 searches, 48 collection pages, 24 suggestion responses). Learned collaboration
+evidence is capped at 1,000 recordings and 4 MiB and is included in cache clearing.
+Clearing caches never removes entities, mappings, favorites, counts or entries.
 
-Checks: `script/check_library_identity.sh` compiles the production SwiftData
-models and aggregation code, exercises membership, cross-source linking,
-version separation, source routes and counts, and reopens an on-disk store to
-verify local UUID/count and artwork/provenance persistence. UI checks cover library search, artist
-selection and the saved-album-to-full-album route.
+## Provider availability and priority
 
-Artist and album favorite flags persist independently on their local records;
-merging records retains either favorite flag. Song favorites remain playlist
-membership and are displayed across linked variants. Unfavoriting a recording
-removes its variants from the local favorites playlist only.
+`CatalogSource` preserves arbitrary string IDs through Codable. An unregistered
+source remains in saved mappings and can work again when its adapter returns.
+`MusicSourceRegistry` accepts adapters and an enabled-source set; capabilities are
+queried through protocols, so adding a source does not require database migration
+or scanning the library. Disabled sources are excluded from catalogue and playback
+requests. Stored identifiers are never reinterpreted as another source.
+
+`CatalogSourcePriority.weights` in `MusicModels.swift` is the release-owned policy:
+QQ 300, NetEase 200, Joox 100. Higher weights win among available candidates. These
+weights are not user settings or stored in the database. The existing source menu
+can prefer one source for the current playback; the next song uses release policy.
+
+Playback tries known official endpoints, then discovers missing official sources
+one at a time, then uses unlock endpoints. Each stage follows priority. It tries a
+discovered endpoint before searching another provider, stops on success and saves
+only confirmed recording mappings. A higher-priority missing mapping does not
+block an already-known endpoint. A source-less song can discover an endpoint lazily.
+
+Artist collaboration browsing pages one working mapped provider; other mappings
+are fallbacks. Artwork does not search extra catalogues just to complete a mapping.
+Explicit multi-source searches still query the sources chosen for that search.
+
+## Validation
+
+`script/check_entity_persistence.sh` writes a database using the frozen pre-change
+models in `script/fixtures/library-v2`, opens it with production models, migrates,
+clears all provider rows and reopens it in a new process. It verifies IDs, favorites,
+counts, history, remote mutation IDs, zero-mapping entities and cache eviction.
+`script/check_source_registry.sh` verifies optional adapters, capability routing,
+disabling sources and unknown-source ID preservation. The existing identity,
+favorites, search, playback, collaboration and recent-history probes also run.

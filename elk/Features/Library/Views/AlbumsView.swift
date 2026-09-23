@@ -20,7 +20,7 @@ struct AlbumsView: View {
     private var albums: [LibraryAlbumGroup] {
         let records = records
         let candidates = collectionStore.snapshotCache.snapshot(entries: entries, context: context).albums.filter {
-            let record = $0.album?.localRecord ?? records["library-group:" + $0.id]
+            let record = $0.album?.identityRecord ?? records["library-group:" + $0.id]
             return (!favoritesOnly || record?.isFavorite == true) && (
                 searchText.isEmpty || MusicDisplayText.matches($0.title, query: searchText)
                     || MusicDisplayText.matches($0.artistName, query: searchText)
@@ -48,7 +48,7 @@ struct AlbumsView: View {
                 PlayableMediaCard(
                     title: album.title, subtitle: album.artistName, seed: album.id,
                     url: album.artworkURL,
-                    favorite: (album.album?.localRecord ?? records["library-group:" + album.id]).map { record in
+                    favorite: (album.album?.identityRecord ?? records["library-group:" + album.id]).map { record in
                         Binding(get: { record.isFavorite }, set: { record.isFavorite = $0 })
                     }, navigationValue: Route.libraryAlbum(album.id),
                     playbackState: isCurrent(album) ? (player.isPlaying ? .playing : .paused) : .idle,
@@ -83,7 +83,7 @@ struct AlbumsView: View {
         .loadLibraryPlaylists()
         .task(id: albums.map(\.id)) {
             do {
-                for album in albums where album.album?.localRecord == nil {
+                for album in albums where album.album?.identityRecord == nil {
                     _ = try LocalLibraryIdentityStore.albumRecord(for: album, in: context)
                 }
             } catch { errorMessage = error.localizedDescription }
@@ -96,7 +96,7 @@ struct AlbumsView: View {
         guard let current = player.currentTrack,
               album.tracks.contains(where: { $0.libraryIdentity == current.libraryIdentity }),
               let origin = player.queueOriginAlbumLocalID else { return false }
-        return album.tracks.contains { ($0.album?.localRecord?.variants ?? [$0.album].compactMap { $0 }).contains { $0.localID == origin } }
+        return album.tracks.contains { ($0.album?.identityRecord?.variants ?? [$0.album].compactMap { $0 }).contains { $0.localID == origin } }
     }
 
 }

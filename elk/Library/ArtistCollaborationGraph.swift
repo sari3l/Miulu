@@ -13,6 +13,12 @@ nonisolated struct ArtistCollaborationGraph: Codable, Equatable, Sendable {
     private(set) var artists: [MusicArtistSnapshot] = []
     private(set) var recordings: [Recording] = []
 
+    mutating func trim(to limit: Int) {
+        if recordings.count > limit { recordings.removeFirst(recordings.count - max(0, limit)) }
+        let retained = Set(recordings.flatMap(\.artistIDs))
+        artists.removeAll { !retained.contains($0.id) }
+    }
+
     struct Recording: Codable, Equatable, Sendable {
         let title: String
         let credits: [String]

@@ -55,4 +55,43 @@ struct AirPlayRoutePicker: NSViewRepresentable {
     }
 }
 
+#elseif os(iOS)
+import AVKit
+
+struct AirPlayRoutePicker: UIViewRepresentable {
+    var onPresentationChange: (Bool) -> Void = { _ in }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onPresentationChange: onPresentationChange)
+    }
+
+    func makeUIView(context: Context) -> AVRoutePickerView {
+        let picker = AVRoutePickerView()
+        picker.prioritizesVideoDevices = false
+        picker.tintColor = .white
+        picker.activeTintColor = .systemCyan
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIView(_ picker: AVRoutePickerView, context: Context) {
+        context.coordinator.onPresentationChange = onPresentationChange
+    }
+
+    final class Coordinator: NSObject, AVRoutePickerViewDelegate {
+        var onPresentationChange: (Bool) -> Void
+
+        init(onPresentationChange: @escaping (Bool) -> Void) {
+            self.onPresentationChange = onPresentationChange
+        }
+
+        func routePickerViewWillBeginPresentingRoutes(_ routePickerView: AVRoutePickerView) {
+            onPresentationChange(true)
+        }
+
+        func routePickerViewDidEndPresentingRoutes(_ routePickerView: AVRoutePickerView) {
+            onPresentationChange(false)
+        }
+    }
+}
 #endif

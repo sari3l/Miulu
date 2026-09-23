@@ -93,15 +93,9 @@ final class SearchState {
     @ObservationIgnored private var loadingRequest: SearchRequest?
     @ObservationIgnored private var loadingID: UUID?
     @ObservationIgnored private var forcedReloadRequests: Set<SearchRequest> = []
-    @ObservationIgnored private var remoteResultCache: [
-        SearchRequest: [SourceSearchResult]
-    ] = [:]
-    @ObservationIgnored private var catalogPageCache: [
-        CatalogPageRequest: SourceSearchResult
-    ] = [:]
-    @ObservationIgnored private var suggestionCache: [
-        SearchSuggestionLoadRequest: [MusicSearchSuggestion]
-    ] = [:]
+    @ObservationIgnored private var remoteResultCache = SearchPageCache<SearchRequest, [SourceSearchResult]>(limit: 24)
+    @ObservationIgnored private var catalogPageCache = SearchPageCache<CatalogPageRequest, SourceSearchResult>(limit: 48)
+    @ObservationIgnored private var suggestionCache = SearchPageCache<SearchSuggestionLoadRequest, [MusicSearchSuggestion]>(limit: 24)
     @ObservationIgnored private var loadingSuggestionRequest: SearchSuggestionLoadRequest?
     @ObservationIgnored private var loadingSuggestionID: UUID?
 
@@ -459,10 +453,32 @@ final class SearchState {
     private static func orderedRemoteSources(
         _ sources: Set<CatalogSource>
     ) -> [CatalogSource] {
-        CatalogSource.remoteSources.filter(sources.contains)
+        CatalogSourcePriority.ordered(sources.sorted { $0.rawValue < $1.rawValue }, by: { $0 })
     }
 
     private static func normalized(_ value: String) -> String {
         value.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+/// Bounded FIFO response pages with a short expiry. This cache never persists.
+private struct SearchPageCache<Key: Hashable, Value> {
+    let limit: Int
+    init(limit: Int) { self.limit = max(1, limit) }
+    private var values: [Key: (Value, Date)] = [:]
+    private var order: [Key] = []
+    subscript(key: Key) -> Value? {
+        get {
+            guard let (value, expires) = values[key], expires > .now else { return nil }
+            return value
+        }
+        set {
+            order.removeAll { $0 == key }
+            values[key] = nil
+            guard let newValue else { return }
+            while order.count >= limit { values[order.removeFirst()] = nil }
+            order.append(key)
+            values[key] = (newValue, .now.addingTimeInterval(900))
+        }
     }
 }

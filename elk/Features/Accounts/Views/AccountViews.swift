@@ -88,6 +88,17 @@ struct MusicAccountsSettingsView: View {
     @Environment(MusicAccountStore.self) private var accounts
 
     var body: some View {
+#if os(macOS)
+        accountRows
+            .frame(minWidth: 390, idealWidth: 415, minHeight: 430)
+#else
+        ScrollView {
+            accountRows
+        }
+#endif
+    }
+
+    private var accountRows: some View {
         VStack(spacing: 0) {
             ForEach(accounts.supportedSources) { source in
                 MusicAccountSettingsRow(source: source)
@@ -98,7 +109,6 @@ struct MusicAccountsSettingsView: View {
         }
         .padding(.horizontal, 24)
         .padding(.top, 30)
-        .frame(minWidth: 390, idealWidth: 415, minHeight: 430)
     }
 }
 
@@ -121,6 +131,40 @@ private struct MusicAccountSettingsRow: View {
     }
 
     var body: some View {
+        Group {
+#if os(macOS)
+        rowContent
+#else
+        VStack(alignment: .leading, spacing: 12) {
+            accountIdentity
+            HStack(spacing: 20) {
+                accountActions
+            }
+            .buttonStyle(.bordered)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+#endif
+        }
+        .padding(.vertical, 14)
+        .sheet(isPresented: $isShowingLogin) {
+            MusicLoginSheet(source: source)
+        }
+        .alert("账号操作失败", isPresented: $isShowingError) {
+            Button("好", role: .cancel) {}
+        } message: {
+            Text(errorMessage)
+        }
+    }
+
+    private var rowContent: some View {
+        HStack(spacing: 14) {
+            accountIdentity
+            Spacer(minLength: 16)
+            accountActions
+        }
+    }
+
+    private var accountIdentity: some View {
         HStack(spacing: 14) {
             AccountAvatar(source: source, account: account)
                 .frame(width: 42, height: 42)
@@ -134,48 +178,40 @@ private struct MusicAccountSettingsRow: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
+        }
+    }
 
-            Spacer(minLength: 16)
-
-            if account == nil {
-                Button("登录") {
-                    isShowingLogin = true
-                }
-                .accessibilityLabel("登录\(source.displayName)账号")
-            } else {
-                Button {
-                    refreshAccount()
-                } label: {
-                    if isRefreshing {
-                        ProgressView()
-                            .controlSize(.small)
-                    } else {
-                        Text("更新资料")
-                    }
-                }
-                .frame(minWidth: 64)
-                .disabled(isBusy)
-                .accessibilityLabel(
-                    isRefreshing
-                        ? "正在更新\(source.displayName)账号资料"
-                        : "更新\(source.displayName)账号资料"
-                )
-
-                Button("退出", role: .destructive) {
-                    logout()
-                }
-                .disabled(isBusy)
-                .accessibilityLabel("退出\(source.displayName)账号")
+    @ViewBuilder
+    private var accountActions: some View {
+        if account == nil {
+            Button("登录") {
+                isShowingLogin = true
             }
-        }
-        .padding(.vertical, 14)
-        .sheet(isPresented: $isShowingLogin) {
-            MusicLoginSheet(source: source)
-        }
-        .alert("账号操作失败", isPresented: $isShowingError) {
-            Button("好", role: .cancel) {}
-        } message: {
-            Text(errorMessage)
+            .accessibilityLabel("登录\(source.displayName)账号")
+        } else {
+            Button {
+                refreshAccount()
+            } label: {
+                if isRefreshing {
+                    ProgressView()
+                        .controlSize(.small)
+                } else {
+                    Text("更新资料")
+                }
+            }
+            .frame(minWidth: 64)
+            .disabled(isBusy)
+            .accessibilityLabel(
+                isRefreshing
+                    ? "正在更新\(source.displayName)账号资料"
+                    : "更新\(source.displayName)账号资料"
+            )
+
+            Button("退出", role: .destructive) {
+                logout()
+            }
+            .disabled(isBusy)
+            .accessibilityLabel("退出\(source.displayName)账号")
         }
     }
 
@@ -495,7 +531,7 @@ private extension CatalogSource {
             "请使用手机 QQ 扫描二维码并确认"
         case (.qq, .serviceApp):
             "请扫描二维码并确认"
-        case (.mock, _), (.joox, _), (.spotify, _):
+        default:
             "请使用\(displayName)扫描二维码并确认"
         }
     }
@@ -507,6 +543,7 @@ private extension CatalogSource {
         case .joox: "music.note.list"
         case .mock: "music.note.house.fill"
         case .spotify: "dot.radiowaves.left.and.right"
+        default: "music.note"
         }
     }
 
@@ -517,6 +554,7 @@ private extension CatalogSource {
         case .joox: .orange
         case .mock: .secondary
         case .spotify: .green
+        default: .secondary
         }
     }
 }

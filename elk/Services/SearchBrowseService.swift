@@ -35,7 +35,7 @@ nonisolated struct SearchBrowseService: Sendable {
                                                 group: group["categoryGroupName"] as? String ?? "音乐")
                 }
             }
-        case .joox, .mock, .spotify:
+        default:
             return nil
         }
     }

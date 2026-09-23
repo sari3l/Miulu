@@ -105,9 +105,11 @@ struct LibraryLinkRow: View {
             Text(MusicDisplayText.simplified(title))
                 .font(.body.weight(.semibold))
             Spacer()
+#if !os(iOS)
             Image(systemName: "chevron.right")
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(.tertiary)
+#endif
         }
         .padding(.vertical, 4)
     }

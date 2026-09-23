@@ -91,6 +91,13 @@ enum ArtistCollaborationProbe {
         precondition(cancelledEdges.isEmpty, "Cancelled requests must not insert late edges")
 
         let retryState = ArtistCollaborationsState(store: ArtistCollaborationStore(fileURL: nil))
+        let selective = ArtistCollaborationsState(store: ArtistCollaborationStore(fileURL: nil))
+        await selective.prepare(for: a, seeds: [], sources: [a.id, otherA.id])
+        await selective.loadMore { id, page, size in
+            precondition(id == a.id, "A working mapped source must not trigger the other catalogues")
+            return .init(items: [duet], page: page, pageSize: size, totalCount: 1, hasMore: false)
+        }
+        precondition(!selective.hasMore && selective.collaborators.count == 1)
         await retryState.prepare(for: a, seeds: [duet], sources: [a.id])
         await retryState.loadMore { _, _, _ in throw URLError(.notConnectedToInternet) }
         precondition(retryState.collaborators.count == 1 && retryState.hasMore && retryState.errorMessage != nil)

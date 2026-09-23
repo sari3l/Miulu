@@ -10,7 +10,7 @@ nonisolated enum PyncmdSource: String, Sendable {
         switch catalogSource {
         case .netease: self = .netease
         case .joox: self = .joox
-        case .mock, .qq, .spotify: return nil
+        default: return nil
         }
     }
 }

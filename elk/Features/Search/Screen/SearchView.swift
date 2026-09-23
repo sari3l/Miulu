@@ -3,6 +3,9 @@ import SwiftUI
 
 struct SearchView: View {
     @Environment(SearchState.self) private var search
+#if os(iOS)
+    @FocusState private var isSearchFocused: Bool
+#endif
 
     var body: some View {
         @Bindable var search = search
@@ -23,11 +26,15 @@ struct SearchView: View {
                 }
             } else {
                 CenteredContentState {
-                    ContentUnavailableView(
-                        "请选择搜索来源",
-                        systemImage: "music.note.list",
-                        description: Text("开启上方的音乐来源后开始搜索。")
-                    )
+                    ContentUnavailableView {
+                        Label("请选择搜索来源", systemImage: "music.note.list")
+                    } description: {
+                        Text("开启音乐来源后开始搜索。")
+                    } actions: {
+                        Button("开启所有音源") {
+                            search.enabledSources = Set(search.availableSources)
+                        }
+                    }
                 }
             }
         }
@@ -37,20 +44,27 @@ struct SearchView: View {
         .searchable(text: $search.text, placement: .toolbarPrincipal, prompt: "搜索")
         .onSubmit(of: .search) { search.submitSearch() }
 #else
+#if os(iOS)
+        .searchable(text: $search.text, placement: .navigationBarDrawer(displayMode: .always), prompt: "歌曲、艺人、歌词")
+        .searchFocused($isSearchFocused)
+        .scrollDismissesKeyboard(.interactively)
+#else
         .searchable(text: $search.text, prompt: "歌曲、艺人、歌词")
+#endif
         .onSubmit(of: .search) {
-            search.submitSearch()
+            submitSearch()
         }
         .searchSuggestions {
             ForEach(displayedSuggestions) { suggestion in
                 Button {
-                    search.submitSearch(suggestion.query)
+                    submitSearch(suggestion.query)
                 } label: {
                     SearchSuggestionRow(suggestion: suggestion)
                 }
                 .searchCompletion(suggestion.query)
             }
         }
+#if !os(iOS)
         .safeAreaInset(edge: .top, spacing: 0) {
             if search.showsSourceSwitcher {
                 HStack {
@@ -66,12 +80,20 @@ struct SearchView: View {
             }
         }
 #endif
+#endif
         .task(id: search.loadRequest) {
             await search.refreshRemoteResults()
         }
         .task(id: search.suggestionLoadRequest) {
             await search.refreshSearchSuggestions()
         }
+    }
+
+    private func submitSearch(_ query: String? = nil) {
+        search.submitSearch(query)
+#if os(iOS)
+        isSearchFocused = false
+#endif
     }
 
     private var displayedSuggestions: [MusicSearchSuggestion] {
@@ -397,7 +419,7 @@ private struct SearchSourceLogo: View {
                     .brightness(isSelected ? 0 : -0.18)
                     .opacity(isSelected ? 1 : 0.62)
                     .frame(width: logoSize, height: logoSize)
-            case .mock, .spotify:
+            default:
                 Image(systemName: source.systemImage)
                     .font(.system(size: logoSize, weight: .semibold))
                     .foregroundStyle(

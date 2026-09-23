@@ -17,6 +17,7 @@ struct TrackRow: View {
     var playlistLayout: PlaylistTrackLayout? = nil
     var presentation: TrackRowPresentation = .standard
     var showsBottomSeparator = false
+    var usesMobileAlbumRow = false
 
     @Environment(PlayerController.self) private var player
     @Environment(LibraryCollectionStore.self) private var library
@@ -30,6 +31,50 @@ struct TrackRow: View {
 
     var body: some View {
         VStack(spacing: 0) {
+#if os(iOS)
+            if usesMobileAlbumRow {
+                Button(action: togglePlayback) {
+                    HStack(spacing: 14) {
+                        Text(index.map(String.init) ?? "")
+                            .font(.body.monospacedDigit()).foregroundStyle(.secondary)
+                            .frame(width: 24)
+                        Text(MusicDisplayText.simplified(track.name))
+                            .font(.body).foregroundStyle(.primary).lineLimit(2)
+                        Spacer(minLength: 44)
+                    }
+                    .frame(minHeight: 54)
+                    .padding(.horizontal, 20)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(isCurrent && player.isPlaying ? "暂停" : "播放")\(track.name)")
+            } else {
+                standardRow
+            }
+#else
+            standardRow
+#endif
+        }
+        .overlay(alignment: .trailing) {
+            if presentation == .standard || playlistLayout != nil {
+                actionsMenuButton
+                    .padding(.trailing, actionsTrailingPadding)
+            }
+        }
+        .contentShape(Rectangle())
+        .onHover { hovering in
+            if hovering { hoverState.setHovered(hoverID) }
+            else { hoverState.clearHovered(hoverID) }
+        }
+        .onDisappear { hoverState.clearHovered(hoverID) }
+        .unhighlightedContextMenu { contextMenu }
+        .alert("操作失败", isPresented: $isShowingError) {
+            Button("好", role: .cancel) {}
+        } message: { Text(errorMessage) }
+    }
+
+    @ViewBuilder
+    private var standardRow: some View {
             if let playlistLayout {
                 PlaylistTrackMetadataRow(
                     artworkSeed: track.sourceIdentity,
@@ -85,30 +130,6 @@ struct TrackRow: View {
                     toggleFavorite: toggleFavorite
                 )
             }
-        }
-        .overlay(alignment: .trailing) {
-            if presentation == .standard || playlistLayout != nil {
-                actionsMenuButton
-                    .padding(.trailing, actionsTrailingPadding)
-            }
-        }
-        .contentShape(Rectangle())
-        .onHover { hovering in
-            if hovering {
-                hoverState.setHovered(hoverID)
-            } else {
-                hoverState.clearHovered(hoverID)
-            }
-        }
-        .onDisappear {
-            hoverState.clearHovered(hoverID)
-        }
-        .unhighlightedContextMenu { contextMenu }
-        .alert("操作失败", isPresented: $isShowingError) {
-            Button("好", role: .cancel) {}
-        } message: {
-            Text(errorMessage)
-        }
     }
 
     private var actionsMenuButton: some View {
@@ -216,12 +237,13 @@ struct TrackRow: View {
 
         if track.playbackVariants.count > 1 {
             Menu("使用来源播放") {
-                ForEach(track.playbackVariants) { variant in
+                ForEach(track.playbackVariants, id: \.sourceIdentity) { variant in
                     Button(variant.source.displayName) {
                         let queue = (playbackQueue.isEmpty ? [track] : playbackQueue).map {
                             $0.libraryIdentity == track.libraryIdentity ? variant : $0
                         }
-                        player.play(variant, in: queue, context: modelContext, originTitle: playbackQueueTitle)
+                        player.play(variant, in: queue, context: modelContext, originTitle: playbackQueueTitle,
+                                    preferredSource: variant.source)
                     }
                 }
             }

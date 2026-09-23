@@ -5,14 +5,18 @@ import SwiftData
 enum LocalLibraryIdentityStore {
     /// Display-only albums still need a persistent favorite without inventing a provider ID.
     static func albumRecord(for group: LibraryAlbumGroup, in context: ModelContext) throws -> LocalAlbumRecord {
-        if let record = group.album?.localRecord { return record }
+        if let record = group.album?.identityRecord { return record }
         let key = "library-group:" + group.id
         let descriptor = FetchDescriptor<LocalAlbumRecord>(predicate: #Predicate { $0.matchKey == key })
         if let record = try context.fetch(descriptor).first { return record }
         let record = LocalAlbumRecord(matchKey: key)
+        record.title = group.title
         record.artworkURL = group.artworkURL
         context.insert(record)
-        if let album = group.album { album.localRecord = record }
+        if let album = group.album {
+            if album.modelContext == nil { album.entityRecord = record }
+            else { album.localRecord = record }
+        }
         try context.save()
         return record
     }
@@ -82,6 +86,7 @@ enum LocalLibraryIdentityStore {
             }
         }
         try context.save()
+        try LocalEntityStore.migrate(in: context)
     }
 
     private static func mergedProviderIDs(_ values: [Data?]) -> Data? {

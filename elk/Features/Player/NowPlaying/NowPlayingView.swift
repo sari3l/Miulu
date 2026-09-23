@@ -137,11 +137,6 @@ struct NowPlayingView: View {
             Text(MusicDisplayText.simplified(player.currentTrack?.artistName ?? ""))
                 .font(.title3)
                 .foregroundStyle(.white.opacity(0.8))
-            if !player.sourceCaption.isEmpty {
-                Text(player.sourceCaption)
-                    .font(.caption)
-                    .foregroundStyle(.white.opacity(0.55))
-            }
         }
         .foregroundStyle(.white)
     }

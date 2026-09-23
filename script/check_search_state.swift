@@ -43,7 +43,8 @@ nonisolated struct MusicCatalogService: Sendable {
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
         let state = SearchState(catalog: MusicCatalogService(), defaults: defaults)
-        precondition(state.activeSources.count == 3)
+        precondition(state.activeSources == [.qq, .netease, .joox])
+        precondition(state.activeSource == .qq, "Suggestions use the highest-priority enabled source")
         for number in 1...7 { state.submitSearch("query \(number)") }
         precondition(state.activeRecentQueries == ["query 7", "query 6", "query 5", "query 4", "query 3"])
         state.submitSearch("query 5")
@@ -53,14 +54,15 @@ nonisolated struct MusicCatalogService: Sendable {
         precondition(state.recentResult(for: "query 5")?.id == BestSearchResult.artist(artist).id)
         state.enabledSources = [.netease, .qq]
         await state.refreshRemoteResults()
-        precondition(Set(state.remoteResults.map(\.source)) == [.netease, .qq])
+        precondition(state.remoteResults.map(\.source) == [.qq, .netease])
         state.submitSearch("progressive")
         let progressive = Task { await state.refreshRemoteResults() }
         try await Task.sleep(for: .milliseconds(450))
         precondition(state.remoteResults.map(\.source) == [.netease] && state.isLoading,
                      "Fast sources must render before slow sources finish")
         await progressive.value
-        precondition(state.remoteResults.count == 2 && !state.isLoading)
+        precondition(state.remoteResults.map(\.source) == [.qq, .netease] && !state.isLoading,
+                     "Final source order must not depend on network completion order")
         state.enabledSources = [.qq]
         await state.refreshRemoteResults()
         precondition(state.remoteResults.map(\.source) == [.qq])

@@ -1,12 +1,31 @@
 import Foundation
 import SwiftData
 
-nonisolated enum CatalogSource: String, Codable, CaseIterable, Identifiable, Sendable {
-    case mock
-    case netease
-    case qq
-    case joox
-    case spotify
+nonisolated struct CatalogSource: RawRepresentable, Codable, CaseIterable, Identifiable, Hashable, Sendable {
+    let rawValue: String
+    init?(rawValue: String) {
+        guard !rawValue.isEmpty else { return nil }
+        self.rawValue = rawValue
+    }
+    static let mock = CatalogSource(rawValue: "mock")!
+    static let netease = CatalogSource(rawValue: "netease")!
+    static let qq = CatalogSource(rawValue: "qq")!
+    static let joox = CatalogSource(rawValue: "joox")!
+    static let spotify = CatalogSource(rawValue: "spotify")!
+    static let allCases: [CatalogSource] = [.mock, .netease, .qq, .joox, .spotify]
+
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let raw = try container.decode(String.self)
+        guard let value = Self(rawValue: raw) else {
+            throw DecodingError.dataCorruptedError(in: container, debugDescription: "Empty source ID")
+        }
+        self = value
+    }
+    func encode(to encoder: any Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
 
     var id: String { rawValue }
 
@@ -17,6 +36,7 @@ nonisolated enum CatalogSource: String, Codable, CaseIterable, Identifiable, Sen
         case .qq: "QQ 音乐"
         case .joox: "Joox"
         case .spotify: "Spotify"
+        default: rawValue
         }
     }
 
@@ -27,10 +47,36 @@ nonisolated enum CatalogSource: String, Codable, CaseIterable, Identifiable, Sen
         case .qq: "music.note.tv"
         case .joox: "music.note.list"
         case .spotify: "dot.radiowaves.left.and.right"
+        default: "music.note"
         }
     }
 
-    static let remoteSources: [CatalogSource] = [.netease, .qq, .joox]
+    static var remoteSources: [CatalogSource] {
+        CatalogSourcePriority.ordered([.netease, .qq, .joox], by: { $0 })
+    }
+}
+
+/// Release-owned policy, deliberately absent from user preferences and storage.
+/// Higher weights win among available endpoints; they never require discovering
+/// or persisting an otherwise unknown provider mapping.
+nonisolated enum CatalogSourcePriority {
+    private static let weights: [CatalogSource: Int] = [
+        .qq: 300,
+        .netease: 200,
+        .joox: 100,
+    ]
+
+    static func weight(_ source: CatalogSource) -> Int { weights[source] ?? 0 }
+
+    /// Preserve provider ranking among equal-priority items.
+    static func ordered<Value>(_ values: [Value], by source: (Value) -> CatalogSource) -> [Value] {
+        let priorities = values.map { weight(source($0)) }
+        let indices = values.indices.sorted {
+            if priorities[$0] != priorities[$1] { return priorities[$0] > priorities[$1] }
+            return $0 < $1
+        }
+        return indices.map { values[$0] }
+    }
 }
 
 nonisolated enum PlaylistKind: String, Codable, CaseIterable, Sendable {
@@ -62,6 +108,8 @@ enum ElkSchema {
 
 @Model
 final class Artist {
+    @Transient var entityRecord: LocalArtistRecord?
+    var identityRecord: LocalArtistRecord? { entityRecord ?? localRecord }
     var localRecord: LocalArtistRecord?
     @Attribute(.unique) var localID: UUID
     var sourceRaw: String
@@ -86,7 +134,7 @@ final class Artist {
     /// Resolves artwork for older QQ Music artists that were persisted before
     /// singer artwork URLs were included in catalog snapshots.
     var artworkURL: String? {
-        if let artworkURL = localRecord?.artworkURL { return artworkURL }
+        if let artworkURL = identityRecord?.artworkURL { return artworkURL }
         if let pictureID = pictureID?.trimmingCharacters(in: .whitespacesAndNewlines),
            !pictureID.isEmpty {
             return pictureID
@@ -130,6 +178,8 @@ final class Artist {
 
 @Model
 final class Album {
+    @Transient var entityRecord: LocalAlbumRecord?
+    var identityRecord: LocalAlbumRecord? { entityRecord ?? localRecord }
     var localRecord: LocalAlbumRecord?
     @Attribute(.unique) var localID: UUID
     var sourceRaw: String
@@ -191,6 +241,10 @@ final class Album {
 
 @Model
 final class Track {
+    @Transient var entityRecord: LocalTrackRecord?
+    var identityRecord: LocalTrackRecord? { entityRecord ?? localRecord }
+    /// Delta marker makes interrupted or repeated legacy migration idempotent.
+    var migratedPlayCount: Int = 0
     /// Session-only catalogue metadata for unplayed queue entries. Never stored
     /// in SwiftData; materialization keeps the original artist and album IDs.
     @Transient var pendingCatalogSnapshotData: Data?
@@ -221,7 +275,7 @@ final class Track {
     var album: Album?
     var artists: [Artist] = []
 
-    @Relationship(deleteRule: .cascade, inverse: \PlaylistEntry.track)
+    @Relationship(deleteRule: .nullify, inverse: \PlaylistEntry.track)
     var playlistEntries: [PlaylistEntry] = []
 
     var source: CatalogSource {
@@ -235,25 +289,30 @@ final class Track {
     /// original provider payload or the playback route.
     var displayDuration: TimeInterval {
         if duration.isFinite && duration > 0 { return duration }
-        if let known = localRecord?.variants.first(where: { $0.duration.isFinite && $0.duration > 0 }) {
+        if let known = identityRecord?.variants.first(where: { $0.duration.isFinite && $0.duration > 0 }) {
             return known.duration
         }
-        let references = localRecord?.providerReferencesData.flatMap {
+        let references = identityRecord?.providerReferencesData.flatMap {
             try? JSONDecoder().decode([CatalogTrackReference].self, from: $0)
         } ?? []
         return references.first { $0.duration.isFinite && $0.duration > 0 }?.duration ?? 0
     }
 
     var recordingSources: [CatalogSource] {
-        let references = localRecord?.providerReferencesData.flatMap {
+        if let record = entityRecord {
+            return CatalogSourcePriority.ordered(Array(Set(record.providerReferences.map { $0.id.source })).sorted { $0.rawValue < $1.rawValue }, by: { $0 })
+        }
+        let references = identityRecord?.providerReferencesData.flatMap {
             try? JSONDecoder().decode([CatalogTrackReference].self, from: $0)
         } ?? []
-        return Set([source] + (localRecord?.variants.map(\.source) ?? []) + references.map { $0.id.source })
+        let sources = Set([source] + (identityRecord?.variants.map(\.source) ?? []) + references.map { $0.id.source })
             .sorted { $0.rawValue < $1.rawValue }
+        return CatalogSourcePriority.ordered(sources, by: { $0 })
     }
 
     var isFavorite: Bool {
-        (localRecord?.variants ?? [self]).contains { variant in
+        if let record = entityRecord { return record.isFavorite }
+        return (localRecord?.variants ?? [self]).contains { variant in
             variant.playlistEntries.contains {
                 $0.playlist?.kind == .favorites && $0.playlist?.ownership == .local
             }
@@ -268,7 +327,7 @@ final class Track {
     }
 
     var coverSeed: String { album?.name ?? name }
-    var coverURL: String? { localRecord?.artworkURL ?? pictureID ?? album?.localRecord?.artworkURL ?? album?.pictureID }
+    var coverURL: String? { identityRecord?.artworkURL ?? pictureID ?? album?.identityRecord?.artworkURL ?? album?.pictureID }
 
     init(
         localID: UUID = UUID(),
@@ -380,7 +439,7 @@ final class Playlist {
         }
     }
 
-    var orderedTracks: [Track] { orderedEntries.compactMap(\.track) }
+    var orderedTracks: [Track] { orderedEntries.compactMap(\.resolvedTrack) }
     var coverSeed: String { name }
 
     init(
@@ -422,6 +481,10 @@ final class Playlist {
 
 @Model
 final class PlaylistEntry {
+    var record: LocalTrackRecord?
+    /// Remote playlist mutations retain the exact provider endpoint, separately
+    /// from the entity used for membership and playback.
+    var providerReferenceData: Data?
     /// Aggregated listens for a recently played recording. Zero migrates legacy history.
     var recentPlayCount: Int = 0
     @Attribute(.unique) var localID: UUID
@@ -447,7 +510,23 @@ final class PlaylistEntry {
         self.lastPlayedAt = lastPlayedAt
         self.remoteEntryID = remoteEntryID
         self.playlist = playlist
-        self.track = track
+        self.record = track?.identityRecord
+        self.track = track?.entityRecord == nil ? track : nil
+        if let track, playlist?.ownership == .account {
+            self.providerReferenceData = try? JSONEncoder().encode(track.providerReference)
+        }
+    }
+
+    var resolvedTrack: Track? {
+        guard let record, !record.title.isEmpty || track == nil else { return track }
+        let reference = providerReferenceData.flatMap { try? JSONDecoder().decode(CatalogTrackReference.self, from: $0) }
+        return record.projection(reference: reference)
+    }
+
+    func bind(_ value: Track) {
+        record = value.identityRecord
+        track = value.entityRecord == nil ? value : nil
+        providerReferenceData = playlist?.ownership == .account ? try? JSONEncoder().encode(value.providerReference) : nil
     }
 }
 

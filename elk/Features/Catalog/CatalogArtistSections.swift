@@ -32,6 +32,16 @@ struct ArtistHeroHeader: View {
     }
 
     var body: some View {
+        Group {
+#if os(iOS)
+            IOSMusicDetailHero(artwork: preferredArtworkURL ?? artworkURL, seed: artworkSeed,
+                               isArtist: true, canPlay: !tracks.isEmpty || !remoteTracks.isEmpty,
+                               play: play) {
+                Text(MusicDisplayText.simplified(name))
+                    .font(.largeTitle.bold())
+                    .accessibilityAddTraits(.isHeader)
+            }
+#else
         ZStack(alignment: .bottomLeading) {
             ArtworkView(
                 seed: artworkSeed,
@@ -70,6 +80,8 @@ struct ArtistHeroHeader: View {
                 }
             }
             .padding(24)
+        }
+#endif
         }
         .accessibilityElement(children: .contain)
         .task(id: artworkLookup) {
@@ -172,6 +184,31 @@ struct ArtistLatestReleaseSection: View {
 
     var body: some View {
         Group {
+#if os(iOS)
+            VStack(alignment: .leading, spacing: 26) {
+                if let album = latestAlbum {
+                    NavigationLink(value: Route.catalogAlbum(album)) {
+                        HStack(spacing: 14) {
+                            ArtworkView(seed: album.providerID, url: album.artworkURL,
+                                        cornerRadius: 8, showsNote: false, targetSize: 200)
+                                .frame(width: 88, height: 88)
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text(album.releaseDate?.formatted(.dateTime.year().month().day().locale(Locale(identifier: "zh_Hans_CN"))) ?? "近期专辑")
+                                    .font(.caption).foregroundStyle(.secondary)
+                                Text(MusicDisplayText.simplified(album.title)).font(.headline).lineLimit(2)
+                                Text(MusicDisplayText.simplified(album.artistNames.joined(separator: " / ")))
+                                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                            Spacer(minLength: 0)
+                        }
+                        .padding(12)
+                        .background(.white.opacity(0.10), in: .rect(cornerRadius: 18))
+                    }
+                    .buttonStyle(.plain)
+                }
+                ranking
+            }
+#else
             if usesWideLayout {
                 HStack(alignment: .top, spacing: 28) {
                     if let album = latestAlbum { releaseCard(album).frame(width: 350) }
@@ -183,6 +220,7 @@ struct ArtistLatestReleaseSection: View {
                     ranking
                 }
             }
+#endif
         }
         .padding(.horizontal, 20)
         .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)

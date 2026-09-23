@@ -3,20 +3,23 @@ import SwiftUI
 struct SearchLandingView: View {
     let source: CatalogSource
     @Environment(SearchState.self) private var search
+    @Environment(\.appTheme) private var appTheme
+    @Environment(\.colorScheme) private var colorScheme
     @State private var categories: [SearchBrowseCategory] = []
     @State private var isLoading = true
     @State private var errorMessage: String?
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 32) {
+            VStack(alignment: .leading, spacing: sectionSpacing) {
                 VStack(alignment: .leading, spacing: 16) {
                     HStack {
                         Text("最近搜索").font(.title2.bold())
                         Spacer()
                         if !search.activeRecentQueries.isEmpty {
                             Button("清除", action: search.clearRecentSearches)
-                                .buttonStyle(.plain).foregroundStyle(.tint)
+                                .buttonStyle(.plain)
+                                .foregroundStyle(appTheme.accentText(in: colorScheme))
                                 .accessibilityLabel("清除最近搜索")
                         }
                     }
@@ -60,7 +63,7 @@ struct SearchLandingView: View {
                         Text("\(source.displayName)暂未提供可浏览的类别")
                             .foregroundStyle(.secondary).padding(.vertical, 24)
                     } else {
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 190, maximum: 300), spacing: 20)], spacing: 18) {
+                        SearchBrowseGrid(minimumCardWidth: 190, maximumCardWidth: 300) {
                             ForEach(categories) { category in
                                 NavigationLink(value: Route.searchCategory(category)) {
                                     SearchCategoryCard(category: category)
@@ -69,9 +72,18 @@ struct SearchLandingView: View {
                         }
                     }
                 }
-            }.padding(24)
+            }
+            .padding(SearchBrowseGridMetrics.pageInset)
         }
         .task(id: source) { await load() }
+    }
+
+    private var sectionSpacing: CGFloat {
+#if os(iOS)
+        24
+#else
+        32
+#endif
     }
 
     private func load() async {
@@ -96,6 +108,15 @@ private struct SearchCategoryCard: View {
     let category: SearchBrowseCategory
 
     private var colors: [String] {
+#if os(iOS)
+        switch category.group {
+        case "语种": ["466D8C", "2C455D"]
+        case "风格", "流派": ["7B679E", "494061"]
+        case "场景": ["428078", "2C515C"]
+        case "情感", "心情": ["5879A9", "354866"]
+        default: ["AC7960", "68493E"]
+        }
+#else
         switch category.group {
         case "语种": ["EC547D", "B33261"]
         case "风格", "流派": ["8470CB", "544297"]
@@ -103,6 +124,7 @@ private struct SearchCategoryCard: View {
         case "情感", "心情": ["6090CE", "435A98"]
         default: ["CA8664", "96544A"]
         }
+#endif
     }
 
     var body: some View {
@@ -121,7 +143,7 @@ struct SearchCategoryView: View {
 
     var body: some View {
         ScrollView {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 180, maximum: 260), spacing: 20)], spacing: 24) {
+            SearchBrowseGrid(minimumCardWidth: 180, maximumCardWidth: 260, desktopRowSpacing: 24) {
                 ForEach(playlists) { playlist in
                     NavigationLink(value: Route.searchPlaylist(playlist)) {
                         VStack(alignment: .leading, spacing: 8) {
@@ -132,7 +154,7 @@ struct SearchCategoryView: View {
                         }
                     }.buttonStyle(.plain)
                 }
-            }.padding(24)
+            }.padding(SearchBrowseGridMetrics.pageInset)
             if let errorMessage {
                 VStack(spacing: 12) {
                     Text(errorMessage).foregroundStyle(.secondary)
@@ -168,5 +190,62 @@ struct SearchCategoryView: View {
             guard !Task.isCancelled else { return }
             errorMessage = error.localizedDescription
         }
+    }
+}
+
+private enum SearchBrowseGridMetrics {
+    static var pageInset: CGFloat {
+#if os(iOS)
+        20
+#else
+        24
+#endif
+    }
+}
+
+/// Phone categories and their playlist destinations share the same two-column
+/// rhythm. Accessibility sizes use one column to keep titles readable.
+private struct SearchBrowseGrid<Content: View>: View {
+    let minimumCardWidth: CGFloat
+    let maximumCardWidth: CGFloat
+    var desktopRowSpacing: CGFloat = 18
+    @ViewBuilder let content: Content
+#if os(iOS)
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+#endif
+
+    var body: some View {
+        LazyVGrid(columns: columns, alignment: .leading, spacing: rowSpacing) {
+            content
+        }
+    }
+
+    private var rowSpacing: CGFloat {
+#if os(iOS)
+        spacing
+#else
+        desktopRowSpacing
+#endif
+    }
+
+    private var columns: [GridItem] {
+#if os(iOS)
+        if horizontalSizeClass == .compact {
+            return Array(
+                repeating: GridItem(.flexible(minimum: 0), spacing: spacing),
+                count: dynamicTypeSize.isAccessibilitySize ? 1 : 2
+            )
+        }
+#endif
+        return [GridItem(.adaptive(minimum: minimumCardWidth, maximum: maximumCardWidth), spacing: spacing)]
+    }
+
+    private var spacing: CGFloat {
+#if os(iOS)
+        12
+#else
+        20
+#endif
     }
 }

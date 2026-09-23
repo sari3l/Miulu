@@ -12,21 +12,28 @@ nonisolated struct PlaybackResolutionPlan: Sendable {
 
     enum Step: Sendable {
         case attempt(Attempt)
-        case discover([CatalogSource])
+        case discover(CatalogSource)
     }
 
     let recording: MusicTrackSnapshot
     private let officialSources: [CatalogSource]
+    private let preferredSource: CatalogSource?
+    private let availableSources: Set<CatalogSource>
+    private(set) var discoveredReferences: [CatalogTrackReference] = []
     private var official: [Attempt] = []
     private var unlock: [Attempt] = []
     private var undiscoveredSources: [CatalogSource] = []
     private var endpoints = Set<String>()
     private(set) var didAttemptUnlock = false
 
-    init(recording: MusicTrackSnapshot, officialSources: [CatalogSource], cachedURL: URL? = nil) {
+    init(recording: MusicTrackSnapshot, officialSources: [CatalogSource], cachedURL: URL? = nil,
+         preferredSource: CatalogSource? = nil, availableSources: [CatalogSource] = CatalogSource.remoteSources) {
         self.recording = recording
-        self.officialSources = officialSources
-        if recording.source == .mock {
+        self.preferredSource = preferredSource
+        self.availableSources = Set(availableSources)
+        self.officialSources = CatalogSourcePriority.ordered(
+            UnifiedCatalogIdentity.unique(officialSources.filter { availableSources.contains($0) }, by: \.self), by: { $0 })
+        if recording.source == .mock, recording.hasPrimaryProvider != false {
             if let reference = recording.providerReferences.first {
                 official = [Attempt(request: CatalogPlaybackRequest(recording: recording, reference: reference),
                                     query: UnblockQuery(recording: recording, reference: reference),
@@ -36,7 +43,7 @@ nonisolated struct PlaybackResolutionPlan: Sendable {
         }
         append(recording.providerReferences)
         let knownSources = Set(recording.providerReferences.map { $0.id.source })
-        undiscoveredSources = officialSources.filter { !knownSources.contains($0) }
+        undiscoveredSources = self.officialSources.filter { !knownSources.contains($0) }
     }
 
     var hasRemainingSteps: Bool { !official.isEmpty || !undiscoveredSources.isEmpty || !unlock.isEmpty }
@@ -44,9 +51,9 @@ nonisolated struct PlaybackResolutionPlan: Sendable {
     mutating func next() -> Step? {
         if !official.isEmpty { return .attempt(official.removeFirst()) }
         if !undiscoveredSources.isEmpty {
-            let sources = undiscoveredSources
-            undiscoveredSources = []
-            return .discover(sources)
+            // Resolve one missing source, then try its endpoints before looking
+            // anywhere else. Successful playback leaves the other sources alone.
+            return .discover(undiscoveredSources.removeFirst())
         }
         if !unlock.isEmpty {
             didAttemptUnlock = true
@@ -61,12 +68,13 @@ nonisolated struct PlaybackResolutionPlan: Sendable {
         let values = [recording] + candidates
         guard let group = UnifiedCatalogIdentity.recordingGroups(values).first(where: { $0.contains(0) }) else { return }
         for index in group where index != 0 {
+            discoveredReferences = UnifiedCatalogIdentity.unique(discoveredReferences + values[index].providerReferences, by: \.searchID)
             append(values[index].providerReferences)
         }
     }
 
     private mutating func append(_ references: [CatalogTrackReference]) {
-        for reference in references where !reference.playbackID.isEmpty {
+        for reference in references where !reference.playbackID.isEmpty && availableSources.contains(reference.id.source) {
             guard endpoints.insert(reference.searchID).inserted else { continue }
             let request = CatalogPlaybackRequest(recording: recording, reference: reference)
             let query = UnblockQuery(recording: recording, reference: reference)
@@ -77,6 +85,17 @@ nonisolated struct PlaybackResolutionPlan: Sendable {
                 unlock.append(Attempt(request: request, query: query, route: .unlock, cachedURL: nil))
             }
         }
+        official = prioritized(official)
+        unlock = prioritized(unlock)
+    }
+
+    private func prioritized(_ attempts: [Attempt]) -> [Attempt] {
+        let ordered = CatalogSourcePriority.ordered(attempts, by: { $0.request.source })
+        guard let preferredSource else { return ordered }
+        // The existing source menu selects this playback only, never changes
+        // the release policy or persists a user-configurable priority.
+        return ordered.filter { $0.request.source == preferredSource }
+            + ordered.filter { $0.request.source != preferredSource }
     }
 }
 

@@ -7,13 +7,17 @@ struct RemoteTrackRow: View {
     let playbackQueueTitle: String?
     let presentation: TrackRowPresentation
     let showsBottomSeparator: Bool
+    let originRemotePlaylistID: String?
+    let recordsSearchHistory: Bool
+    let albumTrackNumber: Int?
+    let originCatalogAlbumID: CatalogEntityID?
 
     @Environment(SearchState.self) private var search
     @Environment(PlayerController.self) private var player
     @Environment(LibraryCollectionStore.self) private var library
     @State private var isHovering = false
     @Environment(\.modelContext) private var modelContext
-    @Query private var importedTracks: [Track]
+    @Environment(\.catalogLibraryMetadata) private var metadata
     @Query(sort: \Playlist.name) private var playlists: [Playlist]
     @State private var isShowingError = false
     @State private var errorMessage = ""
@@ -25,20 +29,21 @@ struct RemoteTrackRow: View {
         playbackQueue: [MusicTrackSnapshot] = [],
         playbackQueueTitle: String? = nil,
         presentation: TrackRowPresentation = .standard,
-        showsBottomSeparator: Bool = false
+        showsBottomSeparator: Bool = false,
+        originRemotePlaylistID: String? = nil,
+        recordsSearchHistory: Bool = true,
+        albumTrackNumber: Int? = nil,
+        originCatalogAlbumID: CatalogEntityID? = nil
     ) {
         self.result = result
         self.playbackQueue = playbackQueue
         self.playbackQueueTitle = playbackQueueTitle
         self.presentation = presentation
         self.showsBottomSeparator = showsBottomSeparator
-        let sourceRaw = result.source.rawValue
-        let playbackID = result.playbackID
-        _importedTracks = Query(
-            filter: #Predicate<Track> {
-                $0.sourceRaw == sourceRaw && $0.playbackID == playbackID
-            }
-        )
+        self.originRemotePlaylistID = originRemotePlaylistID
+        self.recordsSearchHistory = recordsSearchHistory
+        self.albumTrackNumber = albumTrackNumber
+        self.originCatalogAlbumID = originCatalogAlbumID
     }
 
     var body: some View {
@@ -62,6 +67,9 @@ struct RemoteTrackRow: View {
                     actionsMenuButton
                 }
             } else {
+#if os(iOS)
+                mobileRow
+#else
                 TrackMetadataRow(
                     artworkSeed: result.id,
                     artworkURL: result.artworkReference,
@@ -69,7 +77,7 @@ struct RemoteTrackRow: View {
                     artistName: MusicDisplayText.simplified(result.artistName),
                     albumName: MusicDisplayText.simplified(result.album),
                     duration: result.displayDuration,
-                    isFavorite: importedTrack?.isFavorite == true,
+                    isFavorite: metadata.isFavorite(.track(result)),
                     isCurrent: isCurrent,
                     isPlaying: isCurrent && player.isPlaying,
                     isHovering: isHovering,
@@ -79,13 +87,16 @@ struct RemoteTrackRow: View {
                     togglePlayback: togglePlayback,
                     toggleFavorite: toggleFavorite
                 )
+#endif
             }
         }
         .overlay(alignment: .trailing) {
+#if !os(iOS)
             if presentation == .standard {
                 actionsMenuButton
                     .padding(.trailing, 8)
             }
+#endif
         }
         .contentShape(Rectangle())
         .onHover { isHovering = $0 }
@@ -98,6 +109,51 @@ struct RemoteTrackRow: View {
         }
     }
 
+#if os(iOS)
+    private var mobileRow: some View {
+        HStack(spacing: 8) {
+            Button(action: togglePlayback) {
+                HStack(spacing: 14) {
+                    if let albumTrackNumber {
+                        Text("\(albumTrackNumber)")
+                            .font(.body.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .frame(width: 24)
+                    } else {
+                    ArtworkView(
+                        seed: result.id,
+                        url: result.artworkReference,
+                        cornerRadius: 5,
+                        targetSize: 56
+                    )
+                    .frame(width: 56, height: 56)
+                    }
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(MusicDisplayText.simplified(result.title))
+                            .font(.body)
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        if albumTrackNumber == nil {
+                        Text("歌曲 · \(MusicDisplayText.simplified(result.artistName))")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("\(isCurrent && player.isPlaying ? "暂停" : "播放")\(result.title)")
+            .accessibilityValue(result.artistName)
+
+            actionsMenuButton
+        }
+        .padding(.vertical, 10)
+    }
+#endif
+
     private var actionsMenuButton: some View {
         Menu {
             contextMenu
@@ -105,7 +161,7 @@ struct RemoteTrackRow: View {
             Image(systemName: "ellipsis")
                 .font(.body.weight(.semibold))
                 .foregroundStyle(.primary)
-                .frame(width: 28, height: 28)
+                .frame(width: actionTargetSize, height: actionTargetSize)
                 .contentShape(Rectangle())
         }
         .menuStyle(.borderlessButton)
@@ -121,6 +177,14 @@ struct RemoteTrackRow: View {
         .help("更多歌曲操作")
         .accessibilityLabel("更多歌曲操作")
         .accessibilityValue(result.title)
+    }
+
+    private var actionTargetSize: CGFloat {
+#if os(iOS)
+        44
+#else
+        28
+#endif
     }
 
     private var addMenuButton: some View {
@@ -177,8 +241,8 @@ struct RemoteTrackRow: View {
 
         Button(action: toggleFavorite) {
             Label(
-                importedTrack?.isFavorite == true ? "取消喜欢" : "喜欢",
-                systemImage: importedTrack?.isFavorite == true ? "heart.slash" : "heart"
+                metadata.isFavorite(.track(result)) ? "取消喜欢" : "喜欢",
+                systemImage: metadata.isFavorite(.track(result)) ? "heart.slash" : "heart"
             )
         }
 
@@ -203,33 +267,32 @@ struct RemoteTrackRow: View {
         }
     }
 
-    private var importedTrack: Track? {
-        importedTracks.first
-    }
-
     private var isCurrent: Bool {
         player.currentTrack?.source == result.source
             && player.currentTrack?.playbackID == result.playbackID
     }
 
     private var addDestinations: [Playlist] {
-        if let importedTrack {
-            return library.eligibleDestinations(
-                for: importedTrack,
-                playlists: playlists
-            )
-        }
-
         return playlists.filter { playlist in
             playlist.canAddTracks
                 && playlist.kind == .playlist
                 && (playlist.ownership == .local || playlist.source == result.source)
+                && !playlist.entries.contains { entry in
+                    if playlist.ownership == .local, let record = entry.record {
+                        return result.providerReferences.contains {
+                            metadata.identities[$0.searchID] == record.localID.uuidString
+                        }
+                    }
+                    return entry.resolvedTrack?.sourceIdentity == "\(result.source.rawValue):\(result.playbackID)"
+                }
         }
     }
 
     private func play() {
-        search.recordRecentResult(.track(result))
-        player.playCatalog(result, in: playbackQueue, context: modelContext, originTitle: playbackQueueTitle)
+        if recordsSearchHistory { search.recordRecentResult(.track(result)) }
+        player.playCatalog(result, in: playbackQueue, context: modelContext,
+                           originRemotePlaylistID: originRemotePlaylistID,
+                           originCatalogAlbumID: originCatalogAlbumID, originTitle: playbackQueueTitle)
     }
 
     private func togglePlayback() {

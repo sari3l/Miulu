@@ -3,6 +3,7 @@ struct CatalogAlbumDetailView: View {
     let album: MusicAlbumSnapshot
 
     @Environment(SearchState.self) private var search
+    @Environment(\.recordsCatalogSearchHistory) private var recordsSearchHistory
     @State private var tracks: [MusicTrackSnapshot] = []
     @State private var detailPageTrackIDs: Set<MusicTrackSnapshot.ID> = []
     @State private var nextPage = 1
@@ -33,14 +34,23 @@ struct CatalogAlbumDetailView: View {
                 .listRowSeparator(.hidden)
                 .listRowBackground(Color.clear)
 
+#if !os(iOS)
             if !tracks.isEmpty {
                 PlaylistTrackColumnHeader(layout: layout)
                     .listRowInsets(EdgeInsets())
                     .listRowSeparator(.hidden)
                     .listRowBackground(Color.clear)
             }
+#endif
 
-            ForEach(tracks) { track in
+            ForEach(Array(tracks.enumerated()), id: \.element.id) { index, track in
+#if os(iOS)
+                RemoteTrackRow(result: track, playbackQueue: tracks, playbackQueueTitle: album.title,
+                               recordsSearchHistory: false, albumTrackNumber: index + 1,
+                               originCatalogAlbumID: album.id)
+                    .listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 20))
+                    .listRowBackground(Color.clear)
+#else
                 CatalogAlbumTrackRow(
                     track: track,
                     playbackQueue: tracks,
@@ -49,6 +59,7 @@ struct CatalogAlbumDetailView: View {
                 )
                 .listRowInsets(EdgeInsets())
                 .listRowBackground(Color.clear)
+#endif
             }
 
             if isLoading, tracks.isEmpty {
@@ -127,7 +138,7 @@ struct CatalogAlbumDetailView: View {
             }
         }
         .catalogLibraryMetadata()
-        .navigationTitle(MusicDisplayText.simplified(album.title))
+        .musicDetailStyle(title: album.title, artwork: album.artworkURL)
             .toolbar {
 #if os(macOS)
                 ToolbarSpacer(.flexible, placement: .principal)
@@ -139,7 +150,7 @@ struct CatalogAlbumDetailView: View {
                 }
             }
         .task(id: album.id) {
-            search.recordRecentResult(.album(album))
+            if recordsSearchHistory { search.recordRecentResult(.album(album)) }
             await reload()
         }
         .onDisappear {

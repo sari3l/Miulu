@@ -16,7 +16,7 @@ xcrun swiftc -parse-as-library \
     -o "$probe_dir/check-carplay"
 "$probe_dir/check-carplay"
 python3 - "$project_root" "${1:-}" <<'PY'
-import pathlib, plistlib, sys
+import pathlib, plistlib, subprocess, sys
 root = pathlib.Path(sys.argv[1])
 info = root / 'Configuration/Info-iOS.plist'
 if sys.argv[2]:
@@ -30,4 +30,16 @@ assert 'audio' in plist['UIBackgroundModes']
 with (root / 'Configuration/CarPlay.entitlements').open('rb') as f:
     assert plistlib.load(f)['com.apple.developer.carplay-audio'] is True
 print('PASS: CarPlay scene registration and audio entitlement:', info)
+if sys.argv[2] and 'iPhoneOS' in plist.get('CFBundleSupportedPlatforms', []):
+    app = pathlib.Path(sys.argv[2])
+    signed = subprocess.run(['codesign', '-d', '--entitlements', ':-', str(app)],
+                            check=True, capture_output=True)
+    entitlement = 'com.apple.developer.carplay-audio'
+    assert plistlib.loads(signed.stdout).get(entitlement) is True, \
+        'The signed iPhone app is missing CarPlay audio; check SDK-specific CODE_SIGN_ENTITLEMENTS overrides'
+    profile = subprocess.run(['security', 'cms', '-D', '-i', str(app / 'embedded.mobileprovision')],
+                             check=True, capture_output=True)
+    assert plistlib.loads(profile.stdout)['Entitlements'].get(entitlement) is True, \
+        'The provisioning profile does not grant CarPlay audio'
+    print('PASS: CarPlay audio is present in both the signed iPhone app and its provisioning profile')
 PY

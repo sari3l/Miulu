@@ -1,6 +1,7 @@
 import AVFoundation
 import Foundation
 import Observation
+import OSLog
 import SwiftData
 
 enum RepeatMode: String, CaseIterable {
@@ -133,7 +134,13 @@ final class PlayerController {
     var nowPlayingPanel: PlayerInspector? = nil
     var isResolving = false
     var playbackProvenance: String?
-    var playbackError: String?
+    var playbackError: String? {
+        didSet {
+            guard let playbackError, playbackError != oldValue else { return }
+            Logger(subsystem: Bundle.main.bundleIdentifier ?? "elk", category: "Playback")
+                .error("Playback failed: \(playbackError, privacy: .private)")
+        }
+    }
     var activePlaybackRoute: PlaybackRoute?
     var actualBitrate: Int?
     var activeStreamSize: Int64?
@@ -210,6 +217,12 @@ final class PlayerController {
                 if seconds.isFinite {
                     self.currentTime = seconds
                     self.updateActiveLyricsLine(at: seconds)
+                    // KVO may settle after an AVPlayer status transition. Confirm
+                    // actual advancing playback as well, once per occurrence.
+                    if seconds > 0, self.engine.timeControlStatus == .playing,
+                       let track = self.currentTrack {
+                        self.recordRecentIfNeeded(track, generation: self.resolveGeneration)
+                    }
                 }
                 let itemSeconds = currentItem.duration.seconds
                 if itemSeconds.isFinite, itemSeconds > 0 {
@@ -401,13 +414,6 @@ final class PlayerController {
         return min(max(currentTime / duration, 0), 1)
     }
 
-    var sourceCaption: String {
-        if isResolving { return "正在准备音源…" }
-        if let playbackError { return playbackError }
-        if let playbackProvenance { return playbackProvenance }
-        return ""
-    }
-
     /// Catalogue results are a session queue, not a bulk library import. Keep
     /// endpoints in memory and materialize only the recording being played.
     func playCatalog(
@@ -434,7 +440,11 @@ final class PlayerController {
                 guard !Task.isCancelled else { return }
                 queue.append(CatalogSearchImporter.transientTrack(from: snapshot))
             }
-            guard let track = queue.first(where: { $0.sourceIdentity == "\(selected.source.rawValue):\(selected.playbackID)" }) else { return }
+            // The preferred provider may differ from the clicked snapshot.
+            guard let selectedIndex = resolved.firstIndex(where: {
+                $0.providerReferences.contains { $0.searchID == selected.id }
+            }) else { return }
+            let track = queue[selectedIndex]
             catalogQueueTask = nil
             play(track, in: queue, context: context, originRemotePlaylistID: originRemotePlaylistID,
                  originCatalogAlbumID: originCatalogAlbumID, originTitle: originTitle)
@@ -449,7 +459,8 @@ final class PlayerController {
         originRemotePlaylistID: String? = nil,
         originAlbum: Album? = nil,
         originCatalogAlbumID: CatalogEntityID? = nil,
-        originTitle: String? = nil
+        originTitle: String? = nil,
+        preferredSource: CatalogSource? = nil
     ) {
         catalogQueueTask?.cancel()
         catalogQueueTask = nil
@@ -469,7 +480,7 @@ final class PlayerController {
                 catalogAlbumID: originCatalogAlbumID,
                 title: resolvedOriginTitle
             )
-            startPlayback()
+            startPlayback(preferredSource: preferredSource)
             refreshAutoplayQueueIfEnabled()
             return
         }
@@ -488,7 +499,7 @@ final class PlayerController {
             catalogAlbumID: originCatalogAlbumID,
             title: resolvedOriginTitle
         )
-        startPlayback()
+        startPlayback(preferredSource: preferredSource)
         refreshAutoplayQueueIfEnabled()
     }
 
@@ -623,7 +634,9 @@ final class PlayerController {
 
     func resume() {
         guard currentTrack != nil, !isPlaying else { return }
-        if engine.currentItem == nil {
+        // A terminal failure can leave an unusable AVPlayerItem attached.
+        // Resolve a fresh stream when retrying instead of replaying that item.
+        if engine.currentItem == nil || playbackError != nil {
             startPlayback()
         } else {
             playEngine()
@@ -732,7 +745,7 @@ final class PlayerController {
         modelContext = context
     }
 
-    private func startPlayback() {
+    private func startPlayback(preferredSource: CatalogSource? = nil) {
         guard var track = currentTrack else { return }
         cancelQualitySwitch()
         resolveTask?.cancel()
@@ -776,7 +789,9 @@ final class PlayerController {
             officialSources: catalog.registry.catalogSources.filter {
                 catalog.registry.officialPlaybackService(for: $0) != nil
             },
-            cachedURL: track.source == .mock ? track.streamURL.flatMap(URL.init(string:)) : nil
+            cachedURL: track.source == .mock ? track.streamURL.flatMap(URL.init(string:)) : nil,
+            preferredSource: preferredSource,
+            availableSources: catalog.registry.catalogSources
         )
         activeAttempt = nil
         activeResolutionPlan = nil
@@ -787,8 +802,13 @@ final class PlayerController {
         guard recentRecordedGeneration != generation,
               let modelContext
         else { return }
-        recentRecordedGeneration = generation
-        _ = try? library.recordRecent(track, in: modelContext)
+        do {
+            _ = try library.recordRecent(track, in: modelContext)
+            recentRecordedGeneration = generation
+        } catch {
+            Logger(subsystem: Bundle.main.bundleIdentifier ?? "elk", category: "PlaybackHistory")
+                .error("Unable to save playback history: \(error.localizedDescription)")
+        }
     }
 
     private func refreshAutoplayQueueIfEnabled() {
@@ -912,15 +932,15 @@ final class PlayerController {
         excluding excludedIdentities: Set<String>,
         in context: ModelContext
     ) throws -> [Track] {
-        var descriptor = FetchDescriptor<Track>(
-            predicate: #Predicate { $0.isInLibrary == true },
-            sortBy: [SortDescriptor(\Track.addedAt, order: .reverse)]
+        var descriptor = FetchDescriptor<LocalTrackRecord>(
+            sortBy: [SortDescriptor(\LocalTrackRecord.addedAt, order: .reverse)]
         )
         descriptor.fetchLimit = 200
         let seedArtists = Set(seedTrack.artistNames.map(normalizedRecommendationTerm))
         let seedGenre = normalizedRecommendationTerm(seedTrack.genreName)
 
         return try context.fetch(descriptor)
+            .filter(\.isInLibrary).map { $0.projection() }
             .filter { !excludedIdentities.contains($0.sourceIdentity) }
             .sorted { lhs, rhs in
                 let lhsScore = recommendationScore(
@@ -1113,8 +1133,8 @@ final class PlayerController {
         while let step = plan.next() {
             guard !Task.isCancelled, generation == resolveGeneration else { return }
             switch step {
-            case .discover(let sources):
-                let candidates = await catalog.playbackCandidates(for: plan.recording, sources: sources)
+            case .discover(let source):
+                let candidates = await catalog.playbackCandidates(for: plan.recording, source: source)
                 guard !Task.isCancelled, generation == resolveGeneration else { return }
                 // Matching is value-only work; keep it off the UI actor.
                 plan = await Task.detached(priority: .userInitiated) { [plan] in
@@ -1122,6 +1142,11 @@ final class PlayerController {
                     plan.includeDiscovered(candidates)
                     return plan
                 }.value
+                guard !Task.isCancelled, generation == resolveGeneration else { return }
+                if let record = currentTrack?.identityRecord, let context = modelContext {
+                    try? LocalEntityStore.link(plan.discoveredReferences, to: record)
+                    try? context.save()
+                }
             case .attempt(let attempt):
                 do {
                     let candidate = try await resolveCandidate(
@@ -1189,7 +1214,7 @@ final class PlayerController {
         switch route {
         case .official:
             switch request.source {
-            case .netease, .qq:
+            case let source where source != .mock:
                 return PlaybackCandidate(
                     url: try await catalog.streamURL(for: request),
                     provenance: request.source.displayName,
@@ -1208,7 +1233,7 @@ final class PlayerController {
                     actualBitrate: nil,
                     streamSize: nil
                 )
-            case .joox, .spotify:
+            default:
                 throw PlaybackRouteError(sourceName: route.displayName)
             }
         case .unlock:

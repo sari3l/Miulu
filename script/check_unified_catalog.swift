@@ -31,7 +31,7 @@ enum Route { case artist(UUID), catalogArtist(MusicArtistSnapshot) }
         let merged = UnifiedCatalogIdentity.tracks([netease, compilation, qq, live, remix, cover, unknownDuration, longVersion])
         precondition(merged.count == 6, "One recording across compilations/sources; versions and covers stay distinct")
         precondition(merged[0].providerReferences.count == 3)
-        precondition(merged[0].source == .netease && merged[0].albumSnapshot?.source == .netease)
+        precondition(merged[0].source == .qq && merged[0].albumSnapshot?.source == .qq)
         precondition(Set(merged[0].providerReferences.map(\.searchID)) == [netease.id, compilation.id, qq.id])
         let coco = song(.qq, "alias", artists: ["CoCo李玟", "周杰伦"], duration: 191)
         let aliasMatch = UnifiedCatalogIdentity.tracks([netease, coco])
@@ -40,10 +40,17 @@ enum Route { case artist(UUID), catalogArtist(MusicArtistSnapshot) }
                      "A Latin prefix alone must not establish an alias without the same album")
         let artists = UnifiedCatalogIdentity.artists(netease.artistSnapshots + qq.artistSnapshots, recordings: merged)
         precondition(artists.count == 2 && artists.allSatisfy { $0.providerIDs.count == 2 })
+        precondition(artists.allSatisfy { $0.source == .qq }, "Artist metadata follows source priority without losing mappings")
         let ambiguous = MusicArtistSnapshot(source: .joox, providerID: "unrelated", name: "周杰伦")
         precondition(UnifiedCatalogIdentity.artists(artists + [ambiguous], recordings: merged).count == 3,
                      "An equal artist name without recording evidence must not merge")
         let album = qq.albumSnapshot!
+        let albumIDs = [netease.albumSnapshot!.id, album.id]
+        let albumMappings = Dictionary(uniqueKeysWithValues: albumIDs.map { (UnifiedCatalogIdentity.key($0), "saved-album") })
+        let linkedAlbums = UnifiedCatalogIdentity.albums([netease.albumSnapshot!, album], knownIdentities: albumMappings)
+        precondition(linkedAlbums.count == 1 && linkedAlbums[0].id == album.id && Set(linkedAlbums[0].providerIDs) == Set(albumIDs))
+        precondition(UnifiedCatalogIdentity.albums([netease.albumSnapshot!, album]).count == 2,
+                     "Priority alone must not create an album association")
         let decoded = try JSONDecoder().decode(MusicAlbumSnapshot.self, from: JSONEncoder().encode(album))
         precondition(decoded.id.source == .qq && decoded.providerID == album.providerID,
                      "Album navigation/history must retain its source and provider ID")
@@ -63,15 +70,15 @@ enum Route { case artist(UUID), catalogArtist(MusicArtistSnapshot) }
         let selected = try CatalogSearchImporter.materialize(CatalogSearchImporter.transientTrack(from: merged[0]), in: context)
         try context.save()
         let after = try context.fetchCount(FetchDescriptor<Track>())
-        precondition(after == 1)
-        let references = try JSONDecoder().decode([CatalogTrackReference].self, from: selected.localRecord!.providerReferencesData!)
+        precondition(after == 0, "Provider models remain transient; only the local entity is persisted")
+        let references = try JSONDecoder().decode([CatalogTrackReference].self, from: selected.identityRecord!.providerReferencesData!)
         precondition(references.count == 3, "Persist one entity with all endpoint IDs, not three full tracks")
-        let selectedQQ = try CatalogSearchImporter.track(from: qq, in: context)
-        precondition(selectedQQ.localRecord === selected.localRecord, "Future provider loads reuse the stable identity")
-        precondition(selectedQQ.artists.allSatisfy { artist in
-            selected.artists.contains { $0.localRecord === artist.localRecord }
+        let selectedNetease = try CatalogSearchImporter.track(from: netease, in: context)
+        precondition(selectedNetease.identityRecord === selected.identityRecord, "Future provider loads reuse the stable identity")
+        precondition(selectedNetease.artists.allSatisfy { artist in
+            selected.artists.contains { $0.identityRecord === artist.identityRecord }
         }, "Artist endpoints linked by a shared recording must reuse their local identity")
-        let artistIDs = try JSONDecoder().decode([CatalogEntityID].self, from: selected.artists[0].localRecord!.providerReferencesData!)
+        let artistIDs = try JSONDecoder().decode([CatalogEntityID].self, from: selected.artists[0].identityRecord!.providerReferencesData!)
         precondition(artistIDs.count == 2, "Store alternate artist IDs without importing their models")
         let invalid = MusicTrackSnapshot(source: .qq, catalogID: "bad", playbackID: "bad", title: "bad", artists: ["周杰伦"], album: "wrong", pictureID: nil, lyricID: nil, duration: 10, albumSnapshot: netease.albumSnapshot)
         do {
@@ -145,12 +152,13 @@ enum Route { case artist(UUID), catalogArtist(MusicArtistSnapshot) }
         for values in [[qq, joox], [joox, qq]] {
             let merged = UnifiedCatalogIdentity.tracks(values)
             precondition(merged.count == 1 && merged[0].providerReferences.count == 2)
-            precondition(merged[0].displayDuration == 226 && merged[0].source == values[0].source)
+            precondition(merged[0].displayDuration == 226 && merged[0].source == .qq,
+                         "Source priority must not depend on input order")
             let container = try ModelContainer(for: Schema(ElkSchema.models), configurations: [ModelConfiguration(isStoredInMemoryOnly: true)])
             let context = ModelContext(container)
             let first = try CatalogSearchImporter.track(from: values[0], in: context)
             let second = try CatalogSearchImporter.track(from: values[1], in: context)
-            precondition(first.localRecord === second.localRecord && first.displayDuration == 226 && second.displayDuration == 226)
+            precondition(first.identityRecord === second.identityRecord && first.displayDuration == 226 && second.displayDuration == 226)
         }
         let conflicting = song(.netease, "different", title: "夜曲", artists: ["周杰伦"], album: "十一月的萧邦", duration: 250)
         for values in [[joox, qq, conflicting], [qq, conflicting, joox], [conflicting, joox, qq]] {
@@ -183,8 +191,8 @@ enum Route { case artist(UUID), catalogArtist(MusicArtistSnapshot) }
             return track
         }
         let oldQQ = legacy(qq, count: 3), oldJoox = legacy(joox, count: 2)
-        oldJoox.album!.localRecord!.isFavorite = true
-        oldJoox.artists[0].localRecord!.isFavorite = true
+        oldJoox.album!.identityRecord!.isFavorite = true
+        oldJoox.artists[0].identityRecord!.isFavorite = true
         let favorites = Playlist(source: .mock, providerID: "favorites", name: "我喜欢", kind: .favorites)
         let saved = Playlist(source: .mock, providerID: "saved", name: "Saved")
         let recent = Playlist(source: .mock, providerID: "recent", name: "最近播放", kind: .recentlyPlayed)
@@ -195,31 +203,31 @@ enum Route { case artist(UUID), catalogArtist(MusicArtistSnapshot) }
             entry.recentPlayCount = track.playCount
             context.insert(entry)
         }
-        let oldIDs = [oldQQ.localRecord!.localID, oldJoox.localRecord!.localID]
+        let oldIDs = [oldQQ.identityRecord!.localID, oldJoox.identityRecord!.localID]
         try context.save()
         try LocalLibraryIdentityStore.reconcile(in: context)
-        precondition(oldQQ.localRecord === oldJoox.localRecord && oldIDs.contains(oldQQ.localRecord!.localID))
+        precondition(oldQQ.identityRecord === oldJoox.identityRecord && oldIDs.contains(oldQQ.identityRecord!.localID))
         precondition(oldQQ.isFavorite && oldJoox.isFavorite && oldQQ.libraryPlayCount == 5)
         precondition(oldJoox.duration == 0 && oldJoox.displayDuration == 226, "Presentation fills missing metadata without rewriting the provider payload")
-        precondition(oldQQ.album?.localRecord === oldJoox.album?.localRecord)
-        precondition(oldQQ.artists[0].localRecord === oldJoox.artists[0].localRecord)
-        precondition(oldQQ.album!.localRecord!.isFavorite && oldQQ.artists[0].localRecord!.isFavorite)
+        precondition(oldQQ.album?.identityRecord === oldJoox.album?.identityRecord)
+        precondition(oldQQ.artists[0].identityRecord === oldJoox.artists[0].identityRecord)
+        precondition(oldQQ.album!.identityRecord!.isFavorite && oldQQ.artists[0].identityRecord!.isFavorite)
         let entries = try context.fetch(FetchDescriptor<PlaylistEntry>())
         let library = PlaylistLibrarySnapshot(entries: entries)
         precondition(library.tracks.count == 1 && library.albums[0].fullAlbums.count == 2)
         precondition(Set(oldJoox.recordingSources) == [.qq, .joox])
-        let references = try JSONDecoder().decode([CatalogTrackReference].self, from: oldQQ.localRecord!.providerReferencesData!)
+        let references = try JSONDecoder().decode([CatalogTrackReference].self, from: oldQQ.identityRecord!.providerReferencesData!)
         precondition(Set(references.map(\.searchID)) == [qq.id, joox.id])
         RecentPlaybackHistory.normalize(recent, in: context)
         precondition(recent.entries.count == 1 && recent.entries[0].track === oldJoox && recent.entries[0].recentPlayCount == 5)
-        let recordID = oldQQ.localRecord!.localID
+        let recordID = oldQQ.identityRecord!.localID
         try LocalLibraryIdentityStore.reconcile(in: context)
-        precondition(oldQQ.localRecord!.localID == recordID && oldJoox.localRecord!.localID == recordID)
+        precondition(oldQQ.identityRecord!.localID == recordID && oldJoox.identityRecord!.localID == recordID)
         let remainingRecords = try context.fetchCount(FetchDescriptor<LocalTrackRecord>())
         precondition(remainingRecords == 1, "Legacy source-specific records are consolidated, not merely hidden")
         precondition(oldQQ.playCount == 3 && oldJoox.playCount == 2 && favorites.entries.count == 1)
-        oldQQ.album!.localRecord!.isFavorite = false
-        oldQQ.artists[0].localRecord!.isFavorite = false
+        oldQQ.album!.identityRecord!.isFavorite = false
+        oldQQ.artists[0].identityRecord!.isFavorite = false
         try context.save()
         let albumRecords = try context.fetch(FetchDescriptor<LocalAlbumRecord>())
         let artistRecords = try context.fetch(FetchDescriptor<LocalArtistRecord>())

@@ -21,35 +21,51 @@ struct MiniPlayerView: View {
             } label: {
                 HStack(spacing: 10) {
                     artwork(size: isInline ? 28 : 40)
-                    Text(MusicDisplayText.simplified(player.currentTrack?.name ?? "未在播放"))
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(MusicDisplayText.simplified(player.currentTrack?.name ?? "未在播放"))
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        if !isInline, let track = player.currentTrack {
+                            Text(player.isResolving ? "正在准备播放…" : MusicDisplayText.simplified(track.artistName))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
                     Spacer(minLength: 0)
                 }
                 .contentShape(Rectangle())
             }
             .buttonStyle(PlaybackControlButtonStyle())
+            .accessibilityHint("打开完整播放器")
 
             if player.currentTrack != nil {
                 Button(action: player.toggle) {
-                    Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                        .font(.title3)
-                        .frame(width: 30, height: 36)
-                        .playbackControlTransition(symbol: player.isPlaying ? "pause.fill" : "play.fill")
+                    Group {
+                        if player.isResolving {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                                .font(.title3)
+                                .playbackControlTransition(symbol: player.isPlaying ? "pause.fill" : "play.fill")
+                        }
+                    }
+                    .frame(width: 44, height: 44)
                 }
                 .buttonStyle(PlaybackControlButtonStyle())
                 .accessibilityLabel(player.isPlaying ? "暂停" : "播放")
-                .disabled(player.currentTrack == nil)
+                .disabled(player.isResolving)
 
                 if !isInline {
                     Button(action: player.next) {
                         Image(systemName: "forward.fill")
                             .font(.title3)
-                            .frame(width: 30, height: 36)
+                            .frame(width: 44, height: 44)
                     }
                     .buttonStyle(PlaybackControlButtonStyle())
                     .disabled(player.currentTrack == nil)
+                    .accessibilityLabel("下一首")
                 }
             } else {
                 Image(systemName: "play.fill")

@@ -15,7 +15,8 @@ enum HomeDiscoveryComposer {
         albums: [Album],
         tracks: [Track],
         recommendationStates: [CatalogSource: HomeSourceRecommendationState],
-        loggedInSources: [CatalogSource]
+        loggedInSources: [CatalogSource],
+        includeLibraryFallback: Bool = true
     ) -> [HomeFeaturedRecommendation] {
         let sources = loggedInSources.reduce(into: [CatalogSource]()) { result, source in
             guard !result.contains(source) else { return }
@@ -83,12 +84,12 @@ enum HomeDiscoveryComposer {
             }
         }
 
-        let localItems = localFeaturedRecommendations(
+        let localItems = includeLibraryFallback ? localFeaturedRecommendations(
             playlists: playlists,
             recentTracks: recentTracks,
             albums: albums,
             tracks: tracks
-        ).map { HomeFeaturedRecommendation(item: $0) }
+        ).map { HomeFeaturedRecommendation(item: $0) } : []
         for item in localItems where result.count < featuredLimit {
             if let key = item.catalogDeduplicationKey, queuedTrackKeys.contains(key) {
                 continue

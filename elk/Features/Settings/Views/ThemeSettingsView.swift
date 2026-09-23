@@ -134,8 +134,8 @@ struct ThemeSettingsView: View {
             .padding(.bottom, 24)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .frame(minWidth: 390, idealWidth: 415, minHeight: 430)
 #if os(macOS)
+        .frame(minWidth: 390, idealWidth: 415, minHeight: 430)
         .onChange(of: desktopLyricsEnabled, initial: true) { _, isEnabled in
             onDesktopLyricsPreferenceChange(isEnabled)
         }

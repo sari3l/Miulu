@@ -77,9 +77,9 @@ private struct CatalogLibraryMetadataModifier: ViewModifier {
             }
         }
         for entry in favorites where entry.playlist?.ownership == .local {
-            let refs = entry.track?.localRecord?.providerReferencesData.flatMap { try? JSONDecoder().decode([CatalogTrackReference].self, from: $0) } ?? []
+            let refs = entry.resolvedTrack?.identityRecord?.providerReferencesData.flatMap { try? JSONDecoder().decode([CatalogTrackReference].self, from: $0) } ?? []
             value.favorites.formUnion(refs.map(\.searchID))
-            for track in entry.track?.playbackVariants ?? [] {
+            for track in entry.resolvedTrack?.playbackVariants ?? [] {
                 value.favorites.insert("\(track.sourceRaw):track:\(track.playbackID)")
             }
         }

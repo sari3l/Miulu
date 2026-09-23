@@ -59,7 +59,7 @@ struct PlaylistDetailView: View {
         if let playlist = playlists.first {
             let tracks = playlist.orderedTracks
             let visibleEntries = displayedEntries(in: playlist)
-            let visibleTracks = visibleEntries.compactMap(\.track)
+            let visibleTracks = visibleEntries.compactMap(\.resolvedTrack)
             let layout = PlaylistTrackLayout(playlist: playlist)
             List {
                 PlaylistDetailHeader(
@@ -87,7 +87,7 @@ struct PlaylistDetailView: View {
                 }
 
                 ForEach(Array(visibleEntries.enumerated()), id: \.element.localID) { index, entry in
-                    if let track = entry.track {
+                    if let track = entry.resolvedTrack {
                         TrackRow(
                             track: track,
                             index: index + 1,
@@ -225,7 +225,7 @@ struct PlaylistDetailView: View {
             in: .whitespacesAndNewlines
         )
         let filtered = playlist.orderedEntries.filter { entry in
-            guard let track = entry.track, !favoritesOnly || track.isFavorite else { return false }
+            guard let track = entry.resolvedTrack, !favoritesOnly || track.isFavorite else { return false }
             guard !query.isEmpty else { return true }
             return [
                 track.name,
@@ -256,10 +256,10 @@ struct PlaylistDetailView: View {
         _ lhs: PlaylistEntry,
         _ rhs: PlaylistEntry
     ) -> ComparisonResult {
-        guard let left = lhs.track, let right = rhs.track else {
-            return lhs.track == nil && rhs.track == nil
+        guard let left = lhs.resolvedTrack, let right = rhs.resolvedTrack else {
+            return lhs.resolvedTrack == nil && rhs.resolvedTrack == nil
                 ? .orderedSame
-                : (lhs.track == nil ? .orderedDescending : .orderedAscending)
+                : (lhs.resolvedTrack == nil ? .orderedDescending : .orderedAscending)
         }
 
         switch sortField {

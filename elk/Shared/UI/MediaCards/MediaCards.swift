@@ -248,7 +248,7 @@ struct LibraryPlayableAlbumCard: View {
             subtitle: subtitle,
             seed: albumArtworkSeed(album),
             url: album.pictureID,
-            favorite: album.localRecord.map { record in
+            favorite: album.identityRecord.map { record in
                 Binding(get: { record.isFavorite }, set: { record.isFavorite = $0 })
             },
             navigationValue: Route.album(album.localID),

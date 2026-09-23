@@ -20,25 +20,25 @@ nonisolated struct PyncmdArtworkRequest {
         let a = snapshots(.netease), b = snapshots(.qq)
         let artistA = try CatalogFavoriteStore.artist(a.0, in: context)
         let albumA = try CatalogFavoriteStore.album(a.1, in: context)
-        artistA.localRecord!.isFavorite = true
-        albumA.localRecord!.isFavorite = true
+        artistA.identityRecord!.isFavorite = true
+        albumA.identityRecord!.isFavorite = true
         try context.save()
         try CatalogFavoriteStore.prepare(tracks: [a.2, b.2], in: context)
         let artistB = try CatalogFavoriteStore.artist(b.0, in: context)
         let albumB = try CatalogFavoriteStore.album(b.1, in: context)
-        precondition(artistA.localRecord === artistB.localRecord && artistB.localRecord!.isFavorite)
-        precondition(albumA.localRecord === albumB.localRecord && albumB.localRecord!.isFavorite)
-        artistB.localRecord!.isFavorite = false
-        precondition(!artistA.localRecord!.isFavorite && albumA.localRecord!.isFavorite)
+        precondition(artistA.identityRecord === artistB.identityRecord && artistB.identityRecord!.isFavorite)
+        precondition(albumA.identityRecord === albumB.identityRecord && albumB.identityRecord!.isFavorite)
+        artistB.identityRecord!.isFavorite = false
+        precondition(!artistA.identityRecord!.isFavorite && albumA.identityRecord!.isFavorite)
         try context.save()
-        let artistID = artistA.localRecord!.localID
+        let artistID = artistA.identityRecord!.localID
         try CatalogFavoriteStore.prepare(tracks: [a.2, b.2], in: context)
-        precondition(!context.hasChanges && artistA.localRecord!.localID == artistID,
+        precondition(!context.hasChanges && artistA.identityRecord!.localID == artistID,
                      "Repeated detail preparation must not mutate existing identities")
         let entries = try context.fetch(FetchDescriptor<PlaylistEntry>())
         precondition(entries.isEmpty)
         let other = try CatalogFavoriteStore.artist(MusicArtistSnapshot(source: .joox, providerID: "different", name: "Artist"), in: context)
-        precondition(other.localRecord !== artistA.localRecord)
+        precondition(other.identityRecord !== artistA.identityRecord)
         print("PASS: detail favorites survive later cross-source linking; artist/album favorites independent; no playlist membership; ambiguous names separate")
     }
 }

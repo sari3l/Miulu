@@ -37,8 +37,9 @@ nonisolated enum UnifiedCatalogIdentity {
 
     static func tracks(_ values: [MusicTrackSnapshot], knownIdentities: [String: String] = [:]) -> [MusicTrackSnapshot] {
         recordingGroups(values, knownIdentities: knownIdentities).map { indices in
-            var merged = values[indices[0]]
-            for index in indices.dropFirst() {
+            let preferred = CatalogSourcePriority.ordered(indices, by: { values[$0].source })
+            var merged = values[preferred[0]]
+            for index in preferred.dropFirst() {
                 let value = values[index]
                 merged.alternateProviders = unique(merged.providerReferences + value.providerReferences, by: \.searchID)
                 merged = mergingArtists(in: merged, with: value)
@@ -110,7 +111,7 @@ nonisolated enum UnifiedCatalogIdentity {
             album = normalized(value.album)
             credits = Set(value.artists.map(normalized))
             aliases = Set(value.artists.map(artistCreditKey))
-            durations = value.providerReferences.map(\.duration).filter { $0.isFinite && $0 > 0 }
+            durations = (value.providerReferences.map(\.duration) + [value.duration]).filter { $0.isFinite && $0 > 0 }
         }
     }
 
@@ -157,13 +158,17 @@ nonisolated enum UnifiedCatalogIdentity {
                 !Set(other.providerIDs).isDisjoint(with: value.providerIDs)
                     || (known != nil && known == knownIdentities[key(other.id)])
             }) {
-                result[index].alternateIDs = unique(result[index].providerIDs + value.providerIDs, by: \.self)
+                let ids = unique(result[index].providerIDs + value.providerIDs, by: \.self)
+                if CatalogSourcePriority.weight(value.source) > CatalogSourcePriority.weight(result[index].source) {
+                    result[index] = value
+                }
+                result[index].alternateIDs = ids
             } else { result.append(value) }
         }
         return result
     }
 
-    /// Album routes retain the selected provider and ID. Identical titles alone
+    /// Album routes retain the preferred provider's own ID. Identical titles alone
     /// do not identify an edition; only explicit saved mappings merge albums.
     static func albums(_ values: [MusicAlbumSnapshot], knownIdentities: [String: String] = [:]) -> [MusicAlbumSnapshot] {
         var result: [MusicAlbumSnapshot] = []
@@ -173,7 +178,11 @@ nonisolated enum UnifiedCatalogIdentity {
                 !Set(other.providerIDs).isDisjoint(with: value.providerIDs)
                     || (known != nil && known == knownIdentities[key(other.id)])
             }) {
-                result[index].alternateIDs = unique(result[index].providerIDs + value.providerIDs, by: \.self)
+                let ids = unique(result[index].providerIDs + value.providerIDs, by: \.self)
+                if CatalogSourcePriority.weight(value.source) > CatalogSourcePriority.weight(result[index].source) {
+                    result[index] = value
+                }
+                result[index].alternateIDs = ids
             } else { result.append(value) }
         }
         return result

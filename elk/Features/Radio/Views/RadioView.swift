@@ -186,8 +186,10 @@ private struct RadioSourceState {
 private struct RadioPageHeader: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
+#if !os(iOS)
             Text("电台")
                 .font(.largeTitle.weight(.bold))
+#endif
             Text("发现网易云播客与 QQ 音乐电台")
                 .font(.callout)
                 .foregroundStyle(.secondary)

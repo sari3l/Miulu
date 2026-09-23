@@ -3,10 +3,14 @@ import SwiftData
 
 @main
 struct ElkApp: App {
+#if os(iOS)
+    @UIApplicationDelegateAdaptor(IOSAppDelegate.self) private var appDelegate
+#endif
     @State private var player: PlayerController
     @State private var search: SearchState
     @State private var accounts: MusicAccountStore
     @State private var library: LibraryCollectionStore
+    @State private var discovery: MusicDiscoveryStore
 #if os(macOS)
     private let desktopLyricsController: DesktopLyricsPanelController
 #endif
@@ -21,13 +25,16 @@ struct ElkApp: App {
         let library = LibraryCollectionStore(registry: registry)
         let player = PlayerController(catalog: catalog, library: library)
         let accounts = MusicAccountStore(registry: registry)
+        let search = SearchState(catalog: catalog)
+        let discovery = MusicDiscoveryStore(service: MusicDiscoveryService(registry: registry))
         _library = State(initialValue: library)
         _player = State(initialValue: player)
-        _search = State(initialValue: SearchState(catalog: catalog))
+        _search = State(initialValue: search)
         _accounts = State(initialValue: accounts)
+        _discovery = State(initialValue: discovery)
 #if os(iOS)
         CarPlayServices.shared = CarPlayServices(
-            player: player, library: library, accounts: accounts,
+            player: player, library: library, accounts: accounts, discovery: discovery, search: search,
             context: sharedModelContainer.mainContext
         )
 #endif
@@ -89,6 +96,7 @@ struct ElkApp: App {
                 .environment(search)
                 .environment(accounts)
                 .environment(library)
+                .environment(discovery)
         }
     }
 }

@@ -25,7 +25,7 @@ struct RelatedArtistItem: Identifiable {
                 ? track.artistNames.map { (fallback(name: $0, source: track.source), nil) }
                 : models.map { (snapshot($0), $0) }
             for (artist, model) in candidates where !artist.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                let key = model?.localRecord?.localID.uuidString ?? groupingKey(artist)
+                let key = model?.identityRecord?.localID.uuidString ?? groupingKey(artist)
                 var value = values[key] ?? Accumulator(artist: artist, localArtist: model)
                 value.recordings.insert(track.libraryIdentity)
                 values[key] = value
@@ -70,7 +70,7 @@ struct RelatedArtistItem: Identifiable {
         if !snapshot.hasProviderIdentity {
             return fallback(name: artist.name, source: artist.source, artworkURL: artist.artworkURL)
         }
-        snapshot.alternateIDs = artist.localRecord?.providerReferencesData.flatMap {
+        snapshot.alternateIDs = artist.identityRecord?.providerReferencesData.flatMap {
             try? JSONDecoder().decode([CatalogEntityID].self, from: $0)
         }
         return snapshot

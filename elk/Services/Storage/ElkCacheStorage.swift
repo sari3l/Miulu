@@ -117,8 +117,10 @@ private actor ElkCacheStorageCoordinator {
         async let remote = RemoteArtworkCache.shared.diskUsage()
         async let pyncmd = PyncmdArtworkCache.shared.diskUsage()
         let (remoteSize, pyncmdSize) = try await (remote, pyncmd)
-        let (total, overflow) = remoteSize.addingReportingOverflow(pyncmdSize)
-        guard !overflow else { throw ElkCacheStorageError.sizeOverflow }
+        let graphSize = await ArtistCollaborationStore.shared.diskUsage()
+        let (artwork, overflow) = remoteSize.addingReportingOverflow(pyncmdSize)
+        let (total, graphOverflow) = artwork.addingReportingOverflow(graphSize)
+        guard !overflow && !graphOverflow else { throw ElkCacheStorageError.sizeOverflow }
         return total
     }
 
@@ -143,6 +145,9 @@ private actor ElkCacheStorageCoordinator {
         }
         await palettes
         await artistArtwork
+        await CatalogResponseCache.shared.clear()
+        do { try await ArtistCollaborationStore.shared.clear() }
+        catch { if firstError == nil { firstError = error } }
 
         if let firstError { throw firstError }
     }

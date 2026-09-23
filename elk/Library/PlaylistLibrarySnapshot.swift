@@ -12,18 +12,22 @@ struct PlaylistLibrarySnapshot {
     let recentlyAddedAlbums: [LibraryAlbumGroup]
 
     init(entries: [PlaylistEntry]) {
-        // Select the earliest saved variant without sorting all playlist entries.
+        // Prefer the release's source policy among saved variants, retaining
+        // the earliest entry as the tie-breaker within a source.
         var unique: [String: (track: Track, date: Date, entryID: UUID)] = [:]
         var dates: [String: Date] = [:]
         for entry in entries {
             guard let playlist = entry.playlist,
                   playlist.kind == .playlist || playlist.kind == .favorites,
-                  let track = entry.track else { continue }
+                  let track = entry.resolvedTrack else { continue }
             let identity = track.libraryIdentity
             let date = entry.addedAt
             let entryID = entry.localID
             if let previous = unique[identity] {
-                if date < previous.date || (date == previous.date && entryID.uuidString < previous.entryID.uuidString) {
+                let priority = CatalogSourcePriority.weight(track.source)
+                let previousPriority = CatalogSourcePriority.weight(previous.track.source)
+                if priority > previousPriority || (priority == previousPriority &&
+                    (date < previous.date || (date == previous.date && entryID.uuidString < previous.entryID.uuidString))) {
                     unique[identity] = (track, date, entryID)
                 }
             } else {
@@ -73,10 +77,10 @@ struct PlaylistLibrarySnapshot {
         for track in tracks {
             let credits: [(String, String, String?)] = track.artists.isEmpty
                 ? track.artistNames.map { ("\(track.sourceRaw):name:\($0)", $0, nil) }
-                : track.artists.map { ($0.localRecord?.localID.uuidString ?? "\($0.sourceRaw):\($0.providerID)", $0.name, $0.artworkURL) }
+                : track.artists.map { ($0.identityRecord?.localID.uuidString ?? "\($0.sourceRaw):\($0.providerID)", $0.name, $0.artworkURL) }
             for (id, name, artwork) in credits {
                 if groups[id] == nil {
-                    groups[id] = LibraryArtistGroup(id: id, name: MusicDisplayText.simplified(name), sourceArtworkURL: artwork, record: track.artists.first { ($0.localRecord?.localID.uuidString ?? "\($0.sourceRaw):\($0.providerID)") == id }?.localRecord, tracks: [])
+                    groups[id] = LibraryArtistGroup(id: id, name: MusicDisplayText.simplified(name), sourceArtworkURL: artwork, record: track.artists.first { ($0.identityRecord?.localID.uuidString ?? "\($0.sourceRaw):\($0.providerID)") == id }?.identityRecord, tracks: [])
                 }
                 if seenTracks[id, default: []].insert(track.sourceIdentity).inserted {
                     groups[id]?.tracks.append(track)
@@ -102,20 +106,26 @@ struct LibraryAlbumGroup: Identifiable {
     var album: Album? { tracks.first?.album }
     var title: String { album?.name ?? tracks.first?.albumName.nonempty ?? "未知专辑" }
     var artistName: String { MusicDisplayText.simplified(album?.artistName ?? tracks.first?.artistName ?? "未知艺人") }
-    var artworkURL: String? { album?.localRecord?.artworkURL ?? album?.pictureID ?? tracks.first?.coverURL }
+    var artworkURL: String? { album?.identityRecord?.artworkURL ?? album?.pictureID ?? tracks.first?.coverURL }
     var details: String { [album?.genreName ?? "", album?.yearText ?? ""].filter { !$0.isEmpty }.joined(separator: " · ") }
 
     static func key(_ track: Track) -> String {
-        if let local = track.album?.localRecord { return local.localID.uuidString }
+        if let local = track.album?.identityRecord { return local.localID.uuidString }
         if let album = track.album { return "\(album.sourceRaw):album:\(album.providerID)" }
         if let id = track.albumID, !id.hasPrefix("display:") { return "\(track.sourceRaw):album:\(id)" }
         return "\(track.sourceRaw):album-name:\(track.albumName):\(track.artistName)"
     }
 
     var fullAlbums: [MusicAlbumSnapshot] {
+        if let record = album?.entityRecord {
+            return record.providerIDs.map { id in
+                MusicAlbumSnapshot(source: id.source, providerID: id.providerID, title: record.title,
+                                   artworkURL: record.artworkURL, releaseDate: record.releaseDate)
+            }
+        }
         var seen = Set<CatalogEntityID>()
         let variants = tracks.flatMap { $0.playbackVariants }
-        return variants.compactMap { track in
+        let albums: [MusicAlbumSnapshot] = variants.compactMap { track in
             guard track.source != .mock,
                   let providerID = track.album?.providerID ?? track.albumID,
                   !providerID.hasPrefix("display:") else { return nil }
@@ -127,7 +137,8 @@ struct LibraryAlbumGroup: Identifiable {
             )
             guard seen.insert(snapshot.id).inserted else { return nil }
             return snapshot
-        }.sorted { $0.source.rawValue < $1.source.rawValue }
+        }
+        return CatalogSourcePriority.ordered(albums, by: \.source)
     }
 
 }
@@ -143,10 +154,14 @@ func libraryTrackMatches(_ track: Track, query: String) -> Bool {
 }
 
 extension Track {
-    var libraryPlayCount: Int { (localRecord?.variants ?? [self]).reduce(0) { $0 + $1.playCount } }
-    var libraryIdentity: String { localRecord?.localID.uuidString ?? sourceIdentity }
+    var libraryPlayCount: Int {
+        if let record = identityRecord, !record.title.isEmpty { return record.playCount }
+        return (identityRecord?.variants ?? [self]).reduce(0) { $0 + $1.playCount }
+    }
+    var libraryIdentity: String { identityRecord?.localID.uuidString ?? sourceIdentity }
     var playbackVariants: [Track] {
-        (localRecord?.variants ?? [self]).sorted { $0.sourceRaw < $1.sourceRaw }
+        if let record = entityRecord { return record.providerReferences.map { record.projection(reference: $0) } }
+        return CatalogSourcePriority.ordered(localRecord?.variants ?? [self], by: \.source)
     }
 }
 

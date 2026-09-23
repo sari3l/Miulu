@@ -73,7 +73,7 @@ extension RecentlyPlayedArtworkLayout {
         // Prefer the most recent cover if one album has several image URLs.
         let recent = entries.sorted { ($0.lastPlayedAt ?? $0.addedAt) > ($1.lastPlayedAt ?? $1.addedAt) }
         for entry in recent {
-            guard let track = entry.track, let url = track.coverURL, !url.isEmpty else { continue }
+            guard let track = entry.resolvedTrack, let url = track.coverURL, !url.isEmpty else { continue }
             let albumKey = LibraryAlbumGroup.key(track)
             let key = albumKeys[albumKey] ?? url
             albumKeys[albumKey] = key

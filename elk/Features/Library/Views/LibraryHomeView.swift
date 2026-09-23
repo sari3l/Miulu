@@ -12,7 +12,7 @@ struct LibraryHomeView: View {
             searchText.isEmpty || $0.title.localizedStandardContains(searchText)
         }
     }
-#if !os(macOS)
+#if !os(macOS) && !os(iOS)
     @State private var isShowingAccounts = false
 #endif
 
@@ -33,22 +33,24 @@ struct LibraryHomeView: View {
                 }
             }
 
-            Section("最近添加") {
-                ForEach(albums.prefix(8)) { album in
-                    NavigationLink(value: Route.libraryAlbum(album.id)) {
-                        HStack(spacing: 12) {
-                            ArtworkView(
-                                seed: album.id,
-                                url: album.artworkURL,
-                                cornerRadius: 6,
-                                targetSize: 50
-                            )
-                            .frame(width: 50, height: 50)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(MusicDisplayText.simplified(album.title))
-                                Text(MusicDisplayText.simplified(album.artistName))
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
+            if !albums.isEmpty {
+                Section("最近添加") {
+                    ForEach(albums.prefix(8)) { album in
+                        NavigationLink(value: Route.libraryAlbum(album.id)) {
+                            HStack(spacing: 12) {
+                                ArtworkView(
+                                    seed: album.id,
+                                    url: album.artworkURL,
+                                    cornerRadius: 6,
+                                    targetSize: 50
+                                )
+                                .frame(width: 50, height: 50)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(MusicDisplayText.simplified(album.title))
+                                    Text(MusicDisplayText.simplified(album.artistName))
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
                             }
                         }
                     }
@@ -56,9 +58,14 @@ struct LibraryHomeView: View {
             }
         }
         .navigationTitle("资料库")
+#if os(iOS)
+        .listStyle(.plain)
+        .environment(\.defaultMinListRowHeight, 58)
+#else
         .librarySearch($searchText, prompt: "在资料库中查找")
+#endif
         .loadLibraryPlaylists()
-#if !os(macOS)
+#if !os(macOS) && !os(iOS)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button("音乐账号", systemImage: "person.crop.circle") {
