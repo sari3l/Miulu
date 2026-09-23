@@ -1,0 +1,120 @@
+import SwiftUI
+
+struct HomeEditorialSectionView: View {
+    let section: HomeEditorialSection
+    let retry: () -> Void
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .firstTextBaseline) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(section.slot.title).font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                    Text(section.slot.subtitle).font(.subheadline).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 8)
+                if !section.playlists.isEmpty {
+                    NavigationLink(value: Route.homeEditorialPlaylists(title: section.slot.title, playlists: section.playlists)) {
+                        Image(systemName: "chevron.right").font(.subheadline.weight(.semibold))
+                            .frame(minWidth: 44, minHeight: 44)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("查看全部\(section.slot.title)")
+                }
+            }
+            .padding(.horizontal, 20)
+
+            if section.isLoading {
+                HStack {
+                    ProgressView()
+                    Text("正在挑选歌单…").font(.subheadline).foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, minHeight: section.slot.isFeatured ? 300 : 190)
+            } else if section.unavailable {
+                HStack {
+                    Text("暂时没有可用的歌单").font(.subheadline).foregroundStyle(.secondary)
+                    Spacer()
+                    Button("重新加载", action: retry).frame(minHeight: 44)
+                }
+                .padding(.horizontal, 20)
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(alignment: .top, spacing: 14) {
+                        ForEach(section.playlists) { playlist in
+                            HomeEditorialPlaylistCard(playlist: playlist, featured: section.slot.isFeatured)
+                                .containerRelativeFrame(.horizontal) { width, _ in
+                                    if dynamicTypeSize.isAccessibilitySize { return max(240, width - 40) }
+                                    return section.slot.isFeatured ? min(340, width * 0.78) : min(210, max(152, width * 0.43))
+                                }
+                        }
+                    }
+                    .scrollTargetLayout()
+                }
+                .contentMargins(.horizontal, 20, for: .scrollContent)
+                .scrollTargetBehavior(.viewAligned)
+            }
+        }
+    }
+}
+
+private struct HomeEditorialPlaylistCard: View {
+    let playlist: MusicPlaylistSnapshot
+    var featured = false
+
+    var body: some View {
+        NavigationLink(value: Route.searchPlaylist(playlist)) {
+            if featured {
+                ArtworkView(seed: playlist.id, url: playlist.artworkURL, cornerRadius: 18,
+                            showsNote: false, targetSize: 680)
+                    .aspectRatio(0.88, contentMode: .fit)
+                    .overlay(alignment: .bottomLeading) {
+                        VStack(alignment: .leading, spacing: 7) {
+                            Text(playlist.source.displayName).font(.caption.weight(.medium))
+                            Text(MusicDisplayText.simplified(playlist.title)).font(.title3.bold()).lineLimit(3)
+                        }
+                        .foregroundStyle(.white)
+                        .padding(18)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.top, 36)
+                        .background {
+                            LinearGradient(colors: [.clear, .black.opacity(0.8), .black.opacity(0.88)],
+                                           startPoint: .top, endPoint: .bottom)
+                        }
+                    }
+                    .clipShape(.rect(cornerRadius: 18))
+            } else {
+                VStack(alignment: .leading, spacing: 7) {
+                    ArtworkView(seed: playlist.id, url: playlist.artworkURL, cornerRadius: 10,
+                                showsNote: false, targetSize: 420)
+                        .aspectRatio(1, contentMode: .fit)
+                    Text(MusicDisplayText.simplified(playlist.title))
+                        .font(.subheadline.weight(.medium)).lineLimit(2, reservesSpace: true)
+                    Text(playlist.source.displayName).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(playlist.title)，\(playlist.source.displayName)")
+        .accessibilityHint("打开歌单")
+    }
+}
+
+struct HomeEditorialCollectionView: View {
+    let title: String
+    let playlists: [MusicPlaylistSnapshot]
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        ScrollView {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: dynamicTypeSize.isAccessibilitySize ? 280 : 150), spacing: 18)],
+                      alignment: .leading, spacing: 24) {
+                ForEach(playlists) { playlist in
+                    HomeEditorialPlaylistCard(playlist: playlist)
+                }
+            }
+            .padding(20)
+        }
+        .navigationTitle(title)
+    }
+}

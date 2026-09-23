@@ -16,7 +16,13 @@ enum RecentPlaybackHistory {
                                   playlist: playlist, track: track)
         entry.recentPlayCount = 1
         context.insert(entry)
-        track.playCount += 1
+        if let record = track.identityRecord {
+            record.playCount += 1
+            if track.modelContext != nil {
+                track.playCount += 1
+                track.migratedPlayCount = track.playCount
+            }
+        } else { track.playCount += 1 }
         normalize(playlist, prioritizing: entry, in: context)
     }
 
@@ -31,10 +37,10 @@ enum RecentPlaybackHistory {
             if $0.position != $1.position { return $0.position < $1.position }
             return $0.localID.uuidString < $1.localID.uuidString
         }
-        let snapshots = ordered.compactMap { $0.track.map(snapshot) }
+        let snapshots = ordered.compactMap { $0.resolvedTrack.map(snapshot) }
         var knownIdentities: [String: String] = [:]
         for entry in ordered {
-            guard let track = entry.track, let record = track.localRecord else { continue }
+            guard let track = entry.resolvedTrack, let record = track.identityRecord else { continue }
             let key = "\(track.sourceRaw):track:\(track.playbackID)"
             if knownIdentities[key] == nil { knownIdentities[key] = record.localID.uuidString }
         }
@@ -49,8 +55,8 @@ enum RecentPlaybackHistory {
         var groups: [String: [PlaylistEntry]] = [:]
         var keys: [String] = []
         for entry in ordered {
-            guard let track = entry.track,
-                  let key = recordingIDs["\(track.sourceRaw):track:\(track.playbackID)"] else {
+            guard let track = entry.resolvedTrack,
+                  let key = track.identityRecord?.localID.uuidString ?? recordingIDs["\(track.sourceRaw):track:\(track.playbackID)"] else {
                 remove(entry, from: playlist, in: context)
                 continue
             }
@@ -74,7 +80,7 @@ enum RecentPlaybackHistory {
         let legacy = entries.filter { $0.recentPlayCount == 0 }
         var tracks: [UUID: Track] = [:]
         for entry in legacy {
-            if let track = entry.track { tracks[track.localID] = track }
+            if let track = entry.track ?? entry.resolvedTrack { tracks[track.localID] = track }
         }
         // Repeated legacy entries may share one Track whose counter already
         // includes those listens; don't multiply that counter by the row count.

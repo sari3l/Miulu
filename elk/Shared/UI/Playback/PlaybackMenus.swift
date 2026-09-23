@@ -1,11 +1,34 @@
 import SwiftUI
 import SwiftData
+#if os(iOS)
+import UIKit
+#endif
 
-#if os(macOS)
 struct PlaybackQualityMenu: View {
     @Environment(PlayerController.self) private var player
+    var onPresentationChange: (Bool) -> Void = { _ in }
 
     var body: some View {
+        Group {
+#if os(iOS)
+        IOSPlayerMenuButton(
+            title: player.isSwitchingQuality ? "切换中" : menuTitle(for: player.preferredQuality),
+            accessibilityTitle: "播放音质",
+            onPresentationChange: onPresentationChange
+        ) {
+            UIMenu(children: PlaybackQuality.allCases.map { quality in
+                UIAction(title: menuTitle(for: quality), state: player.preferredQuality == quality ? .on : .off) { _ in
+                    player.selectPlaybackQuality(quality)
+                }
+            })
+        }
+        .frame(width: 68, height: 44)
+        .background(.primary.opacity(0.14), in: .rect(cornerRadius: 7))
+        .overlay {
+            RoundedRectangle(cornerRadius: 7)
+                .strokeBorder(.primary.opacity(0.5), lineWidth: 1)
+        }
+#else
         Menu {
             ForEach(PlaybackQuality.allCases) { quality in
                 Button {
@@ -30,12 +53,18 @@ struct PlaybackQualityMenu: View {
             .font(.caption.weight(.semibold))
             .foregroundStyle(.primary)
             .padding(.horizontal, 8)
+#if os(iOS)
+            .frame(minWidth: 48, minHeight: 44)
+#else
             .frame(minWidth: 48, minHeight: 24)
+#endif
             .background(.primary.opacity(0.14), in: .rect(cornerRadius: 7))
             .overlay {
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
                     .strokeBorder(.primary.opacity(0.78), lineWidth: 1.5)
             }
+        }
+#endif
         }
         .menuStyle(.borderlessButton)
         .tint(.primary)
@@ -81,8 +110,39 @@ struct CurrentTrackActionsMenu: View {
     @State private var isShowingError = false
 
     let track: Track
+    var onPresentationChange: (Bool) -> Void = { _ in }
 
     var body: some View {
+        Group {
+#if os(iOS)
+        IOSPlayerMenuButton(
+            symbol: "ellipsis",
+            accessibilityTitle: "更多歌曲操作",
+            onPresentationChange: onPresentationChange
+        ) {
+            UIMenu(children: [
+                UIAction(title: player.isPlaying ? "暂停" : "播放", image: UIImage(systemName: player.isPlaying ? "pause.fill" : "play.fill")) { _ in
+                    player.toggle()
+                },
+                UIAction(title: track.isFavorite ? "取消喜欢" : "喜欢", image: UIImage(systemName: track.isFavorite ? "heart.slash" : "heart")) { _ in
+                    toggleFavorite()
+                },
+                UIMenu(title: "添加到", image: UIImage(systemName: "text.badge.plus"), children: destinationActions),
+                UIMenu(
+                    title: player.isSwitchingQuality ? "音质 · 切换中" : "音质 · \(player.preferredQuality.displayName)",
+                    image: UIImage(systemName: "waveform"),
+                    children: PlaybackQuality.allCases.map { quality in
+                        UIAction(
+                            title: quality.displayName,
+                            attributes: player.isSwitchingQuality ? .disabled : [],
+                            state: player.preferredQuality == quality ? .on : .off
+                        ) { _ in player.selectPlaybackQuality(quality) }
+                    }
+                ),
+            ])
+        }
+        .frame(width: 44, height: 44)
+#else
         Menu {
             Button(action: player.toggle) {
                 Label(
@@ -118,8 +178,14 @@ struct CurrentTrackActionsMenu: View {
             Image(systemName: "ellipsis")
                 .font(.body.weight(.semibold))
                 .foregroundStyle(.primary)
+#if os(iOS)
+                .frame(width: 44, height: 44)
+#else
                 .frame(width: 28, height: 28)
+#endif
                 .contentShape(Rectangle())
+        }
+#endif
         }
         .menuStyle(.borderlessButton)
         .tint(.primary)
@@ -133,6 +199,17 @@ struct CurrentTrackActionsMenu: View {
             Text(errorMessage)
         }
     }
+
+#if os(iOS)
+    private var destinationActions: [UIMenuElement] {
+        if addDestinations.isEmpty {
+            return [UIAction(title: "没有可添加的歌单", attributes: .disabled) { _ in }]
+        }
+        return addDestinations.map { playlist in
+            UIAction(title: playlist.name) { _ in add(to: playlist) }
+        }
+    }
+#endif
 
     private var addDestinations: [Playlist] {
         library.eligibleDestinations(for: track, playlists: playlists)
@@ -163,5 +240,3 @@ struct CurrentTrackActionsMenu: View {
         isShowingError = true
     }
 }
-#endif
-

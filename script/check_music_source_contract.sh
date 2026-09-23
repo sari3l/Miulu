@@ -40,12 +40,15 @@ unlock_service=elk/Playback/UnblockService.swift
 player_controller=elk/Playback/PlayerController.swift
 qq_fallback_policy=elk/Playback/QQPlaybackFallbackPolicy.swift
 
-require_pattern 'let catalogSources: \[CatalogSource\] = \[\.netease, \.qq, \.joox\]' \
+require_pattern 'CatalogSourcePriority.ordered\(services.keys.filter\(enabledSources.contains\)' \
     "$source_contract" \
+    'catalog sources must use the central source priority policy'
+require_pattern 'CatalogSourcePriority.ordered\(\[\.netease, \.qq, \.joox\]' \
+    "$music_models" \
     'catalog sources must contain NetEase, QQ, and Joox'
-require_pattern 'let accountSources: \[CatalogSource\] = \[\.netease, \.qq\]' \
+require_pattern 'var accountSources: \[CatalogSource\] \{ catalogSources.filter \{ accountService\(for: \$0\) != nil \} \}' \
     "$source_contract" \
-    'only NetEase and QQ may participate in account flows'
+    'account flows must filter prioritized sources by account capability'
 
 require_pattern 'nonisolated struct MusicRadioStationSnapshot' \
     "$source_contract" \
@@ -71,12 +74,12 @@ require_pattern 'func radioTracks\(' \
 require_pattern 'func radioService\(' \
     "$source_contract" \
     'the source registry must expose radio capability'
-require_pattern 'case \.netease: netease as\? any MusicRadioService' \
+require_pattern 'catalogService\(for: source\) as\? any MusicRadioService' \
     "$source_contract" \
-    'NetEase must provide radio through its source service'
-require_pattern 'case \.qq: qq as\? any MusicRadioService' \
+    'radio must be routed through registered capability'
+require_pattern 'enabledSources.contains\(source\) \? services\[source\] : nil' \
     "$source_contract" \
-    'QQ must provide radio through its source service'
+    'disabled adapters must not receive any request'
 
 require_pattern 'registry\.radioService\(for: source\)' \
     "$account_store" \
@@ -221,7 +224,7 @@ require_pattern 'case \.netease: self = \.netease' \
 require_pattern 'case \.joox: self = \.joox' \
     "$pyncmd_client" \
     'pyncmd must map Joox to joox'
-require_pattern 'case \.mock, \.qq, \.spotify: return nil' \
+require_pattern 'default: return nil' \
     "$pyncmd_client" \
     'QQ Music and other unsupported catalogs must not be mapped into pyncmd'
 reject_pattern 'case tencent|self = \.tencent' \
@@ -360,7 +363,7 @@ require_pattern 'source == \.qq' \
 require_pattern 'T001R300x300M000' \
     "$music_models" \
     'older QQ artist records must use the current singer artwork template'
-require_pattern 'url: artist\.artworkURL' \
+require_pattern 'if let url = artist\.artworkURL' \
     "$artists_view" \
     'the artist library must render resolved provider artwork'
 require_pattern 'artworkURL: artist\.artworkURL' \
@@ -393,7 +396,7 @@ require_pattern 'enum UnblockChannel' \
 require_pattern 'case pyncmd' \
     "$unlock_service" \
     'pyncmd must remain the active unlock channel'
-require_pattern 'PyncmdClient\.shared\.stream' \
+require_pattern 'client\.stream\(' \
     "$unlock_service" \
     'unlock playback must route through the pyncmd client'
 require_pattern 'case playbackPermissionDenied' \
@@ -417,7 +420,7 @@ require_pattern 'let album: String' \
 require_pattern 'let duration: TimeInterval' \
     "$unlock_service" \
     'QQ unlock queries must carry duration evidence for recording matching'
-require_pattern 'guard query\.source == \.qq else \{ return nil \}' \
+require_pattern 'guard query\.source == \.qq else \{ throw PyncmdError.invalidSource \}' \
     "$unlock_service" \
     'metadata fallback must be scoped to QQ Music'
 require_pattern 'source: \.joox' \
@@ -448,7 +451,7 @@ require_pattern '\.environment\(library\)' \
     elk/App/ElkApp.swift \
     'the shared library store must be injected into the SwiftUI environment'
 
-"$project_root/script/check_qq_unlock_fallback.sh"
+"$project_root/script/check_qq_unlock_fallback.sh" "$@"
 "$project_root/script/check_netease_unlock_fallback.sh"
 "$project_root/script/check_unlock_failure_playback.sh"
 

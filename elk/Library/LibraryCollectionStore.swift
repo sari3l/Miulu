@@ -40,6 +40,10 @@ final class LibraryCollectionStore {
     func prepareLibrary(in context: ModelContext) throws {
         guard reconciledContext !== context else { return }
         try LocalLibraryIdentityStore.reconcile(in: context)
+        for playlist in try context.fetch(FetchDescriptor<Playlist>()) where playlist.kind == .recentlyPlayed {
+            RecentPlaybackHistory.normalize(playlist, in: context)
+        }
+        try LocalEntityStore.clearLegacyCache(in: context)
         reconciledContext = context
     }
 
@@ -133,7 +137,7 @@ final class LibraryCollectionStore {
             from: try context.fetch(FetchDescriptor<Playlist>()),
             in: context
         )
-        let favoriteEntries = track.playbackVariants.flatMap { entries(for: $0, in: favorites) }
+        let favoriteEntries = favorites.entries.filter { $0.resolvedTrack?.libraryIdentity == track.libraryIdentity }
         if !favoriteEntries.isEmpty {
             for entry in favoriteEntries { delete(entry, from: favorites, in: context) }
         } else {
@@ -155,6 +159,7 @@ final class LibraryCollectionStore {
         in context: ModelContext,
         playedAt: Date = .now
     ) throws -> Playlist {
+        let track = try CatalogSearchImporter.materialize(track, in: context)
         let recent = ensureSystemPlaylist(
             kind: .recentlyPlayed,
             providerID: Self.recentProviderID,
@@ -294,7 +299,7 @@ final class LibraryCollectionStore {
         in context: ModelContext
     ) async throws {
         guard playlist.canRemoveEntries else { throw CollectionError.playlistNotEditable }
-        guard let track = entry.track else { throw CollectionError.missingTrack }
+        guard let track = entry.resolvedTrack else { throw CollectionError.missingTrack }
         guard entry.playlist === playlist || playlist.entries.contains(where: { $0 === entry }) else {
             return
         }
@@ -333,7 +338,7 @@ final class LibraryCollectionStore {
         guard source.canMoveEntries, destination.canAddTracks else {
             throw CollectionError.playlistNotEditable
         }
-        guard let track = entry.track else { throw CollectionError.missingTrack }
+        guard let track = entry.resolvedTrack else { throw CollectionError.missingTrack }
         guard destination.accepts(track) else { throw CollectionError.incompatibleSource }
         guard entry.playlist === source || source.entries.contains(where: { $0 === entry }) else {
             return
@@ -539,16 +544,16 @@ final class LibraryCollectionStore {
         }
 
         var imported: [Track] = []
-        var seenLocalIDs = Set<UUID>()
+        var seenLocalIDs = Set<String>()
         for snapshot in snapshots {
             let track = try CatalogSearchImporter.track(from: snapshot, in: context)
-            guard seenLocalIDs.insert(track.localID).inserted else { continue }
+            guard seenLocalIDs.insert(track.sourceIdentity).inserted else { continue }
             imported.append(track)
         }
 
-        var reusableByTrackID: [UUID: PlaylistEntry] = [:]
+        var reusableByTrackID: [String: PlaylistEntry] = [:]
         for entry in playlist.orderedEntries {
-            guard let trackID = entry.track?.localID else {
+            guard let trackID = entry.resolvedTrack?.sourceIdentity else {
                 delete(entry, from: playlist, in: context)
                 continue
             }
@@ -559,15 +564,15 @@ final class LibraryCollectionStore {
             }
         }
 
-        let importedIDs = Set(imported.map(\.localID))
+        let importedIDs = Set(imported.map(\.sourceIdentity))
         for (trackID, entry) in reusableByTrackID where !importedIDs.contains(trackID) {
             delete(entry, from: playlist, in: context)
         }
 
         for (position, track) in imported.enumerated() {
-            if let entry = reusableByTrackID[track.localID] {
+            if let entry = reusableByTrackID[track.sourceIdentity] {
                 entry.position = position
-                entry.track = track
+                entry.bind(track)
                 entry.playlist = playlist
             } else {
                 context.insert(PlaylistEntry(
@@ -631,10 +636,10 @@ final class LibraryCollectionStore {
     ) {
         canonical.isFavorite = canonical.isFavorite
             || duplicates.contains(where: \.isFavorite)
-        var knownIDs = Set(canonical.entries.compactMap { $0.track?.localID })
+        var knownIDs = Set(canonical.entries.compactMap { $0.resolvedTrack?.sourceIdentity })
         for duplicate in duplicates {
             for entry in duplicate.orderedEntries {
-                guard let trackID = entry.track?.localID else {
+                guard let trackID = entry.resolvedTrack?.sourceIdentity else {
                     context.delete(entry)
                     continue
                 }
@@ -662,14 +667,14 @@ final class LibraryCollectionStore {
     }
 
     private func entries(for track: Track, in playlist: Playlist) -> [PlaylistEntry] {
-        playlist.entries.filter { $0.track?.localID == track.localID }
+        playlist.entries.filter { playlist.ownership == .local ? $0.resolvedTrack?.libraryIdentity == track.libraryIdentity : $0.resolvedTrack?.sourceIdentity == track.sourceIdentity }
     }
 
     private func contains(_ track: Track, in playlist: Playlist) -> Bool {
         playlist.entries.contains {
             playlist.ownership == .local
-                ? $0.track?.libraryIdentity == track.libraryIdentity
-                : $0.track?.localID == track.localID
+                ? $0.resolvedTrack?.libraryIdentity == track.libraryIdentity
+                : $0.resolvedTrack?.sourceIdentity == track.sourceIdentity
         }
     }
 
@@ -687,7 +692,7 @@ final class LibraryCollectionStore {
         var seen = Set<String>()
         var valid: [PlaylistEntry] = []
         for entry in playlist.orderedEntries {
-            let identity = playlist.ownership == .local ? entry.track?.libraryIdentity : entry.track?.localID.uuidString
+            let identity = playlist.ownership == .local ? entry.resolvedTrack?.libraryIdentity : entry.resolvedTrack?.sourceIdentity
             guard let identity, seen.insert(identity).inserted else {
                 delete(entry, from: playlist, in: context)
                 continue
@@ -712,7 +717,7 @@ final class LibraryCollectionStore {
               record.artworkCheckedAt.map({ Date.now.timeIntervalSince($0) > 3600 }) ?? true else { return }
         loadingArtistArtworkIDs.insert(record.localID)
         defer { loadingArtistArtworkIDs.remove(record.localID) }
-        for variant in record.variants {
+        for variant in record.providerIDs.map({ record.projection(source: $0.source) }) {
             guard !Task.isCancelled else { return }
             if let url = variant.artworkURL {
                 record.artworkURL = url

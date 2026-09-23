@@ -5,24 +5,27 @@ struct HomeView: View {
     @Environment(PlayerController.self) private var player
     @Environment(LibraryCollectionStore.self) private var library
     @Environment(MusicAccountStore.self) private var accounts
+    @Environment(MusicDiscoveryStore.self) private var discovery
     @Environment(\.modelContext) private var modelContext
     @Query private var playlists: [Playlist]
-    @Query(
-        filter: #Predicate<Track> { $0.isInLibrary == true },
-        sort: \Track.addedAt,
-        order: .reverse
-    ) private var tracks: [Track]
-    @Query(
-        filter: #Predicate<Album> { $0.isInLibrary == true },
-        sort: \Album.addedAt,
-        order: .reverse
-    ) private var albums: [Album]
+    @Query(filter: #Predicate<PlaylistEntry> { $0.playlist?.kindRaw == "recentlyPlayed" })
+    private var recentEntries: [PlaylistEntry]
+    @Query(sort: \LocalTrackRecord.addedAt, order: .reverse) private var trackRecords: [LocalTrackRecord]
+    private var tracks: [Track] { trackRecords.filter(\.isInLibrary).map { $0.projection() } }
+    @Query(sort: \LocalAlbumRecord.addedAt, order: .reverse) private var albumRecords: [LocalAlbumRecord]
+    private var albums: [Album] { albumRecords.filter { $0.tracks.contains(where: \.isInLibrary) }.map { $0.projection(includeTracks: true) } }
     @State private var recommendationStates: [
         CatalogSource: HomeSourceRecommendationState
     ] = [:]
     @State private var recentTrackSnapshot: [Track]?
     @State private var playbackErrorMessage = ""
     @State private var isShowingPlaybackError = false
+#if os(iOS)
+    @Environment(SearchState.self) private var search
+    @Query(filter: #Predicate<LocalArtistRecord> { $0.isFavorite }) private var favoriteArtists: [LocalArtistRecord]
+    @State private var editorial = HomeEditorialContent()
+    @State private var artistContent = HomeArtistContent()
+#endif
 
     init() {
         let predicate = #Predicate<Playlist> {
@@ -38,26 +41,40 @@ struct HomeView: View {
             LazyVStack(alignment: .leading, spacing: 30) {
 #if os(macOS)
                 HomeHeader()
-#else
+#elseif !os(iOS)
                 Text(greeting)
                     .font(.largeTitle.weight(.bold))
                     .padding(.horizontal, 20)
                     .padding(.top, 8)
 #endif
 
-                HomeFeaturedSection(
-                    items: featuredRecommendations,
-                    loggedInSources: personalizedRecommendationSources,
-                    recommendationStates: activeRecommendationStates,
-                    retryRecommendations: retryRecommendations,
-                    playPlaylist: play,
-                    playTrack: play,
-                    playAlbum: play,
-                    playRemotePlaylist: play,
-                    playTrackQueue: playRecommendationQueue
-                )
-
+#if os(iOS)
+                if let picks = editorial.sections.first {
+                    HomeEditorialSectionView(section: picks, retry: retryEditorial)
+                }
                 HomeRecentlyPlayedContainer()
+                HomeListeningSection(libraryTracks: tracks)
+                featuredSection
+
+                if let scene = editorial.sections.dropFirst().first {
+                    HomeEditorialSectionView(section: scene, retry: retryEditorial)
+                }
+
+                if !homePlaylists.isEmpty {
+                    Shelf(title: "你的歌单", items: homePlaylists) { playlist in
+                        LibraryPlayablePlaylistCard(playlist: playlist)
+                    }
+                }
+                HomeArtistSections(content: artistContent) {
+                    Task { await loadArtistContent(forceRefresh: true) }
+                }
+                ForEach(editorial.sections.dropFirst(2)) { section in
+                    HomeEditorialSectionView(section: section, retry: retryEditorial)
+                }
+#else
+                featuredSection
+                HomeRecentlyPlayedContainer()
+                PublicMusicDiscoveryView(sections: personalizedRecommendationSources.isEmpty ? [.playlists, .newReleases] : [.playlists])
 
                 ForEach(sourceSections) { section in
                     HomeMusicServiceSection(
@@ -71,9 +88,41 @@ struct HomeView: View {
                     albums: newestAlbums,
                     playAlbum: play
                 )
+#endif
             }
             .padding(.bottom, 20)
         }
+#if os(iOS)
+        .task { await editorial.load(using: discovery) }
+        .task(id: hasArtistSignals) { await loadArtistContent() }
+        .refreshable {
+            async let publicContent: Void = editorial.load(using: discovery, forceRefresh: true)
+            async let personalContent: Void = loadArtistContent(forceRefresh: true)
+            _ = await (publicContent, personalContent)
+        }
+        .accessibilityHidden(showsDiscoveryUnavailable)
+        .overlay {
+            if showsDiscoveryUnavailable {
+                VStack(spacing: 16) {
+                    Image("ELKSymbol")
+                        .resizable().scaledToFit()
+                        .frame(width: 80, height: 80)
+                        .accessibilityHidden(true)
+                    Text("暂时没有可浏览的音乐").font(.title3.bold())
+                    Text("请稍后重试，也可以前往搜索发现音乐。")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                    Button("重新加载") {
+                        retryEditorial()
+                    }
+                    .buttonStyle(.bordered)
+                }
+                .multilineTextAlignment(.center)
+                .padding(32)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(.background)
+            }
+        }
+#endif
 #if DEBUG
         .task(id: diagnosticFingerprint) {
             CatalogResponseDiagnostics.homeLibrarySnapshot(diagnostics)
@@ -108,6 +157,36 @@ struct HomeView: View {
 #endif
     }
 
+    private var showsDiscoveryUnavailable: Bool {
+#if os(iOS)
+        guard personalizedRecommendationSources.isEmpty, featuredRecommendations.isEmpty,
+              sourceSections.isEmpty, newestAlbums.isEmpty,
+              recentEntries.isEmpty, homePlaylists.isEmpty, tracks.isEmpty,
+              artistContent.profile.interests.isEmpty else { return false }
+        return editorial.isUnavailable
+#else
+        return false
+#endif
+    }
+
+#if os(iOS)
+    // Observe only the first signal arriving, not every play-count tick.
+    private var hasArtistSignals: Bool {
+        !recentEntries.isEmpty || !favoriteArtists.isEmpty || trackRecords.contains(where: \.isFavorite)
+            || albumRecords.contains(where: \.isFavorite)
+    }
+
+    private func loadArtistContent(forceRefresh: Bool = false) async {
+        let profile = HomeArtistProfile.snapshot(recent: recentEntries, favoriteArtists: favoriteArtists,
+                                               tracks: trackRecords, albums: albumRecords)
+        await artistContent.load(profile: profile, using: search, forceRefresh: forceRefresh)
+    }
+
+    private func retryEditorial() {
+        Task { await editorial.load(using: discovery, forceRefresh: true) }
+    }
+#endif
+
     private var featuredRecommendations: [HomeFeaturedRecommendation] {
         HomeDiscoveryComposer.featuredRecommendations(
             playlists: playlists,
@@ -115,7 +194,40 @@ struct HomeView: View {
             albums: albums,
             tracks: tracks,
             recommendationStates: activeRecommendationStates,
-            loggedInSources: personalizedRecommendationSources
+            loggedInSources: personalizedRecommendationSources,
+            includeLibraryFallback: includesLibraryFeaturedContent
+        )
+    }
+
+    private var includesLibraryFeaturedContent: Bool {
+#if os(iOS)
+        false
+#else
+        true
+#endif
+    }
+
+    private var homePlaylists: [Playlist] {
+        playlists.filter {
+            $0.kind != .recentlyPlayed && $0.kind != .radio
+                && ($0.kind != .favorites || !$0.orderedTracks.isEmpty)
+        }
+            .sorted { lhs, rhs in
+                if lhs.isFavorite != rhs.isFavorite { return lhs.isFavorite }
+                return (lhs.lastSyncedAt ?? lhs.createdAt) > (rhs.lastSyncedAt ?? rhs.createdAt)
+            }
+    }
+
+    private var featuredSection: some View {
+        HomeFeaturedSection(
+            items: featuredRecommendations,
+            loggedInSources: personalizedRecommendationSources,
+            recommendationStates: activeRecommendationStates,
+            retryRecommendations: retryRecommendations,
+            playPlaylist: play, playTrack: play, playAlbum: play,
+            playRemotePlaylist: play, playTrackQueue: playRecommendationQueue,
+            title: includesLibraryFeaturedContent ? "专属精选推荐" : "为你推荐",
+            subtitle: includesLibraryFeaturedContent ? "基于你的音乐账号、资料库与最近播放" : "来自你的音乐账号"
         )
     }
 
@@ -128,8 +240,16 @@ struct HomeView: View {
     private var activeRecommendationStates: [
         CatalogSource: HomeSourceRecommendationState
     ] {
-        Dictionary(uniqueKeysWithValues: personalizedRecommendationSources.map {
-            ($0, recommendationState(for: $0))
+        Dictionary(uniqueKeysWithValues: personalizedRecommendationSources.map { source in
+            var state = recommendationState(for: source)
+#if os(iOS)
+            // QQ's track response is its public new-song feed, not a personal mix.
+            if source == .qq {
+                state.tracks = []
+                if state.phase == .loaded && state.playlists.isEmpty { state.phase = .empty }
+            }
+#endif
+            return (source, state)
         })
     }
 
@@ -178,7 +298,7 @@ struct HomeView: View {
 
     private func play(_ track: Track) {
         let recentPlaylist = recentPlaylistForPlayback()
-        let recentTracks = recentPlaylist?.orderedEntries.compactMap(\.track) ?? []
+        let recentTracks = recentPlaylist?.orderedEntries.compactMap(\.resolvedTrack) ?? []
         let sameSourceRecentTracks = recentTracks.filter { $0.source == track.source }
         let queue = sameSourceRecentTracks.contains(where: { $0.localID == track.localID })
             ? sameSourceRecentTracks
@@ -208,7 +328,7 @@ struct HomeView: View {
         guard recentTrackSnapshot == nil else { return }
         recentTrackSnapshot = recentPlaylistForPlayback()?
             .orderedEntries
-            .compactMap(\.track) ?? []
+            .compactMap(\.resolvedTrack) ?? []
     }
 
     private func play(_ album: Album) {

@@ -7,7 +7,8 @@ import Foundation
 /// are persisted, exclusively through the source-specific Keychain entry.
 actor NeteaseMusicService: MusicSourceService, MusicHomeRecommendationService,
     MusicRadioService, MusicCategorizedSearchSourceService,
-    MusicSearchSuggestionSourceService, MusicPublicPlaylistSourceService, MusicCatalogDetailService
+    MusicSearchSuggestionSourceService, MusicPublicPlaylistSourceService, MusicCatalogDetailService,
+    MusicDiscoverySourceService
 {
     static let shared = NeteaseMusicService()
 
@@ -941,6 +942,25 @@ actor NeteaseMusicService: MusicSourceService, MusicHomeRecommendationService,
                 kind: playlist.specialType == 5 ? .favorites : .playlist,
                 isEditable: ownerID == String(accountID) && playlist.specialType != 5
             )
+        }
+    }
+
+    func newReleaseTracks() async throws -> [MusicTrackSnapshot] {
+        // Deliberately omit the account cookie jar: this is a public feed.
+        let url = URL(string: Self.webOrigin + "/api/v1/discovery/new/songs?areaId=0")!
+        var request = URLRequest(url: url)
+        request.setValue(Self.webOrigin, forHTTPHeaderField: "Referer")
+        let (data, response) = try await session.data(for: request)
+        try Task.checkCancellation()
+        guard let response = response as? HTTPURLResponse,
+              (200..<300).contains(response.statusCode) else {
+            throw MusicServiceError.invalidResponse
+        }
+        let feed: NeteaseNewReleaseResponse = try await decodeBusinessResponse(
+            data, authenticatedRequest: false
+        )
+        return feed.data.filter { $0.id > 0 }.prefix(30).map {
+            catalogTrack(from: $0, artistArtworkByID: [:])
         }
     }
 
@@ -2353,6 +2373,10 @@ nonisolated private struct NeteaseCatalogAlbum: Decodable {
     }
 }
 
+nonisolated private struct NeteaseNewReleaseResponse: Decodable {
+    let data: [NeteaseSearchSong]
+}
+
 nonisolated private struct NeteaseSearchSong: Decodable {
     let id: Int64
     let name: String
@@ -2365,6 +2389,21 @@ nonisolated private struct NeteaseSearchSong: Decodable {
         case artists = "ar"
         case album = "al"
         case durationMS = "dt"
+        case fullArtists = "artists"
+        case fullAlbum = "album"
+        case fullDurationMS = "duration"
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(Int64.self, forKey: .id)
+        name = try values.decode(String.self, forKey: .name)
+        artists = try values.decodeIfPresent([NeteaseSearchArtist].self, forKey: .artists)
+            ?? values.decode([NeteaseSearchArtist].self, forKey: .fullArtists)
+        album = try values.decodeIfPresent(NeteaseSearchAlbum.self, forKey: .album)
+            ?? values.decode(NeteaseSearchAlbum.self, forKey: .fullAlbum)
+        durationMS = try values.decodeIfPresent(Int64.self, forKey: .durationMS)
+            ?? values.decode(Int64.self, forKey: .fullDurationMS)
     }
 }
 

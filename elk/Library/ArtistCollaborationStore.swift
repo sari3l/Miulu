@@ -18,11 +18,17 @@ actor ArtistCollaborationStore {
         guard !Task.isCancelled else { return }
         loadIfNeeded()
         let previous = graph
-        graph.record(tracks)
+        graph.record(Array(tracks.suffix(500)))
+        graph.trim(to: 1_000)
         guard graph != previous, let fileURL else { return }
         do {
             try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try JSONEncoder().encode(graph).write(to: fileURL, options: .atomic)
+            var data = try JSONEncoder().encode(graph)
+            while data.count > 4 * 1024 * 1024, !graph.recordings.isEmpty {
+                graph.trim(to: graph.recordings.count / 2)
+                data = try JSONEncoder().encode(graph)
+            }
+            try data.write(to: fileURL, options: .atomic)
         } catch {
             logger.error("Unable to persist artist collaboration graph: \(error.localizedDescription, privacy: .public)")
         }
@@ -38,12 +44,30 @@ actor ArtistCollaborationStore {
         return graph.identity(for: artist)
     }
 
+    func clear() throws {
+        graph = ArtistCollaborationGraph()
+        hasLoaded = true
+        if let fileURL, FileManager.default.fileExists(atPath: fileURL.path) {
+            try FileManager.default.removeItem(at: fileURL)
+        }
+    }
+
+    func diskUsage() -> Int64 {
+        guard let fileURL else { return 0 }
+        return (try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? 0
+    }
+
     private func loadIfNeeded() {
         guard !hasLoaded else { return }
         hasLoaded = true
         guard let fileURL, FileManager.default.fileExists(atPath: fileURL.path) else { return }
         do {
+            if (try fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0) > 4 * 1024 * 1024 {
+                try FileManager.default.removeItem(at: fileURL)
+                return
+            }
             graph = try JSONDecoder().decode(ArtistCollaborationGraph.self, from: Data(contentsOf: fileURL))
+            graph.trim(to: 1_000)
         } catch {
             logger.error("Unable to load artist collaboration graph: \(error.localizedDescription, privacy: .public)")
         }

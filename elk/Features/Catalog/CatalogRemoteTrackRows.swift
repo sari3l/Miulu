@@ -71,6 +71,15 @@ struct CatalogTopTracksSection: View {
             .buttonStyle(.plain)
             .padding(.horizontal, horizontalInset)
 
+#if os(iOS)
+            VStack(spacing: 0) {
+                ForEach(Array(visibleTracks.prefix(4))) { track in
+                    RemoteTrackRow(result: track, playbackQueue: tracks, playbackQueueTitle: title,
+                                   recordsSearchHistory: false)
+                }
+            }
+            .padding(.horizontal, horizontalInset)
+#else
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHGrid(
                     rows: Array(repeating: GridItem(.fixed(ArtistRankingLayout.rowHeight), spacing: ArtistRankingLayout.rowSpacing), count: ArtistRankingLayout.rowCount),
@@ -94,6 +103,7 @@ struct CatalogTopTracksSection: View {
                 .padding(.bottom, ArtistRankingLayout.bottomInset)
             }
             .frame(height: ArtistRankingLayout.contentHeight, alignment: .top)
+#endif
         }
     }
 
@@ -128,7 +138,7 @@ struct CatalogAlbumTrackRow: View {
     @Environment(LibraryCollectionStore.self) private var library
     @Environment(TrackRowHoverState.self) private var hoverState
     @Environment(\.modelContext) private var modelContext
-    @Query private var importedTracks: [Track]
+    @Environment(\.catalogLibraryMetadata) private var metadata
     @Query(sort: \Playlist.name) private var playlists: [Playlist]
     @State private var errorMessage = ""
     @State private var isShowingError = false
@@ -145,11 +155,7 @@ struct CatalogAlbumTrackRow: View {
         self.playbackQueueTitle = playbackQueueTitle
         self.layout = layout
         self.originRemotePlaylistID = originRemotePlaylistID
-        let sourceRaw = track.source.rawValue
-        let playbackID = track.playbackID
-        _importedTracks = Query(filter: #Predicate<Track> {
-            $0.sourceRaw == sourceRaw && $0.playbackID == playbackID
-        })
+
     }
 
     var body: some View {
@@ -160,7 +166,7 @@ struct CatalogAlbumTrackRow: View {
             artistName: track.artistName,
             albumName: track.album,
             duration: track.duration,
-            isFavorite: importedTracks.first?.isFavorite == true,
+            isFavorite: metadata.isFavorite(.track(track)),
             layout: layout,
             isCurrent: isCurrent,
             isPlaying: isCurrent && player.isPlaying,
@@ -246,8 +252,8 @@ struct CatalogAlbumTrackRow: View {
 
         Button(action: toggleFavorite) {
             Label(
-                importedTracks.first?.isFavorite == true ? "取消喜欢" : "喜欢",
-                systemImage: importedTracks.first?.isFavorite == true
+                metadata.isFavorite(.track(track)) ? "取消喜欢" : "喜欢",
+                systemImage: metadata.isFavorite(.track(track))
                     ? "heart.slash"
                     : "heart"
             )
@@ -270,12 +276,6 @@ struct CatalogAlbumTrackRow: View {
     }
 
     private var addDestinations: [Playlist] {
-        if let importedTrack = importedTracks.first {
-            return library.eligibleDestinations(
-                for: importedTrack,
-                playlists: playlists
-            )
-        }
         return playlists.filter { playlist in
             playlist.canAddTracks
                 && playlist.kind == .playlist

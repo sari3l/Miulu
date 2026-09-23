@@ -45,8 +45,8 @@ final class ArtistCollaborationsState {
         if !Task.isCancelled, errorMessage == nil { loadedInitialBatch = true }
     }
 
-    /// Round-robin mapped providers in bounded batches. Slow scans never delay
-    /// the artist header/ranking, and further pages do not replace that ranking.
+    /// Page the preferred working provider. Other known mappings are fallbacks,
+    /// not extra catalogues that every artist visit must scan.
     func loadMore(using fetch: @Sendable (CatalogEntityID, Int, Int) async throws -> MusicCatalogPage<MusicTrackSnapshot>) async {
         guard let artist, !isLoading, !pending.isEmpty else { return }
         let request = generation
@@ -69,7 +69,7 @@ final class ArtistCollaborationsState {
                 try Task.checkCancellation()
                 guard request == generation else { return }
                 collaborators = items
-                pending.remove(at: index)
+                pending.removeAll()
                 let newIDs = Set(page.items.map(\.id)).subtracting(cursor.seen)
                 if page.hasMore, !newIDs.isEmpty {
                     cursor.seen.formUnion(newIDs)

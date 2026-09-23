@@ -163,8 +163,8 @@ struct LibrarySongTitleCell: View {
         }
         if track.playbackVariants.count > 1 {
             Menu("使用来源播放") {
-                ForEach(track.playbackVariants) { variant in
-                    Button(variant.source.displayName) { play(variant) }
+                ForEach(track.playbackVariants, id: \.sourceIdentity) { variant in
+                    Button(variant.source.displayName) { play(variant, preferredSource: variant.source) }
                 }
             }
         }
@@ -174,9 +174,10 @@ struct LibrarySongTitleCell: View {
         }
     }
 
-    private func play(_ variant: Track) {
+    private func play(_ variant: Track, preferredSource: CatalogSource? = nil) {
         let resolvedQueue = queue.map { $0.libraryIdentity == track.libraryIdentity ? variant : $0 }
-        player.play(variant, in: resolvedQueue, context: context, originTitle: queueTitle)
+        player.play(variant, in: resolvedQueue, context: context, originTitle: queueTitle,
+                    preferredSource: preferredSource)
     }
 }
 

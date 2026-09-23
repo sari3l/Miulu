@@ -25,14 +25,16 @@ struct HomeFeaturedSection: View {
     let playAlbum: (Album) -> Void
     let playRemotePlaylist: (MusicPlaylistSnapshot) async throws -> Void
     let playTrackQueue: (CatalogSource, [Track]) -> Void
+    var title = "专属精选推荐"
+    var subtitle = "基于你的音乐账号、资料库与最近播放"
 
     var body: some View {
         if !items.isEmpty || !loggedInSources.isEmpty {
             VStack(alignment: .leading, spacing: 12) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("专属精选推荐")
+                    Text(title)
                         .font(.title2.weight(.bold))
-                    Text("基于你的音乐账号、资料库与最近播放")
+                    Text(subtitle)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -188,7 +190,7 @@ struct HomeRecentlyPlayedContainer: View {
         var builderIndexByIdentity: [HomeRecentlyPlayedIdentity: Int] = [:]
 
         for entry in recentEntries {
-            guard let track = entry.track else { continue }
+            guard let track = entry.resolvedTrack else { continue }
             let identity = HomeRecentlyPlayedIdentity(track: track)
 
             if let index = builderIndexByIdentity[identity] {

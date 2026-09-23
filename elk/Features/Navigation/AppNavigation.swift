@@ -1,6 +1,10 @@
 import Foundation
 import SwiftUI
 
+extension EnvironmentValues {
+    @Entry var recordsCatalogSearchHistory = true
+}
+
 enum SidebarItem: Hashable, Identifiable {
     case search
     case home
@@ -56,6 +60,7 @@ enum Route: Hashable {
     case catalogAlbums(CatalogQueryRoute)
     case homeRecommendedTracks(HomeTrackQueueRoute)
     case homeRecommendedPlaylist(MusicPlaylistSnapshot)
+    case homeEditorialPlaylists(title: String, playlists: [MusicPlaylistSnapshot])
 }
 
 nonisolated struct CatalogQueryRoute: Hashable, Sendable {
@@ -132,6 +137,8 @@ extension View {
                     HomeTrackQueueDetailView(route: route)
                 case .homeRecommendedPlaylist(let playlist):
                     HomeRemotePlaylistDetailView(playlist: playlist)
+                case .homeEditorialPlaylists(let title, let playlists):
+                    HomeEditorialCollectionView(title: title, playlists: playlists)
                 }
             }
             .modifier(PlaybackBarContentInset())

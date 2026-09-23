@@ -60,7 +60,7 @@ struct LibraryAlbumSection: View {
                 VStack(alignment: .leading, spacing: 12) {
                     HStack {
                         Text(MusicDisplayText.simplified(album.title)).font(showsHero ? .largeTitle.bold() : .title2.bold())
-                        if !showsHero, let record = album.album?.localRecord {
+                        if !showsHero, let record = album.album?.identityRecord {
                             LibraryFavoriteButton(isFavorite: Binding(get: { record.isFavorite }, set: { record.isFavorite = $0 }), name: album.title)
                         }
                     }

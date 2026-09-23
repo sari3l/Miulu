@@ -10,6 +10,7 @@ xcrun swiftc -parse-as-library \
     "$project_root/elk/Models/MusicDisplayText.swift" \
     "$project_root/elk/Models/LocalLibraryRecords.swift" \
     "$project_root/elk/Library/UnifiedRecordingStore.swift" \
+    "$project_root/elk/Library/LocalEntityStore.swift" \
     "$temporary_directory/CatalogIdentities.swift" \
     "$project_root/elk/Services/UnifiedCatalogIdentity.swift" \
     "$project_root/elk/Library/LocalLibraryIdentityStore.swift" \

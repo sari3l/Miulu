@@ -111,6 +111,7 @@ struct CatalogAlbumHeroHeader: View {
             title: album.title, artistName: album.artistNames.joined(separator: " / "),
             artworkURL: album.artworkURL, seed: album.id.providerID,
             trackCount: tracks.count,
+            details: album.releaseDate?.formatted(.dateTime.year()) ?? "",
             artistRoute: album.artists.first.map { Route.catalogArtist($0) },
             play: { play(tracks) }, shuffle: { play(tracks.shuffled()) }
         )
@@ -143,6 +144,26 @@ struct AlbumDetailHero: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
+#if os(iOS)
+        IOSMusicDetailHero(artwork: artworkURL, seed: seed, isArtist: false,
+                           canPlay: trackCount > 0, play: play, shuffle: shuffle) {
+            VStack(spacing: 6) {
+                Text(MusicDisplayText.simplified(title)).font(.title2.bold())
+                    .accessibilityAddTraits(.isHeader)
+                if let artistRoute {
+                    NavigationLink(value: artistRoute) {
+                        Text(MusicDisplayText.simplified(artistName)).font(.title3)
+                            .frame(maxWidth: .infinity, alignment: .center)
+                    }.buttonStyle(.plain)
+                        .navigationLinkIndicatorVisibility(.hidden)
+                } else {
+                    Text(MusicDisplayText.simplified(artistName)).font(.title3)
+                }
+                Text([details, "\(trackCount) 首歌曲"].filter { !$0.isEmpty }.joined(separator: " · "))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+#else
         CollectionDetailHeader(hasTracks: trackCount > 0, play: play, shuffle: shuffle, spreadsMetadata: true) {
             ArtworkView(seed: seed, url: artworkURL, cornerRadius: 10, showsNote: false, targetSize: 900)
         } metadata: {
@@ -163,5 +184,6 @@ struct AlbumDetailHero: View {
                 .font(.subheadline).foregroundStyle(.secondary)
             }
         }
+#endif
     }
 }

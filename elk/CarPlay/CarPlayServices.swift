@@ -10,15 +10,20 @@ final class CarPlayServices {
     let player: PlayerController
     let library: LibraryCollectionStore
     let accounts: MusicAccountStore
+    let discovery: MusicDiscoveryStore
+    let search: SearchState
     let context: ModelContext
     private var prepared = false
     private var bootstrapTask: Task<Void, Error>?
 
     init(player: PlayerController, library: LibraryCollectionStore,
-         accounts: MusicAccountStore, context: ModelContext) {
+         accounts: MusicAccountStore, discovery: MusicDiscoveryStore, search: SearchState,
+         context: ModelContext) {
         self.player = player
         self.library = library
         self.accounts = accounts
+        self.discovery = discovery
+        self.search = search
         self.context = context
     }
 

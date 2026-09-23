@@ -118,14 +118,27 @@ private struct HomeRecommendationTrackList: View {
             .listRowSeparator(.hidden)
             .listRowBackground(Color.clear)
 
+#if !os(iOS)
             if !tracks.isEmpty {
                 PlaylistTrackColumnHeader(layout: layout)
                     .listRowInsets(EdgeInsets())
                     .listRowSeparator(.hidden)
                     .listRowBackground(Color.clear)
             }
+#endif
 
             ForEach(tracks) { track in
+#if os(iOS)
+                RemoteTrackRow(
+                    result: track,
+                    playbackQueue: tracks,
+                    playbackQueueTitle: title,
+                    originRemotePlaylistID: playbackOrigin.remotePlaylistID,
+                    recordsSearchHistory: false
+                )
+                .listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 20))
+                .listRowBackground(Color.clear)
+#else
                 CatalogAlbumTrackRow(
                     track: track,
                     playbackQueue: tracks,
@@ -135,6 +148,7 @@ private struct HomeRecommendationTrackList: View {
                 )
                 .listRowInsets(EdgeInsets())
                 .listRowBackground(Color.clear)
+#endif
             }
 
             if tracks.isEmpty {
@@ -162,6 +176,9 @@ private struct HomeRecommendationTrackList: View {
         .listStyle(.plain)
         .contentMargins(.horizontal, 0, for: .scrollContent)
         .navigationTitle(title)
+#if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+#endif
     }
 }
 
@@ -221,6 +238,34 @@ private struct HomeRecommendationHeroHeader: View {
     @State private var isShowingError = false
 
     var body: some View {
+        Group {
+#if os(iOS)
+            VStack(spacing: 18) {
+                ArtworkView(seed: artworkSeed, url: artworkURL, cornerRadius: 12,
+                            showsNote: false, targetSize: 600)
+                    .aspectRatio(1, contentMode: .fit)
+                    .frame(maxWidth: 280)
+                VStack(spacing: 6) {
+                    Text(MusicDisplayText.simplified(title))
+                        .font(.title2.bold())
+                    if !subtitle.isEmpty {
+                        Text(MusicDisplayText.simplified(subtitle))
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    if !tracks.isEmpty {
+                        Text("\(tracks.count) 首")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .multilineTextAlignment(.center)
+                PlayShuffleButtons(play: { play(tracks) }, shuffle: { play(tracks.shuffled()) })
+                    .disabled(tracks.isEmpty)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(20)
+#else
         CollectionDetailHeader(
             hasTracks: !tracks.isEmpty,
             play: { play(tracks) },
@@ -252,6 +297,8 @@ private struct HomeRecommendationHeroHeader: View {
                         .foregroundStyle(.secondary)
                 }
             }
+        }
+#endif
         }
         .alert("无法播放推荐歌曲", isPresented: $isShowingError) {
             Button("好", role: .cancel) {}

@@ -16,8 +16,10 @@ struct ContentView: View {
     @Environment(SearchState.self) private var search
     @Environment(MusicAccountStore.self) private var accounts
     @Environment(LibraryCollectionStore.self) private var library
+    @Environment(\.appTheme) private var appTheme
+    @Environment(\.colorScheme) private var colorScheme
     @State private var selection: SidebarItem? = .home
-    @State private var tab: AppTab = .browse
+    @State private var tab: AppTab = .home
     @State private var homePath: [Route] = []
     @State private var browsePath: [Route] = []
     @State private var radioPath: [Route] = []
@@ -40,6 +42,10 @@ struct ContentView: View {
         Group {
 #if os(macOS)
             macRoot
+#elseif os(iOS)
+            IOSPlayerHost(onNavigate: navigateFromPlayer) {
+                iosTabShell
+            }
 #else
             iosTabShell
 #endif
@@ -71,11 +77,6 @@ struct ContentView: View {
         .sheet(item: Bindable(accounts).pendingLoginSource) { source in
             MusicLoginSheet(source: source)
         }
-#if os(iOS)
-        .sheet(isPresented: Bindable(player).showNowPlaying) {
-            NowPlayingView()
-        }
-#endif
         .alert("资料库同步失败", isPresented: $isShowingCollectionError) {
             Button("好", role: .cancel) {}
         } message: {
@@ -88,6 +89,18 @@ struct ContentView: View {
             }
         }
     }
+
+#if os(iOS)
+    private func navigateFromPlayer(to route: Route) {
+        switch tab {
+        case .home: homePath.append(route)
+        case .browse: browsePath.append(route)
+        case .radio: radioPath.append(route)
+        case .library: libraryPath.append(route)
+        case .search: searchPath.append(route)
+        }
+    }
+#endif
 
 #if os(macOS)
     private var macRoot: some View {
@@ -239,39 +252,46 @@ struct ContentView: View {
             Tab("主页", systemImage: "house.fill", value: AppTab.home) {
                 NavigationStack(path: $homePath) {
                     HomeView()
+                        .mobileMusicToolbar()
                         .withMusicDestinations()
                 }
+                .environment(\.recordsCatalogSearchHistory, false)
             }
             Tab("新发现", systemImage: "square.grid.2x2.fill", value: AppTab.browse) {
                 NavigationStack(path: $browsePath) {
                     BrowseView()
+                        .mobileMusicToolbar()
                         .withMusicDestinations()
                 }
             }
             Tab("电台", systemImage: "dot.radiowaves.left.and.right", value: AppTab.radio) {
                 NavigationStack(path: $radioPath) {
                     RadioView()
+                        .mobileMusicToolbar()
                         .withMusicDestinations()
                 }
             }
             Tab("资料库", systemImage: "play.square.stack.fill", value: AppTab.library) {
                 NavigationStack(path: $libraryPath) {
                     LibraryHomeView()
+                        .mobileMusicToolbar(showsSettings: true)
                         .withMusicDestinations()
                 }
             }
-            Tab("搜索", systemImage: "magnifyingglass", value: AppTab.search, role: .search) {
+            Tab("搜索", systemImage: "magnifyingglass", value: AppTab.search) {
                 NavigationStack(path: $searchPath) {
                     SearchView()
+                        .mobileMusicToolbar()
                         .withMusicDestinations()
                 }
             }
         }
-        .tabBarMinimizeBehavior(.onScrollDown)
+        .tabBarMinimizeBehavior(.never)
         .tabViewBottomAccessory {
             MiniPlayerView()
         }
         .tabViewStyle(.sidebarAdaptable)
+        .tint(appTheme.accentText(in: colorScheme))
     }
 #endif
 

@@ -177,14 +177,20 @@ struct MacNowPlayingView: View {
                 transportButton("backward.fill") { player.previous() }
                 Spacer(minLength: 28)
                 Button(action: player.toggle) {
-                    Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                        .font(.system(size: 28))
-                        .frame(width: 40, height: 40)
-                        .playbackControlTransition(symbol: player.isPlaying ? "pause.fill" : "play.fill")
+                    ZStack {
+                        Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                            .font(.system(size: 28))
+                            .opacity(player.isResolving ? 0 : 1)
+                            .playbackControlTransition(symbol: player.isPlaying ? "pause.fill" : "play.fill")
+                        if player.isResolving {
+                            ProgressView().controlSize(.small).tint(.white)
+                        }
+                    }
+                    .frame(width: 40, height: 40)
                 }
                 .buttonStyle(PlaybackControlButtonStyle())
-                .accessibilityLabel(player.isPlaying ? "暂停" : "播放")
-                .disabled(player.currentTrack == nil)
+                .accessibilityLabel(player.isResolving ? "正在准备播放" : player.isPlaying ? "暂停" : "播放")
+                .disabled(player.currentTrack == nil || player.isResolving)
                 Spacer(minLength: 28)
                 transportButton("forward.fill") { player.next() }
                 Spacer(minLength: 28)
@@ -213,24 +219,6 @@ struct MacNowPlayingView: View {
                 .truncationMode(.tail)
                 .opacity(player.currentTrack == nil ? 0 : 1)
 
-            ZStack(alignment: .leading) {
-                if !player.sourceCaption.isEmpty {
-                    Text(player.sourceCaption)
-                        .id(player.sourceCaption)
-                        .font(.caption)
-                        .foregroundStyle(.white.opacity(0.45))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .transition(
-                            .opacity.combined(with: .offset(y: 4))
-                        )
-                }
-            }
-            .frame(height: 16, alignment: .leading)
-            .animation(
-                .easeInOut(duration: 0.24),
-                value: player.sourceCaption
-            )
         }
         .accessibilityElement(children: .combine)
     }

@@ -11,33 +11,25 @@ struct CatalogFavoriteButton: View {
     @Environment(\.appTheme) private var appTheme
     @Environment(\.modelContext) private var context
     @Environment(\.catalogLibraryMetadata) private var metadata
-    @Query private var artists: [Artist]
-    @Query private var albums: [Album]
+    @Query private var artists: [LocalArtistRecord]
+    @Query private var albums: [LocalAlbumRecord]
     @State private var errorMessage: String?
 
     init(target: Target, tracks: [MusicTrackSnapshot] = []) {
         self.target = target
         self.tracks = tracks
-        let source: String
-        let id: String
-        switch target {
-        case .artist(let artist): source = artist.source.rawValue; id = artist.providerID
-        case .album(let album): source = album.source.rawValue; id = album.providerID
-        }
-        _artists = Query(filter: #Predicate<Artist> { $0.sourceRaw == source && $0.providerID == id })
-        _albums = Query(filter: #Predicate<Album> { $0.sourceRaw == source && $0.providerID == id })
     }
 
     var body: some View {
         Group {
             switch target {
             case .artist(let snapshot):
-                if let record = artists.first?.localRecord {
+                if let record = artists.first(where: { !Set($0.providerIDs).isDisjoint(with: snapshot.providerIDs) }) {
                     @Bindable var record = record
                     LibraryFavoriteButton(isFavorite: $record.isFavorite, name: MusicDisplayText.simplified(snapshot.name), usesToolbarStyle: true)
                 } else { pendingButton }
             case .album(let snapshot):
-                if let record = albums.first?.localRecord {
+                if let record = albums.first(where: { !Set($0.providerIDs).isDisjoint(with: snapshot.providerIDs) }) {
                     @Bindable var record = record
                     LibraryFavoriteButton(isFavorite: $record.isFavorite, name: MusicDisplayText.simplified(snapshot.title), usesToolbarStyle: true)
                 } else { pendingButton }
@@ -67,8 +59,8 @@ struct CatalogFavoriteButton: View {
     private func prepare() {
         do {
             switch target {
-            case .artist(let artist): try CatalogFavoriteStore.artist(artist, in: context).localRecord?.isFavorite.toggle()
-            case .album(let album): try CatalogFavoriteStore.album(album, in: context).localRecord?.isFavorite.toggle()
+            case .artist(let artist): try CatalogFavoriteStore.artist(artist, in: context).identityRecord?.isFavorite.toggle()
+            case .album(let album): try CatalogFavoriteStore.album(album, in: context).identityRecord?.isFavorite.toggle()
             }
             try context.save()
         } catch { errorMessage = error.localizedDescription }

@@ -23,6 +23,7 @@ enum UnifiedRecordingStore {
     }
 
     static func snapshot(_ track: Track) -> MusicTrackSnapshot {
+        if let record = track.entityRecord { return LocalEntityStore.snapshot(record) }
         let credits = track.artistNames.isEmpty ? track.artists.map(\.name) : track.artistNames
         var snapshot = MusicTrackSnapshot(source: track.source, catalogID: track.providerID, playbackID: track.playbackID,
                                          providerType: track.providerType, title: track.name, artists: credits,
@@ -73,6 +74,8 @@ enum UnifiedRecordingStore {
                 if !record.variants.contains(where: { $0 === member }) { record.variants.append(member) }
             }
             for obsolete in records where obsolete !== record && obsolete.variants.isEmpty {
+                record.playCount += obsolete.playCount
+                for entry in obsolete.entries { entry.record = record }
                 context.delete(obsolete)
             }
         }

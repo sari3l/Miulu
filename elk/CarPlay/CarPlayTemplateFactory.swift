@@ -7,12 +7,17 @@ enum CarPlayTemplateFactory {
     // Bound work and obey the head unit's limit, including action rows.
     static var rowLimit: Int { min(100, CPListTemplate.maximumItemCount) }
 
-    static func list(_ title: String, symbol: String, emptyMessage: String) -> CPListTemplate {
-        let template = CPListTemplate(title: title, sections: [])
+    static func list(_ title: String, symbol: String, emptyMessage: String, header: CPListTemplateDetailsHeader? = nil) -> CPListTemplate {
+        let template: CPListTemplate
+        if let header {
+            template = CPListTemplate(title: nil, listHeader: header, sections: [], assistantCellConfiguration: nil)
+        } else {
+            template = CPListTemplate(title: title, sections: [])
+        }
         template.tabTitle = title
         template.tabImage = UIImage(systemName: symbol)
         template.emptyViewTitleVariants = [emptyMessage]
-        template.emptyViewSubtitleVariants = ["可在停车后使用 iPhone 管理音乐。"]
+        template.emptyViewSubtitleVariants = []
         return template
     }
 
@@ -27,16 +32,11 @@ enum CarPlayTemplateFactory {
         return item
     }
 
-    static func tracks(_ tracks: [Track], player: PlayerController, playAll: Bool,
+    static func tracks(_ tracks: [Track], player: PlayerController, artwork: CarPlayArtworkLoader, scale: CGFloat,
                        select: @escaping (Track) -> Void) -> [CPListSection] {
         guard !tracks.isEmpty else { return [] }
         var items: [CPListItem] = []
-        if playAll, let first = tracks.first {
-            items.append(action("播放全部", detail: "\(tracks.count) 首", symbol: "play.fill") {
-                select(first)
-            })
-        }
-        for track in tracks.prefix(max(0, rowLimit - items.count)) {
+        for track in tracks.prefix(rowLimit) {
             let item = action(MusicDisplayText.simplified(track.name),
                               detail: MusicDisplayText.simplified(track.artistName), symbol: "music.note") {
                 select(track)
@@ -44,10 +44,13 @@ enum CarPlayTemplateFactory {
             item.isPlaying = player.currentTrack?.libraryIdentity == track.libraryIdentity
             item.userInfo = track.libraryIdentity
             item.playingIndicatorLocation = .trailing
+            artwork.load(track.coverURL, size: CPListItem.maximumImageSize.width, scale: scale) { [weak item] in
+                item?.setImage($0)
+            }
             items.append(item)
         }
         // The entire collection still goes into the player; only browsing is capped.
-        let header = tracks.count + (playAll ? 1 : 0) > rowLimit ? "显示前 \(rowLimit - (playAll ? 1 : 0)) 首" : nil
+        let header = tracks.count > rowLimit ? "显示前 \(rowLimit) 首" : nil
         return [CPListSection(items: items, header: header, sectionIndexTitle: nil)]
     }
 }

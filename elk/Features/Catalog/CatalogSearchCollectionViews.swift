@@ -19,6 +19,7 @@ struct CatalogSongResultsView: View {
 
     var body: some View {
         content
+            .catalogLibraryMetadata()
             .navigationTitle(artistRanking == nil ? "歌曲" : "歌曲排行")
             .task(id: LoadRequest(route: route, ranking: artistRanking)) {
                 await reload()
@@ -217,6 +218,7 @@ struct CatalogAlbumResultsView: View {
 
     var body: some View {
         content
+            .catalogLibraryMetadata()
             .navigationTitle("专辑")
             .task(id: route) {
                 await reload()

@@ -1,4 +1,3 @@
-#if os(macOS)
 import Observation
 import SwiftUI
 
@@ -20,7 +19,9 @@ struct StorageSettingsView: View {
             .padding(.bottom, 24)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+#if os(macOS)
         .frame(minWidth: 390, idealWidth: 415, minHeight: 430)
+#endif
         .task {
             model.refreshCacheSize()
         }
@@ -267,4 +268,3 @@ private final class StorageSettingsModel {
         )
     }
 }
-#endif

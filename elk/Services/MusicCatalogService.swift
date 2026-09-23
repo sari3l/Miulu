@@ -117,10 +117,13 @@ nonisolated struct MusicTrackSnapshot: Identifiable, Hashable, Codable, Sendable
     let albumSnapshot: MusicAlbumSnapshot?
 
     var alternateProviders: [CatalogTrackReference]?
+    /// A durable entity can survive without a currently associated provider.
+    var hasPrimaryProvider: Bool?
     var providerReferences: [CatalogTrackReference] {
         let own = CatalogTrackReference(id: entityID, playbackID: playbackID, providerType: providerType, lyricID: lyricID, duration: duration)
         var seen = Set<String>()
-        return ([own] + (alternateProviders ?? [])).filter { seen.insert($0.searchID).inserted }
+        return ((hasPrimaryProvider == false ? [] : [own]) + (alternateProviders ?? []))
+            .filter { seen.insert($0.searchID).inserted }
     }
 
     var id: String { "\(source.rawValue):track:\(playbackID)" }
@@ -404,6 +407,8 @@ nonisolated struct MusicCatalogService: Sendable {
         else {
             throw MusicServiceError.sourceUnavailable
         }
+        let cacheKey = CatalogResponseCache.key(["album", albumID.source.rawValue, albumID.providerID, String(page), String(limit)])
+        if let cached = await CatalogResponseCache.shared.value(for: cacheKey, as: MusicCatalogPage<MusicTrackSnapshot>.self) { return cached }
         let result = try await service.albumTracks(
             id: albumID.providerID,
             page: max(page, 1),
@@ -413,6 +418,8 @@ nonisolated struct MusicCatalogService: Sendable {
             throw MusicServiceError.invalidResponse
         }
         await ArtistCollaborationStore.shared.record(result.items)
+        try Task.checkCancellation()
+        await CatalogResponseCache.shared.insert(result, for: cacheKey)
         return result
     }
 
@@ -435,12 +442,16 @@ nonisolated struct MusicCatalogService: Sendable {
         else {
             throw MusicServiceError.sourceUnavailable
         }
+        let cacheKey = CatalogResponseCache.key(["artist", artistID.source.rawValue, artistID.providerID, String(page), String(limit)])
+        if let cached = await CatalogResponseCache.shared.value(for: cacheKey, as: MusicArtistContent.self) { return cached }
         let result = try await service.artistContent(
             id: artistID.providerID,
             page: max(page, 1),
             limit: max(limit, 1)
         )
         await ArtistCollaborationStore.shared.record(result.tracks.items)
+        try Task.checkCancellation()
+        await CatalogResponseCache.shared.insert(result, for: cacheKey)
         return result
     }
 
@@ -448,6 +459,9 @@ nonisolated struct MusicCatalogService: Sendable {
         artist.providerIDs.filter {
             MusicArtistSnapshot.isProviderIdentity($0) && registry.catalogDetailService(for: $0.source) != nil
         }.sorted {
+            let left = CatalogSourcePriority.weight($0.source)
+            let right = CatalogSourcePriority.weight($1.source)
+            if left != right { return left > right }
             if $0 == artist.id { return $1 != artist.id }
             if $1 == artist.id { return false }
             return UnifiedCatalogIdentity.key($0) < UnifiedCatalogIdentity.key($1)
@@ -456,6 +470,8 @@ nonisolated struct MusicCatalogService: Sendable {
 
     func artistHeroArtwork(for artist: MusicArtistSnapshot, recordings: [MusicTrackSnapshot]) async -> String? {
         let knownArtist = await ArtistCollaborationStore.shared.identity(for: artist) ?? artist
+        guard registry.catalogService(for: .qq) != nil,
+              ArtistHeroArtworkPolicy.qqArtworkURL(for: knownArtist) != nil else { return nil }
         return await ArtistHeroArtworkResolver.shared.artwork(for: knownArtist, recordings: recordings) { query in
             guard let service = registry.catalogService(for: .qq) else { return [] }
             return try await service.search(query, page: 1, limit: 50)
@@ -488,26 +504,29 @@ nonisolated struct MusicCatalogService: Sendable {
 
     /// Playback needs recording candidates only, not artist/album search pages.
     /// The caller validates identity before trying any returned endpoint.
-    func playbackCandidates(for recording: MusicTrackSnapshot, sources: [CatalogSource]) async -> [MusicTrackSnapshot] {
+    func playbackCandidates(for recording: MusicTrackSnapshot, source: CatalogSource) async -> [MusicTrackSnapshot] {
         let query = ([recording.title] + recording.artists.prefix(2)).joined(separator: " ")
-        return await withTaskGroup(of: (Int, [MusicTrackSnapshot]).self) { group in
-            for (index, source) in sources.enumerated() {
-                guard registry.officialPlaybackService(for: source) != nil,
-                      let service = registry.catalogService(for: source) else { continue }
-                group.addTask {
-                    do {
-                        try Task.checkCancellation()
-                        return (index, try await service.search(query, page: 1, limit: 12))
-                    } catch { return (index, []) }
-                }
-            }
-            var results: [(Int, [MusicTrackSnapshot])] = []
-            for await result in group { results.append(result) }
-            return results.sorted { $0.0 < $1.0 }.flatMap { $0.1 }
-        }
+        guard registry.officialPlaybackService(for: source) != nil,
+              let service = registry.catalogService(for: source) else { return [] }
+        do {
+            try Task.checkCancellation()
+            let candidates = try await service.search(query, page: 1, limit: 12)
+            try Task.checkCancellation()
+            return candidates.filter { $0.source == source }
+        } catch { return [] }
     }
 
     func lyrics(for request: CatalogLyricsRequest) async throws -> SourceLyrics {
+        guard registry.catalogService(for: request.source) != nil else { throw MusicServiceError.sourceUnavailable }
+        let key = CatalogResponseCache.key(["lyrics", request.source.rawValue, request.playbackID, request.lyricID ?? ""])
+        if let cached = await CatalogResponseCache.shared.value(for: key, as: SourceLyrics.self) { return cached }
+        let result = try await loadLyrics(for: request)
+        try Task.checkCancellation()
+        await CatalogResponseCache.shared.insert(result, for: key, lifetime: 86400)
+        return result
+    }
+
+    private func loadLyrics(for request: CatalogLyricsRequest) async throws -> SourceLyrics {
         try Task.checkCancellation()
 
         switch request.source {
@@ -529,9 +548,10 @@ nonisolated struct MusicCatalogService: Sendable {
             }
         case .joox:
             break
-        case .mock, .spotify:
-            // Local embedded lyrics are owned by PlayerController. This
-            // catalog layer must not reinterpret or refetch them.
+        default:
+            if let service = registry.officialLyricsService(for: request.source) {
+                return try await service.lyrics(for: request)
+            }
             throw MusicServiceError.sourceUnavailable
         }
 

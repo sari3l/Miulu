@@ -4,7 +4,8 @@ import SwiftData
 struct GenreDetailView: View {
     let localID: UUID
     @Query private var genres: [Genre]
-    @Query private var tracks: [Track]
+    @Query(sort: \LocalTrackRecord.title) private var trackRecords: [LocalTrackRecord]
+    private var tracks: [Track] { trackRecords.filter(\.isInLibrary).map { $0.projection() } }
     @Environment(PlayerController.self) private var player
     @Environment(\.modelContext) private var modelContext
 
@@ -12,10 +13,6 @@ struct GenreDetailView: View {
         self.localID = localID
         let id = localID
         _genres = Query(filter: #Predicate<Genre> { $0.localID == id })
-        _tracks = Query(
-            filter: #Predicate<Track> { $0.isInLibrary == true },
-            sort: \Track.name
-        )
     }
 
     var body: some View {

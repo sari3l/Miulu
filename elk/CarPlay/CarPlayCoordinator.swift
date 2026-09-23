@@ -12,11 +12,15 @@ final class CarPlayCoordinator: NSObject, CPNowPlayingTemplateObserver {
     }
 
     private let services: CarPlayServices
+    private lazy var browse = CarPlayBrowseCoordinator(services: services)
+    private let detailHeader = CarPlayDetailHeader()
+    private let artwork = CarPlayArtworkLoader()
+    private var awaitingCatalogPlayback = false
     private var player: PlayerController { services.player }
     private var interfaceController: CPInterfaceController?
     private let libraryTab = CarPlayTemplateFactory.list("资料库", symbol: "music.note.house", emptyMessage: "资料库为空")
     private let playlistsTab = CarPlayTemplateFactory.list("歌单", symbol: "music.note.list", emptyMessage: "还没有歌单")
-    private let recentTab = CarPlayTemplateFactory.list("最近播放", symbol: "clock", emptyMessage: "还没有播放记录")
+    private lazy var recentTab = detailHeader.makeTemplate("最近播放", symbol: "clock", emptyMessage: "还没有播放记录")
     private let queueTab = CarPlayTemplateFactory.list("播放队列", symbol: "list.bullet", emptyMessage: "还没有播放队列")
     private var snapshot = CarPlayLibrarySnapshot(entries: [], playlists: [])
     private var detail: Detail?
@@ -39,7 +43,12 @@ final class CarPlayCoordinator: NSObject, CPNowPlayingTemplateObserver {
     func connect(_ controller: CPInterfaceController) {
         interfaceController = controller
         connectionID = UUID()
-        let root = CPTabBarTemplate(templates: [libraryTab, playlistsTab, recentTab, queueTab])
+        browse.openLocalPlaylist = { [weak self] in self?.showDetail(.playlist($0.localID), title: $0.name) }
+        browse.showNowPlaying = { [weak self] in self?.showNowPlaying() }
+        browse.awaitCatalogPlayback = { [weak self] in self?.awaitingCatalogPlayback = true }
+        browse.configureNavigation = { [weak self] in self?.addNowPlayingButton(to: $0) }
+        browse.connect(controller)
+        let root = CPTabBarTemplate(templates: browse.templates + [libraryTab])
         controller.setRootTemplate(root, animated: false) { [weak self] success, error in
             if !success {
                 self?.logger.error("Unable to install CarPlay root: \(error?.localizedDescription ?? "unknown", privacy: .public)")
@@ -48,6 +57,7 @@ final class CarPlayCoordinator: NSObject, CPNowPlayingTemplateObserver {
         CPNowPlayingTemplate.shared.add(self)
         CPNowPlayingTemplate.shared.upNextTitle = "播放队列"
         CPNowPlayingTemplate.shared.isAlbumArtistButtonEnabled = false
+        if #available(iOS 27.0, *) { CPNowPlayingTemplate.shared.allowsMiniPlayer = true }
         do {
             try services.prepareLocalLibrary()
             reloadLibrary()
@@ -67,6 +77,10 @@ final class CarPlayCoordinator: NSObject, CPNowPlayingTemplateObserver {
 
     func disconnect() {
         connectionID = UUID()
+        browse.disconnect()
+        detailHeader.cancel()
+        artwork.cancel()
+        awaitingCatalogPlayback = false
         startupTask?.cancel()
         detailTask?.cancel()
         refreshTask?.cancel()
@@ -111,6 +125,7 @@ final class CarPlayCoordinator: NSObject, CPNowPlayingTemplateObserver {
                 playlists: try services.context.fetch(FetchDescriptor<Playlist>())
             )
             refreshLibraryTab()
+            browse.updateLibrary(snapshot)
             playlistsTab.updateSections(snapshot.playlists.isEmpty ? [] : [CPListSection(items:
                 snapshot.playlists.prefix(CarPlayTemplateFactory.rowLimit).map { playlist in
                     CarPlayTemplateFactory.action(playlist.name,
@@ -121,6 +136,7 @@ final class CarPlayCoordinator: NSObject, CPNowPlayingTemplateObserver {
                 }
             )])
             recentTab.updateSections(trackSections(snapshot.recent, title: "最近播放"))
+            updateDetailHeader(recentTab, title: "最近播放", tracks: snapshot.recent)
             refreshDetail()
             refreshPlayback()
         } catch {
@@ -150,6 +166,21 @@ final class CarPlayCoordinator: NSObject, CPNowPlayingTemplateObserver {
             },
             CarPlayTemplateFactory.action("我喜欢", detail: "\(snapshot.favorites.count) 首", symbol: "star", disclosure: true) { [weak self] in
                 self?.showDetail(.favorites, title: "我喜欢")
+            },
+            CarPlayTemplateFactory.action("歌单", detail: "\(snapshot.playlists.count) 个", symbol: "music.note.list", disclosure: true) { [weak self] in
+                guard let self else { return }
+                addNowPlayingButton(to: playlistsTab)
+                push(playlistsTab)
+            },
+            CarPlayTemplateFactory.action("最近播放", detail: "\(snapshot.recent.count) 首", symbol: "clock", disclosure: true) { [weak self] in
+                guard let self else { return }
+                addNowPlayingButton(to: recentTab)
+                push(recentTab)
+            },
+            CarPlayTemplateFactory.action("播放队列", symbol: "list.bullet", disclosure: true) { [weak self] in
+                guard let self else { return }
+                addNowPlayingButton(to: queueTab)
+                push(queueTab)
             }
         ])]
         // Keep saved content accessible when account/network sync fails.
@@ -167,7 +198,7 @@ final class CarPlayCoordinator: NSObject, CPNowPlayingTemplateObserver {
 
     private func showDetail(_ route: Detail, title: String) {
         detailTask?.cancel()
-        let template = CarPlayTemplateFactory.list(title, symbol: "music.note.list", emptyMessage: "还没有歌曲")
+        let template = detailHeader.makeTemplate(title, symbol: "music.note.list", emptyMessage: "还没有歌曲")
         detail = route
         detailTemplate = template
         detailError = nil
@@ -212,11 +243,13 @@ final class CarPlayCoordinator: NSObject, CPNowPlayingTemplateObserver {
             tracks = playlist?.orderedTracks ?? []
         }
         template.emptyViewTitleVariants = ["还没有歌曲"]
-        var sections = trackSections(tracks, title: template.title ?? "歌曲", playlist: playlist)
+        let title = template.tabTitle ?? "歌曲"
+        updateDetailHeader(template, title: title, tracks: tracks, playlist: playlist)
+        var sections = trackSections(tracks, title: title, playlist: playlist)
         if let detailError, let playlist {
             // Reserve one row so adding the retry action cannot exceed the template limit.
-            sections = trackSections(Array(tracks.prefix(max(0, CarPlayTemplateFactory.rowLimit - 2))),
-                                     title: template.title ?? "歌曲", playlist: playlist, fullQueue: tracks)
+            sections = trackSections(Array(tracks.prefix(max(0, CarPlayTemplateFactory.rowLimit - 1))),
+                                     title: title, playlist: playlist, fullQueue: tracks)
             sections.append(CPListSection(items: [CarPlayTemplateFactory.action(
                 "加载失败，轻点重试", detail: detailError, symbol: "arrow.clockwise"
             ) { [weak self, weak template] in
@@ -229,7 +262,8 @@ final class CarPlayCoordinator: NSObject, CPNowPlayingTemplateObserver {
 
     private func trackSections(_ tracks: [Track], title: String, playlist: Playlist? = nil,
                                fullQueue: [Track]? = nil) -> [CPListSection] {
-        CarPlayTemplateFactory.tracks(tracks, player: player, playAll: true) { [weak self] track in
+        CarPlayTemplateFactory.tracks(tracks, player: player, artwork: artwork,
+                                     scale: interfaceController?.carTraitCollection.displayScale ?? 2) { [weak self] track in
             guard let self else { return }
             player.play(track, in: fullQueue ?? tracks, context: services.context,
                         originPlaylist: playlist, originTitle: title)
@@ -237,10 +271,25 @@ final class CarPlayCoordinator: NSObject, CPNowPlayingTemplateObserver {
         }
     }
 
+    private func updateDetailHeader(_ template: CPListTemplate, title: String, tracks: [Track], playlist: Playlist? = nil) {
+        let subtitle = playlist.map { $0.ownership == .account ? $0.source.displayName : "本地歌单" } ?? "资料库"
+        detailHeader.update(template, content: CarPlayDetailContent(title: title, subtitle: subtitle,
+            artwork: playlist?.pictureID ?? tracks.first?.coverURL), count: tracks.count,
+            scale: interfaceController?.carTraitCollection.displayScale ?? 2) { [weak self] shuffled in
+                guard let self else { return }
+                let queue = shuffled ? tracks.shuffled() : tracks
+                guard let first = queue.first else { return }
+                player.isShuffled = shuffled
+                player.play(first, in: queue, context: services.context, originPlaylist: playlist, originTitle: title)
+                showNowPlaying()
+            }
+    }
+
     private func observePlayer() {
         let connection = connectionID
         withObservationTracking {
             _ = player.currentTrack
+            _ = player.currentTrack?.isFavorite
             _ = player.queue
             _ = player.queueIndex
             _ = player.isPlaying
@@ -259,9 +308,15 @@ final class CarPlayCoordinator: NSObject, CPNowPlayingTemplateObserver {
 
     private func refreshPlayback() {
         guard interfaceController != nil else { return }
+        if awaitingCatalogPlayback, player.currentTrack != nil {
+            awaitingCatalogPlayback = false
+            showNowPlaying()
+        }
         queueTab.updateSections(queueSections())
         queueDetailTemplate?.updateSections(queueSections())
-        for template in [libraryTab, playlistsTab, recentTab, queueTab] + [detailTemplate, queueDetailTemplate].compactMap({ $0 }) {
+        for template in browse.templates + [libraryTab, playlistsTab, recentTab, queueTab]
+            + (interfaceController?.templates.compactMap { $0 as? CPListTemplate } ?? [])
+            + [detailTemplate, queueDetailTemplate].compactMap({ $0 }) {
             addNowPlayingButton(to: template)
             for section in template.sections {
                 for case let item as CPListItem in section.items {
@@ -290,7 +345,8 @@ final class CarPlayCoordinator: NSObject, CPNowPlayingTemplateObserver {
 
     private func queueSections() -> [CPListSection] {
         let queue = Array(player.queue.dropFirst(max(0, player.queueIndex)))
-        return CarPlayTemplateFactory.tracks(queue, player: player, playAll: false) { [weak self] track in
+        return CarPlayTemplateFactory.tracks(queue, player: player, artwork: artwork,
+                                            scale: interfaceController?.carTraitCollection.displayScale ?? 2) { [weak self] track in
             guard let self else { return }
             player.playFromCurrentQueue(track, context: services.context)
             showNowPlaying()
@@ -298,38 +354,39 @@ final class CarPlayCoordinator: NSObject, CPNowPlayingTemplateObserver {
     }
 
     private func refreshNowPlayingButtons() {
-        let like = CPNowPlayingAddToLibraryButton { [weak self] _ in
+        let isFavorite = player.currentTrack?.isFavorite ?? false
+        let like = CPNowPlayingImageButton(image: glyph(isFavorite ? "star.fill" : "star")) { [weak self] _ in
             guard let self, let track = player.currentTrack else { return }
             do {
                 try services.library.toggleFavorite(track, in: services.context)
                 reloadLibrary()
             } catch { showLibraryError(error) }
         }
-        like.isSelected = player.currentTrack?.isFavorite ?? false
+        like.isSelected = isFavorite
         like.isEnabled = player.currentTrack != nil
-        let shuffle = CPNowPlayingImageButton(image: glyph("shuffle", active: player.isShuffled)) { [weak self] _ in
+        let shuffle = CPNowPlayingImageButton(image: glyph("shuffle")) { [weak self] _ in
             self?.player.isShuffled.toggle()
         }
-        let repeatButton = CPNowPlayingImageButton(image: glyph(player.repeatMode == .one ? "repeat.1" : "repeat",
-                                                               active: player.repeatMode != .off)) { [weak self] _ in
+        let repeatButton = CPNowPlayingImageButton(image: glyph(player.repeatMode == .one ? "repeat.1" : "repeat")) { [weak self] _ in
             self?.player.cycleRepeat()
         }
+        // CarPlay recolors custom images; selected state must be reported explicitly.
+        shuffle.isSelected = player.isShuffled
+        repeatButton.isSelected = player.repeatMode != .off
         shuffle.isEnabled = !player.queue.isEmpty
         repeatButton.isEnabled = player.currentTrack != nil
         CPNowPlayingTemplate.shared.isUpNextButtonEnabled = !player.queue.isEmpty
         CPNowPlayingTemplate.shared.updateNowPlayingButtons([like, shuffle, repeatButton])
     }
 
-    private func glyph(_ name: String, active: Bool) -> UIImage {
-        (UIImage(systemName: name) ?? UIImage()).withTintColor(active ? .systemOrange : .secondaryLabel,
-                                                              renderingMode: .alwaysOriginal)
+    private func glyph(_ name: String) -> UIImage {
+        (UIImage(systemName: name) ?? UIImage()).withRenderingMode(.alwaysTemplate)
     }
 
     private func addNowPlayingButton(to template: CPListTemplate) {
-        guard player.currentTrack != nil else { template.trailingNavigationBarButtons = []; return }
-        template.trailingNavigationBarButtons = [CPBarButton(title: "正在播放") { [weak self] _ in
-            self?.showNowPlaying()
-        }]
+        if #unavailable(iOS 27.0), player.currentTrack != nil {
+            template.trailingNavigationBarButtons = [CPBarButton(title: "正在播放") { [weak self] _ in self?.showNowPlaying() }]
+        } else { template.trailingNavigationBarButtons = [] }
     }
 
     private func showNowPlaying() {
@@ -338,6 +395,11 @@ final class CarPlayCoordinator: NSObject, CPNowPlayingTemplateObserver {
         guard controller.topTemplate !== template else { return }
         if controller.templates.contains(where: { $0 === template }) {
             controller.pop(to: template, animated: true, completion: nil)
+        } else if controller.templates.count >= 4 {
+            // Reserve one level above Now Playing for its queue within the five-template limit.
+            controller.popTemplate(animated: false) { [weak self] success, _ in
+                if success { self?.push(template) }
+            }
         } else { push(template) }
     }
 

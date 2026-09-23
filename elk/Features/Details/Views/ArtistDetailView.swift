@@ -3,16 +3,16 @@ import SwiftData
 
 struct ArtistDetailView: View {
     let localID: UUID
-    @Query private var artists: [Artist]
+    @Query private var artists: [LocalArtistRecord]
 
     init(localID: UUID) {
         self.localID = localID
         let id = localID
-        _artists = Query(filter: #Predicate<Artist> { $0.localID == id })
+        _artists = Query(filter: #Predicate<LocalArtistRecord> { $0.localID == id })
     }
 
     var body: some View {
-        if let artist = artists.first {
+        if let artist = artists.first?.projection(includeContent: true) {
             let artistTracks = artistRankingTracks(artist)
             let artistAlbums = artist.albums.sorted {
                 let leftDate = $0.releaseDate ?? .distantPast
@@ -91,7 +91,7 @@ struct ArtistDetailView: View {
             .ignoresSafeArea(.container, edges: .top)
             .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
 #endif
-            .navigationTitle(MusicDisplayText.simplified(artist.name))
+            .musicDetailStyle(title: artist.name, artwork: artist.artworkURL)
             .toolbar {
 #if os(macOS)
                 ToolbarSpacer(.flexible, placement: .principal)
@@ -114,17 +114,17 @@ struct ArtistDetailView: View {
 /// Local previews keep their own library ordering when expanded as well.
 struct LocalArtistSongsView: View {
     let localID: UUID
-    @Query private var artists: [Artist]
+    @Query private var artists: [LocalArtistRecord]
 
     init(localID: UUID) {
         self.localID = localID
         let id = localID
-        _artists = Query(filter: #Predicate<Artist> { $0.localID == id })
+        _artists = Query(filter: #Predicate<LocalArtistRecord> { $0.localID == id })
     }
 
     var body: some View {
         Group {
-            if let artist = artists.first {
+            if let artist = artists.first?.projection(includeContent: true) {
                 let tracks = artistRankingTracks(artist)
                 ScrollView {
                     LazyVStack(spacing: 0) {

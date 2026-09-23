@@ -81,12 +81,12 @@ nonisolated struct CatalogLyricsRequest: Equatable, Sendable {
     }
 }
 
-nonisolated enum SourceLyricsProvenance: String, Equatable, Sendable {
+nonisolated enum SourceLyricsProvenance: String, Codable, Equatable, Sendable {
     case official
     case pyncmd
 }
 
-nonisolated struct SourceLyrics: Equatable, Sendable {
+nonisolated struct SourceLyrics: Codable, Equatable, Sendable {
     let original: String
     let translated: String?
     let provenance: SourceLyricsProvenance
@@ -381,7 +381,9 @@ nonisolated struct MusicCatalogPage<Item: Sendable>: Sendable {
     }
 }
 
-nonisolated struct MusicArtistContent: Sendable {
+extension MusicCatalogPage: Codable where Item: Codable {}
+
+nonisolated struct MusicArtistContent: Codable, Sendable {
     let tracks: MusicCatalogPage<MusicTrackSnapshot>
     let albums: MusicCatalogPage<MusicAlbumSnapshot>
 }
@@ -470,6 +472,16 @@ nonisolated protocol MusicHomeRecommendationService: Sendable {
     ) async throws -> MusicHomeRecommendations
 }
 
+/// Public editorial releases, independent of account-scoped recommendations.
+nonisolated protocol MusicDiscoverySourceService: Sendable {
+    func newReleaseTracks() async throws -> [MusicTrackSnapshot]
+}
+
+/// Optional public album catalogue; advertised only by providers with this feed.
+nonisolated protocol MusicAlbumDiscoverySourceService: Sendable {
+    func newReleaseAlbums() async throws -> [MusicAlbumSnapshot]
+}
+
 /// Optional radio/podcast capability. Accounts are optional because both
 /// providers expose public stations while still accepting credentials for
 /// stations whose availability is account-dependent.
@@ -495,99 +507,52 @@ nonisolated protocol MusicSourceService:
     MusicAccountPlaylistService
 {}
 
+/// Registry membership determines availability; persisted source IDs outlive adapters.
 nonisolated struct MusicSourceRegistry: Sendable {
-    let netease: any MusicSourceService
-    let qq: any MusicSourceService
-    let joox: any MusicCatalogSourceService
+    private let services: [CatalogSource: any MusicCatalogSourceService]
+    private let enabledSources: Set<CatalogSource>
 
-    init(
-        netease: any MusicSourceService,
-        qq: any MusicSourceService,
-        joox: any MusicCatalogSourceService
-    ) {
-        self.netease = netease
-        self.qq = qq
-        self.joox = joox
+    init(services: [CatalogSource: any MusicCatalogSourceService], enabledSources: Set<CatalogSource>? = nil) {
+        self.services = services
+        self.enabledSources = enabledSources ?? Set(services.keys)
     }
 
-    let catalogSources: [CatalogSource] = [.netease, .qq, .joox]
-    let accountSources: [CatalogSource] = [.netease, .qq]
+    init(netease: any MusicSourceService, qq: any MusicSourceService, joox: any MusicCatalogSourceService) {
+        self.init(services: [.netease: netease, .qq: qq, .joox: joox])
+    }
 
+    var catalogSources: [CatalogSource] {
+        CatalogSourcePriority.ordered(services.keys.filter(enabledSources.contains).sorted { $0.rawValue < $1.rawValue }, by: { $0 })
+    }
+    var accountSources: [CatalogSource] { catalogSources.filter { accountService(for: $0) != nil } }
     func catalogService(for source: CatalogSource) -> (any MusicCatalogSourceService)? {
-        switch source {
-        case .netease: netease
-        case .qq: qq
-        case .joox: joox
-        case .mock, .spotify: nil
-        }
+        enabledSources.contains(source) ? services[source] : nil
     }
-
-    func catalogDetailService(
-        for source: CatalogSource
-    ) -> (any MusicCatalogDetailService)? {
+    func catalogDetailService(for source: CatalogSource) -> (any MusicCatalogDetailService)? {
         catalogService(for: source) as? any MusicCatalogDetailService
     }
-
-    func searchSuggestionService(
-        for source: CatalogSource
-    ) -> (any MusicSearchSuggestionSourceService)? {
+    func searchSuggestionService(for source: CatalogSource) -> (any MusicSearchSuggestionSourceService)? {
         catalogService(for: source) as? any MusicSearchSuggestionSourceService
     }
-
     func accountService(for source: CatalogSource) -> (any MusicAccountService)? {
-        switch source {
-        case .netease: netease
-        case .qq: qq
-        case .mock, .joox, .spotify: nil
-        }
+        catalogService(for: source) as? any MusicAccountService
     }
-
-    func accountPlaylistService(
-        for source: CatalogSource
-    ) -> (any MusicAccountPlaylistService)? {
-        switch source {
-        case .netease: netease
-        case .qq: qq
-        case .mock, .joox, .spotify: nil
-        }
+    func accountPlaylistService(for source: CatalogSource) -> (any MusicAccountPlaylistService)? {
+        catalogService(for: source) as? any MusicAccountPlaylistService
     }
-
-    func homeRecommendationService(
-        for source: CatalogSource
-    ) -> (any MusicHomeRecommendationService)? {
-        switch source {
-        case .netease: netease as? any MusicHomeRecommendationService
-        case .qq: qq as? any MusicHomeRecommendationService
-        case .mock, .joox, .spotify: nil
-        }
+    func homeRecommendationService(for source: CatalogSource) -> (any MusicHomeRecommendationService)? {
+        catalogService(for: source) as? any MusicHomeRecommendationService
     }
-
+    func discoveryService(for source: CatalogSource) -> (any MusicDiscoverySourceService)? {
+        catalogService(for: source) as? any MusicDiscoverySourceService
+    }
     func radioService(for source: CatalogSource) -> (any MusicRadioService)? {
-        switch source {
-        case .netease: netease as? any MusicRadioService
-        case .qq: qq as? any MusicRadioService
-        case .mock, .joox, .spotify: nil
-        }
+        catalogService(for: source) as? any MusicRadioService
     }
-
-    func officialPlaybackService(
-        for source: CatalogSource
-    ) -> (any MusicOfficialPlaybackService)? {
-        switch source {
-        case .netease: netease
-        case .qq: qq
-        case .mock, .joox, .spotify: nil
-        }
+    func officialPlaybackService(for source: CatalogSource) -> (any MusicOfficialPlaybackService)? {
+        catalogService(for: source) as? any MusicOfficialPlaybackService
     }
-
-
-    func officialLyricsService(
-        for source: CatalogSource
-    ) -> (any MusicOfficialLyricsService)? {
-        switch source {
-        case .netease: netease
-        case .qq: qq
-        case .mock, .joox, .spotify: nil
-        }
+    func officialLyricsService(for source: CatalogSource) -> (any MusicOfficialLyricsService)? {
+        catalogService(for: source) as? any MusicOfficialLyricsService
     }
 }

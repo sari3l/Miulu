@@ -78,6 +78,15 @@ struct SearchResultsContent: View {
     }
 
     private var resultSections: some View {
+#if os(iOS)
+        IOSSearchResultsView(
+            query: query,
+            result: result,
+            bestResults: bestResults,
+            playlists: matchingPlaylists,
+            isLoading: isLoading
+        )
+#else
         LazyVStack(alignment: .leading, spacing: 32) {
             if isLoading, result == nil {
                 SearchLoadingSkeleton()
@@ -115,6 +124,7 @@ struct SearchResultsContent: View {
                 .padding(.top, 8)
         }
         .padding(24)
+#endif
     }
 
     private func fullPageState<Content: View>(

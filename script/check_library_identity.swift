@@ -17,12 +17,12 @@ struct LibraryIdentityProbe {
         let context = ModelContext(container)
         let tracks = try context.fetch(FetchDescriptor<Track>())
         let matching = tracks.filter { $0.name == "Song" && $0.albumName == "Album" && $0.duration < 202 }
-        precondition(matching.count == 2 && matching.allSatisfy { $0.localRecord?.localID == savedID })
+        precondition(matching.count == 2 && matching.allSatisfy { $0.identityRecord?.localID == savedID })
         precondition(matching.first!.libraryPlayCount == 7, "Counts must survive reload")
-        precondition(matching.first!.artists.first!.localRecord?.artworkURL == "https://example.com/artist.jpg", "Shared artwork must survive reload")
-        precondition(matching.first!.artists.first!.localRecord?.artworkSourceRaw == CatalogSource.netease.rawValue)
-        precondition(matching.first!.album!.localRecord!.isFavorite, "Album favorite must persist")
-        precondition(!matching.first!.artists.first!.localRecord!.isFavorite, "Artist favorite remains independent")
+        precondition(matching.first!.artists.first!.identityRecord?.artworkURL == "https://example.com/artist.jpg", "Shared artwork must survive reload")
+        precondition(matching.first!.artists.first!.identityRecord?.artworkSourceRaw == CatalogSource.netease.rawValue)
+        precondition(matching.first!.album!.identityRecord!.isFavorite, "Album favorite must persist")
+        precondition(!matching.first!.artists.first!.identityRecord!.isFavorite, "Artist favorite remains independent")
         precondition(matching.allSatisfy(\.isFavorite), "Song favorite is shared across sources")
         let fallbackRecords = try context.fetch(FetchDescriptor<LocalAlbumRecord>()).filter { $0.matchKey.hasPrefix("library-group:") }
         precondition(fallbackRecords.count == 1 && fallbackRecords[0].isFavorite, "Display-only album favorite must persist")
@@ -50,7 +50,7 @@ struct LibraryIdentityProbe {
             precondition(MusicDisplayText.matches(group.name, query: query))
             precondition(libraryTrackMatches(track, query: query))
         }
-        let record = artist.localRecord!
+        let record = artist.identityRecord!
         precondition(group.record === record && !record.isFavorite)
         record.isFavorite = true
         try context.save()
@@ -150,33 +150,37 @@ struct LibraryIdentityProbe {
         context.insert(PlaylistEntry(position: 0, playlist: recent, track: cached))
         try context.save()
         try LocalLibraryIdentityStore.reconcile(in: context)
-        precondition(a.localRecord === b.localRecord)
-        precondition(a.album?.localRecord === b.album?.localRecord)
-        precondition(a.artists.first?.localRecord === b.artists.first?.localRecord)
+        precondition(a.identityRecord === b.identityRecord)
+        precondition(a.album?.identityRecord === b.album?.identityRecord)
+        precondition(a.artists.first?.identityRecord === b.artists.first?.identityRecord)
         precondition(b.artists.first?.artworkURL == "https://example.com/artist.jpg")
-        precondition(b.album?.localRecord?.artworkURL == "https://example.com/album.jpg")
-        precondition(a.localRecord !== live.localRecord && a.localRecord !== long.localRecord)
-        a.album!.localRecord!.isFavorite = true
-        precondition(b.album!.localRecord!.isFavorite)
-        precondition(!b.artists.first!.localRecord!.isFavorite)
+        precondition(b.album?.identityRecord?.artworkURL == "https://example.com/album.jpg")
+        precondition(a.identityRecord !== live.identityRecord && a.identityRecord !== long.identityRecord)
+        a.album!.identityRecord!.isFavorite = true
+        precondition(b.album!.identityRecord!.isFavorite)
+        precondition(!b.artists.first!.identityRecord!.isFavorite)
         precondition(b.isFavorite)
         a.playCount = 3; b.playCount = 4
+        try LocalEntityStore.migrate(in: context)
         var entries = try context.fetch(FetchDescriptor<PlaylistEntry>())
         var library = PlaylistLibrarySnapshot(entries: entries)
         precondition(library.tracks.count == 3 && !library.tracks.contains { $0 === cached })
+        precondition(library.tracks.first { $0.identityRecord === a.identityRecord }?.source == .qq,
+                     "Saved QQ variant takes priority over an earlier saved NetEase variant")
         precondition(a.libraryPlayCount == 7)
-        let album = library.albums.first { $0.tracks.contains { $0.localRecord === a.localRecord } }!
-        precondition(Set(album.fullAlbums.map(\.source)) == [.netease, .qq])
+        let album = library.albums.first { $0.tracks.contains { $0.identityRecord === a.identityRecord } }!
+        precondition(album.fullAlbums.map(\.source) == [.qq, .netease])
         precondition(Set(album.fullAlbums.map(\.providerID)) == ["album-a", "album-b"])
-        let savedID = a.localRecord!.localID
+        let savedID = a.identityRecord!.localID
         try LocalLibraryIdentityStore.reconcile(in: context)
-        precondition(a.localRecord!.localID == savedID)
+        precondition(a.identityRecord!.localID == savedID)
         // Removing one source and one playlist must not remove the remaining favorite.
         for entry in entries where entry.playlist === playlist { context.delete(entry) }
         try context.save()
         entries = try context.fetch(FetchDescriptor<PlaylistEntry>())
         library = PlaylistLibrarySnapshot(entries: entries)
-        precondition(library.tracks.count == 1 && library.tracks[0].localRecord!.localID == savedID)
+        precondition(library.tracks.count == 1 && library.tracks[0].identityRecord!.localID == savedID)
+        precondition(library.tracks[0].identityRecord === a.identityRecord, "Membership belongs to the entity independently of the selected provider")
         return savedID
     }
 }

@@ -4,6 +4,7 @@ struct CatalogArtistDetailView: View {
     let artist: MusicArtistSnapshot
 
     @Environment(SearchState.self) private var search
+    @Environment(\.recordsCatalogSearchHistory) private var recordsSearchHistory
     @State private var catalogTracks: [MusicTrackSnapshot] = []
     @State private var catalogArtists: [MusicArtistSnapshot] = []
     @State private var catalogAlbums: [MusicAlbumSnapshot] = []
@@ -110,7 +111,7 @@ struct CatalogArtistDetailView: View {
         .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
 #endif
         .catalogLibraryMetadata()
-        .navigationTitle(artist.displayName)
+        .musicDetailStyle(title: artist.displayName, artwork: artworkURL)
             .toolbar {
 #if os(macOS)
                 ToolbarSpacer(.flexible, placement: .principal)
@@ -122,7 +123,7 @@ struct CatalogArtistDetailView: View {
                 }
             }
         .task(id: artist.id) {
-            search.recordRecentResult(.artist(artist))
+            if recordsSearchHistory { search.recordRecentResult(.artist(artist)) }
             await reload()
         }
         .onDisappear {

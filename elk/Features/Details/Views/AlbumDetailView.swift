@@ -3,16 +3,16 @@ import SwiftData
 
 struct AlbumDetailView: View {
     let localID: UUID
-    @Query private var albums: [Album]
+    @Query private var albums: [LocalAlbumRecord]
 
     init(localID: UUID) {
         self.localID = localID
         let id = localID
-        _albums = Query(filter: #Predicate<Album> { $0.localID == id })
+        _albums = Query(filter: #Predicate<LocalAlbumRecord> { $0.localID == id })
     }
 
     var body: some View {
-        if let album = albums.first {
+        if let album = albums.first?.projection(includeTracks: true) {
             LocalAlbumDetailContent(
                 album: album, title: album.name, artistName: album.artistName,
                 artworkURL: album.pictureID, seed: albumArtworkSeed(album),
@@ -57,12 +57,14 @@ struct LocalAlbumDetailContent: View {
             .listRowSeparator(.hidden)
             .listRowBackground(Color.clear)
 
+#if !os(iOS)
             if !tracks.isEmpty {
                 PlaylistTrackColumnHeader(layout: layout)
                     .listRowInsets(EdgeInsets())
                     .listRowSeparator(.hidden)
                     .listRowBackground(Color.clear)
             }
+#endif
 
             ForEach(Array(tracks.enumerated()), id: \.element.localID) { index, track in
                 TrackRow(
@@ -70,7 +72,8 @@ struct LocalAlbumDetailContent: View {
                     index: index + 1,
                     playbackQueue: tracks,
                     playbackQueueTitle: title,
-                    playlistLayout: layout
+                    playlistLayout: layout,
+                    usesMobileAlbumRow: true
                 )
                 .listRowInsets(EdgeInsets())
                 .listRowBackground(Color.clear)
@@ -125,7 +128,7 @@ struct LocalAlbumDetailContent: View {
                 .allowsHitTesting(false)
             }
         }
-        .navigationTitle(MusicDisplayText.simplified(title))
+        .musicDetailStyle(title: title, artwork: artworkURL)
         .toolbar {
 #if os(macOS)
             ToolbarSpacer(.flexible, placement: .principal)

@@ -13,7 +13,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         guard let services = CarPlayServices.shared else {
             let template = CPListTemplate(title: "Elk", sections: [])
             template.emptyViewTitleVariants = ["无法加载资料库"]
-            template.emptyViewSubtitleVariants = ["请在停车后打开 iPhone 上的 Elk 重试。"]
+            template.emptyViewSubtitleVariants = ["请稍后重新打开 Elk。"]
             interfaceController.setRootTemplate(template, animated: false, completion: nil)
             return
         }

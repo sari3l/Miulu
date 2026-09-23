@@ -281,7 +281,7 @@ private struct MusicSourceLogo: View {
                     .saturation(isLoggedIn ? 1 : 0)
                     .brightness(isLoggedIn ? 0 : -0.12)
                     .opacity(isLoggedIn ? 1 : 0.72)
-            case .mock, .joox, .spotify:
+            default:
                 EmptyView()
             }
         }

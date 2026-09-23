@@ -171,7 +171,11 @@ private struct TimedLyricsView: View {
                 nowPlayingViewportHeight: geometry.size.height
             )
                 .scrollTargetLayout()
+#if os(iOS)
+                .padding(.horizontal, 4)
+#else
                 .padding(.horizontal, 24)
+#endif
                 .padding(.top, max(84, geometry.size.height * 0.30))
                 .padding(.bottom, max(32, geometry.size.height * 0.70))
         }
@@ -179,11 +183,20 @@ private struct TimedLyricsView: View {
             id: $nowPlayingScrollTargetID,
             anchor: LyricsScrollBehavior.nowPlayingAnchor
         )
+#if os(iOS)
+        .scrollClipDisabled()
+        .mask {
+            IOSLyricsViewportMask()
+                // Allow the blurred glyphs to extend beyond the text column.
+                .padding(.horizontal, -24)
+        }
+#else
         .mask {
             NowPlayingLyricsTopFadeMask(
                 viewportHeight: geometry.size.height
             )
         }
+#endif
         .onAppear {
             nowPlayingScrollTargetID = activeLineID
         }

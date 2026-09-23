@@ -7,7 +7,7 @@ import Foundation
 /// exchange. The source-specific Keychain item contains only the final QQ
 /// Music credential returned by QQ Music's QQ/WeChat login exchange.
 actor QQMusicService: MusicSourceService, MusicCategorizedSearchSourceService,
-    MusicSearchSuggestionSourceService, MusicRadioService
+    MusicSearchSuggestionSourceService, MusicRadioService, MusicDiscoverySourceService, MusicAlbumDiscoverySourceService
 {
     static let shared = QQMusicService()
 
@@ -894,7 +894,8 @@ actor QQMusicService: MusicSourceService, MusicCategorizedSearchSourceService,
             providerID: providerID,
             title: title,
             artists: artists,
-            artworkURL: artwork
+            artworkURL: artwork,
+            releaseDate: Self.albumReleaseDate(string(album["release_time"]))
         )
     }
 
@@ -1162,6 +1163,35 @@ actor QQMusicService: MusicSourceService, MusicCategorizedSearchSourceService,
     }
 
     // MARK: - Home recommendations
+
+    func newReleaseAlbums() async throws -> [MusicAlbumSnapshot] {
+        let envelope = try await postMusicU(
+            requestKey: "newAlbums", module: "newalbum.NewAlbumServer", method: "get_new_album_info",
+            parameter: ["area": 1, "sin": 0, "num": 12],
+            credential: nil, common: webCommon(credential: nil)
+        )
+        try Task.checkCancellation()
+        let payload = dictionary(envelope["data"]) ?? envelope
+        guard let albums = array(payload["albums"]) else { throw MusicServiceError.invalidResponse }
+        return albums.compactMap(mapSearchAlbum)
+    }
+
+    func newReleaseTracks() async throws -> [MusicTrackSnapshot] {
+        let envelope = try await postMusicU(
+            requestKey: "newSongs",
+            module: "newsong.NewSongServer",
+            method: "get_new_song_info",
+            parameter: ["type": 5],
+            credential: nil,
+            common: webCommon(credential: nil)
+        )
+        try Task.checkCancellation()
+        let payload = dictionary(envelope["data"]) ?? envelope
+        guard let songs = array(payload["songlist"]) else {
+            throw MusicServiceError.invalidResponse
+        }
+        return Array(mapSearchTracks(songs).prefix(30))
+    }
 
     func homeRecommendations(
         for account: MusicSourceAccount
