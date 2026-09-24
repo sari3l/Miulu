@@ -311,7 +311,10 @@ struct RemoteTrackRow: View {
         do {
             let track = try resolvedTrack()
             try modelContext.save()
-            player.playNext(track, context: modelContext)
+            let sourceContext = PlaybackSourceContext.catalog(albumID: originCatalogAlbumID,
+                playlistID: originRemotePlaylistID, trackSource: result.source)
+            player.playNext(track, context: modelContext,
+                            preferredSource: sourceContext.preferredSource(for: result.source))
         } catch {
             modelContext.rollback()
             present(error)

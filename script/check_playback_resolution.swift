@@ -27,7 +27,8 @@ nonisolated struct CatalogLyricsRequest {
         let qq = song(.qq, "qq")
         let netease = song(.netease, "netease", artist: "周杰倫")
         let joox = song(.joox, "joox", duration: 0)
-        // Stored primary source and mapping order must not decide priority.
+        // Search has no deliberate source: stored primary and mapping order
+        // must not decide priority.
         var recording = netease
         recording.alternateProviders = joox.providerReferences + qq.providerReferences
         var known = PlaybackResolutionPlan(recording: recording, officialSources: [.netease, .qq])
@@ -51,6 +52,66 @@ nonisolated struct CatalogLyricsRequest {
         precondition(explicit.next() == nil)
         var following = PlaybackResolutionPlan(recording: recording, officialSources: [.netease, .qq])
         attempt(&following, source: .qq, route: .official, id: qq.playbackID)
+
+        // Collection intent must be captured before deduplication replaces the
+        // visible primary provider with the highest-weight provider.
+        let albumID = CatalogEntityID(source: .netease, kind: .album, providerID: "album")
+        let albumContext = PlaybackSourceContext.catalog(albumID: albumID, playlistID: nil, trackSource: netease.source)
+        let playlistContext = PlaybackSourceContext.catalog(albumID: nil, playlistID: "netease:playlist:list", trackSource: netease.source)
+        let searchContext = PlaybackSourceContext.catalog(albumID: nil, playlistID: nil, trackSource: netease.source)
+        let merged = UnifiedCatalogIdentity.tracks([netease, qq, joox])[0]
+        precondition(merged.source == .qq)
+        let mergedPlaylistContext = PlaybackSourceContext.catalog(albumID: nil, playlistID: "netease:playlist:list", trackSource: merged.source)
+        precondition(mergedPlaylistContext.preferredSource(for: merged.source) == .netease,
+                     "The playlist identity wins even if its row was merged before playback")
+        for context in [albumContext, playlistContext] {
+            var collection = PlaybackResolutionPlan(recording: merged, officialSources: [.qq, .netease],
+                preferredSource: context.preferredSource(for: merged.source))
+            attempt(&collection, source: .netease, route: .official, id: netease.playbackID)
+            // URL and runtime failures consume the same remaining plan.
+            attempt(&collection, source: .qq, route: .official, id: qq.playbackID)
+            attempt(&collection, source: .netease, route: .unlock, id: netease.playbackID)
+            attempt(&collection, source: .qq, route: .unlock, id: qq.playbackID)
+            attempt(&collection, source: .joox, route: .unlock, id: joox.playbackID)
+            precondition(collection.next() == nil)
+        }
+        precondition(searchContext.preferredSource(for: netease.source) == nil,
+                     "A clicked search result is still automatically ranked")
+        let mixedPlaylist = PlaybackSourceContext.collection(.mock)
+        precondition(mixedPlaylist.preferredSource(for: .netease) == .netease
+                     && mixedPlaylist.preferredSource(for: .qq) == .qq
+                     && mixedPlaylist.preferredSource(for: .mock) == nil,
+                     "Local mixed playlists retain each entry's source; local files do not gain a remote source")
+        var weightedRemainder = PlaybackResolutionPlan(recording: merged, officialSources: [.netease, .joox, .qq], preferredSource: .joox)
+        attempt(&weightedRemainder, source: .joox, route: .official, id: joox.playbackID)
+        attempt(&weightedRemainder, source: .qq, route: .official, id: qq.playbackID)
+        attempt(&weightedRemainder, source: .netease, route: .official, id: netease.playbackID)
+        var fallbackOnlyOriginal = PlaybackResolutionPlan(recording: merged, officialSources: [.qq, .netease], preferredSource: .joox)
+        attempt(&fallbackOnlyOriginal, source: .joox, route: .unlock, id: joox.playbackID)
+        attempt(&fallbackOnlyOriginal, source: .qq, route: .official, id: qq.playbackID)
+        attempt(&fallbackOnlyOriginal, source: .netease, route: .official, id: netease.playbackID)
+        attempt(&fallbackOnlyOriginal, source: .qq, route: .unlock, id: qq.playbackID)
+        attempt(&fallbackOnlyOriginal, source: .netease, route: .unlock, id: netease.playbackID)
+        precondition(fallbackOnlyOriginal.next() == nil, "A fallback-only collection source is attempted once before other providers")
+
+        var missingOriginal = PlaybackResolutionPlan(recording: qq, officialSources: [.qq, .netease], preferredSource: .netease)
+        guard case .discover(.netease) = missingOriginal.next() else {
+            preconditionFailure("Discover a known collection source before falling back to stored mappings")
+        }
+        missingOriginal.includeDiscovered([netease])
+        attempt(&missingOriginal, source: .netease, route: .official, id: netease.playbackID)
+        attempt(&missingOriginal, source: .qq, route: .official, id: qq.playbackID)
+        var unavailableOriginal = PlaybackResolutionPlan(recording: qq, officialSources: [.qq, .netease], preferredSource: .netease)
+        _ = unavailableOriginal.next()
+        unavailableOriginal.includeDiscovered([])
+        attempt(&unavailableOriginal, source: .qq, route: .official, id: qq.playbackID)
+        attempt(&unavailableOriginal, source: .qq, route: .unlock, id: qq.playbackID)
+        precondition(unavailableOriginal.next() == nil, "A missing original source must not loop or block fallback")
+        var disabledOriginal = PlaybackResolutionPlan(recording: merged, officialSources: [.qq, .netease],
+            preferredSource: .netease, availableSources: [.qq])
+        attempt(&disabledOriginal, source: .qq, route: .official, id: qq.playbackID)
+        attempt(&disabledOriginal, source: .qq, route: .unlock, id: qq.playbackID)
+        precondition(disabledOriginal.next() == nil, "An explicit collection cannot enable a disabled source")
 
         var single = PlaybackResolutionPlan(recording: qq, officialSources: [.netease, .qq])
         guard case .attempt(let anonymousQQ) = single.next() else { preconditionFailure() }
@@ -115,6 +176,6 @@ nonisolated struct CatalogLyricsRequest {
         var local = PlaybackResolutionPlan(recording: song(.mock, "local"), officialSources: [.netease, .qq], cachedURL: localURL)
         guard case .attempt(let localAttempt) = local.next() else { preconditionFailure() }
         precondition(localAttempt.cachedURL == localURL && local.next() == nil, "Local files never trigger remote discovery")
-        print("PASS: release source priority, sparse mappings, sequential discovery, official sources before unlock, anonymous eligibility, strict recording match, provider IDs/type/duration, runtime continuation and finite exhaustion")
+        print("PASS: collection source before weighted fallback, search weights, merged provenance, missing/disabled original sources, sparse mappings, sequential discovery, official sources before unlock, anonymous eligibility, strict recording match, provider IDs/type/duration, runtime continuation and finite exhaustion")
     }
 }

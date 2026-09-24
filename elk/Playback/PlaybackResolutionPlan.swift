@@ -1,5 +1,29 @@
 import Foundation
 
+/// A collection carries a deliberate source; a search result's primary
+/// provider is only a presentation choice made by catalogue deduplication.
+nonisolated enum PlaybackSourceContext: Sendable {
+    case automatic
+    case collection(CatalogSource?)
+
+    static func catalog(albumID: CatalogEntityID?, playlistID: String?, trackSource: CatalogSource) -> Self {
+        if let albumID { return .collection(albumID.source) }
+        guard let playlistID else { return .automatic }
+        // MusicPlaylistSnapshot.id includes the provider. Prefer it over a
+        // track projection that may already have been merged with another source.
+        let parts = playlistID.split(separator: ":", maxSplits: 2, omittingEmptySubsequences: false)
+        let source = parts.count == 3 && parts[1] == "playlist"
+            ? CatalogSource(rawValue: String(parts[0])) : nil
+        return .collection(source ?? trackSource)
+    }
+
+    func preferredSource(for trackSource: CatalogSource) -> CatalogSource? {
+        guard case .collection(let source) = self else { return nil }
+        let preferred = source == nil || source == .mock ? trackSource : source
+        return preferred == .mock ? nil : preferred
+    }
+}
+
 /// A finite queue shared by URL resolution and AVPlayer runtime failures.
 /// Availability is probed by requesting audio, never inferred from login state.
 nonisolated struct PlaybackResolutionPlan: Sendable {
@@ -49,6 +73,18 @@ nonisolated struct PlaybackResolutionPlan: Sendable {
     var hasRemainingSteps: Bool { !official.isEmpty || !undiscoveredSources.isEmpty || !unlock.isEmpty }
 
     mutating func next() -> Step? {
+        // Collection provenance survives even when the saved recording has
+        // only another provider's mapping. Discover its original source first.
+        if let preferredSource, let index = undiscoveredSources.firstIndex(of: preferredSource) {
+            return .discover(undiscoveredSources.remove(at: index))
+        }
+        // Some catalogues (e.g. Joox) only expose a fallback audio route. That
+        // is still the collection's first source, before other providers.
+        if let preferredSource, !officialSources.contains(preferredSource),
+           let index = unlock.firstIndex(where: { $0.request.source == preferredSource }) {
+            didAttemptUnlock = true
+            return .attempt(unlock.remove(at: index))
+        }
         if !official.isEmpty { return .attempt(official.removeFirst()) }
         if !undiscoveredSources.isEmpty {
             // Resolve one missing source, then try its endpoints before looking
@@ -92,8 +128,8 @@ nonisolated struct PlaybackResolutionPlan: Sendable {
     private func prioritized(_ attempts: [Attempt]) -> [Attempt] {
         let ordered = CatalogSourcePriority.ordered(attempts, by: { $0.request.source })
         guard let preferredSource else { return ordered }
-        // The existing source menu selects this playback only, never changes
-        // the release policy or persists a user-configurable priority.
+        // Collection provenance and the source menu affect this playback only;
+        // remaining providers retain the release weights.
         return ordered.filter { $0.request.source == preferredSource }
             + ordered.filter { $0.request.source != preferredSource }
     }

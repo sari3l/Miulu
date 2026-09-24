@@ -133,6 +133,7 @@ struct CatalogAlbumTrackRow: View {
     let playbackQueueTitle: String
     let layout: PlaylistTrackLayout
     let originRemotePlaylistID: String?
+    let originCatalogAlbumID: CatalogEntityID?
 
     @Environment(PlayerController.self) private var player
     @Environment(LibraryCollectionStore.self) private var library
@@ -148,13 +149,15 @@ struct CatalogAlbumTrackRow: View {
         playbackQueue: [MusicTrackSnapshot],
         playbackQueueTitle: String,
         layout: PlaylistTrackLayout,
-        originRemotePlaylistID: String? = nil
+        originRemotePlaylistID: String? = nil,
+        originCatalogAlbumID: CatalogEntityID? = nil
     ) {
         self.track = track
         self.playbackQueue = playbackQueue
         self.playbackQueueTitle = playbackQueueTitle
         self.layout = layout
         self.originRemotePlaylistID = originRemotePlaylistID
+        self.originCatalogAlbumID = originCatalogAlbumID
 
     }
 
@@ -285,7 +288,8 @@ struct CatalogAlbumTrackRow: View {
 
     private func play() {
         player.playCatalog(track, in: playbackQueue, context: modelContext,
-                           originRemotePlaylistID: originRemotePlaylistID, originTitle: playbackQueueTitle)
+                           originRemotePlaylistID: originRemotePlaylistID,
+                           originCatalogAlbumID: originCatalogAlbumID, originTitle: playbackQueueTitle)
     }
 
     private func togglePlayback() {
@@ -312,7 +316,10 @@ struct CatalogAlbumTrackRow: View {
         do {
             let imported = try resolvedTrack()
             try modelContext.save()
-            player.playNext(imported, context: modelContext)
+            let sourceContext = PlaybackSourceContext.catalog(albumID: originCatalogAlbumID,
+                playlistID: originRemotePlaylistID, trackSource: track.source)
+            player.playNext(imported, context: modelContext,
+                            preferredSource: sourceContext.preferredSource(for: track.source))
         } catch {
             modelContext.rollback()
             present(error)

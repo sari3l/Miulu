@@ -72,6 +72,7 @@ struct LocalAlbumDetailContent: View {
                     index: index + 1,
                     playbackQueue: tracks,
                     playbackQueueTitle: title,
+                    currentAlbum: album,
                     playlistLayout: layout,
                     usesMobileAlbumRow: true
                 )

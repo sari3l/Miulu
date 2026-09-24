@@ -55,7 +55,8 @@ struct CatalogAlbumDetailView: View {
                     track: track,
                     playbackQueue: tracks,
                     playbackQueueTitle: album.title,
-                    layout: layout
+                    layout: layout,
+                    originCatalogAlbumID: album.id
                 )
                 .listRowInsets(EdgeInsets())
                 .listRowBackground(Color.clear)

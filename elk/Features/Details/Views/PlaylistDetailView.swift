@@ -216,7 +216,8 @@ struct PlaylistDetailView: View {
             return
         }
         for track in tracks.reversed() {
-            player.playNext(track, context: modelContext)
+            player.playNext(track, context: modelContext,
+                preferredSource: PlaybackSourceContext.collection(playlist.source).preferredSource(for: track.source))
         }
     }
 
