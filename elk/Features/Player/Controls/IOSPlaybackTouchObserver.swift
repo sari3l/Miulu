@@ -5,7 +5,7 @@ import UIKit
 /// Observe touches without competing with lyric scrolling, sliders or button gestures.
 struct IOSPlaybackTouchObserver: UIViewRepresentable {
     let onTouchChanged: (Bool) -> Void
-    let onSwipeUp: () -> Void
+    let onSwipeDown: () -> Void
     var excludedBottomHeight: CGFloat = 0
 
     func makeUIView(context: Context) -> TouchObserverView {
@@ -14,7 +14,7 @@ struct IOSPlaybackTouchObserver: UIViewRepresentable {
 
     func updateUIView(_ view: TouchObserverView, context: Context) {
         view.observer.onTouchChanged = onTouchChanged
-        view.observer.onSwipeUp = onSwipeUp
+        view.observer.onSwipeDown = onSwipeDown
         view.observer.excludedBottomHeight = excludedBottomHeight
     }
 
@@ -43,7 +43,7 @@ struct IOSPlaybackTouchObserver: UIViewRepresentable {
 
     final class TouchObserver: UIGestureRecognizer {
         var onTouchChanged: (Bool) -> Void = { _ in }
-        var onSwipeUp: () -> Void = {}
+        var onSwipeDown: () -> Void = {}
         weak var region: UIView?
         var excludedBottomHeight: CGFloat = 0
         private var activeTouches: Set<UITouch> = []
@@ -75,9 +75,9 @@ struct IOSPlaybackTouchObserver: UIViewRepresentable {
                   let touch = touches.first(where: { activeTouches.contains($0) }) else { return }
             let point = touch.location(in: region)
             let dy = point.y - origin.y
-            if dy < -24, abs(point.x - origin.x) < -dy {
+            if dy > 24, abs(point.x - origin.x) < dy {
                 didReveal = true
-                onSwipeUp()
+                onSwipeDown()
             }
         }
 

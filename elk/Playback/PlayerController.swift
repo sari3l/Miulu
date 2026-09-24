@@ -131,7 +131,11 @@ final class PlayerController {
     }
     var isInspectorPresented = false
     var inspector: PlayerInspector = .lyrics
+#if os(iOS)
+    var nowPlayingPanel: PlayerInspector? = .lyrics
+#else
     var nowPlayingPanel: PlayerInspector? = nil
+#endif
     var isResolving = false
     var playbackProvenance: String?
     var playbackError: String? {
@@ -208,7 +212,7 @@ final class PlayerController {
         engine.actionAtItemEnd = .pause
         engine.volume = Float(volume)
         timeObserver = engine.addPeriodicTimeObserver(
-            forInterval: CMTime(seconds: 0.2, preferredTimescale: 600),
+            forInterval: CMTime(seconds: 0.05, preferredTimescale: 600),
             queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
@@ -729,6 +733,11 @@ final class PlayerController {
             toleranceAfter: .zero
         )
         refreshSystemMediaControls()
+    }
+
+    var canSeek: Bool {
+        currentTrack != nil && !isResolving && engine.currentItem?.status == .readyToPlay
+            && duration.isFinite && duration > 0
     }
 
     func cycleRepeat() {

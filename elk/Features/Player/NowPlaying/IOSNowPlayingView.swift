@@ -99,7 +99,7 @@ struct IOSNowPlayingView: View {
             VStack(spacing: 12) {
                 trackHeader(showsArtwork: true)
                 if panel == .lyrics {
-                    IOSLyricsPlayerPanel(controlsVisible: chrome.isVisible, onTouchChanged: lyricsTouchChanged, onSwipeUp: chrome.wake) {
+                    IOSLyricsPlayerPanel(controlsVisible: chrome.isVisible, onTouchChanged: lyricsTouchChanged, onSwipeDown: chrome.wake) {
                         fullControls
                     }
                 } else {
@@ -135,7 +135,7 @@ struct IOSNowPlayingView: View {
             VStack(spacing: 8) {
                 trackHeader(showsArtwork: false)
                 if panel == .lyrics {
-                    IOSLyricsPlayerPanel(controlsVisible: chrome.isVisible, onTouchChanged: lyricsTouchChanged, onSwipeUp: chrome.wake) {
+                    IOSLyricsPlayerPanel(controlsVisible: chrome.isVisible, onTouchChanged: lyricsTouchChanged, onSwipeDown: chrome.wake) {
                         panelControls
                     }
                 } else if panel != nil {
