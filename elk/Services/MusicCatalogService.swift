@@ -555,6 +555,9 @@ nonisolated struct MusicCatalogService: Sendable {
             throw MusicServiceError.sourceUnavailable
         }
 
+        guard await UnlockChannelStore.shared.canAttempt(.pyncmd) else {
+            throw MusicServiceError.lyricsUnavailable
+        }
         guard let fallback = try await UnblockService.resolveLyrics(
             UnblockLyricsQuery(request)
         ) else {

@@ -121,6 +121,15 @@ xcodebuild -project elk.xcodeproj -scheme elk -configuration Debug \
 - iOS Simulator 构建与 macOS 无签名编译通过；`script/check_playback_resolution.sh` 通过。iPhone 17e 正常播放 Hello、暂停及播放页布局已检查，本次未强制注入失败状态或运行 macOS 界面。
 - 截图：`.build/ios-qa/player-without-diagnostics.jpg`。
 
+## 音频会话激活不阻塞主线程
+
+- 移除 `PlayerController.init` 中同步的音频会话激活及空 `catch`。首次播放、暂停后恢复、切歌／音质切换恢复统一在真正调用 `AVPlayer.play()` 前等待激活成功。
+- iOS 27 使用 `AVAudioSession.activate(options:completionHandler:)`；iOS 26.5 兼容路径在专用后台串行队列执行 `setCategory` 和 `setActive(true)`，并包含非主队列断言。未新增任何主线程同步激活调用。
+- 并发的开始播放请求共享正在进行的系统激活。完成后检查播放意图、歌曲解析代次与当前 AVPlayerItem；暂停、切歌或更换播放项使旧请求失效。设备会话激活失败保留当前歌曲供重试，记录错误，不当成音源失败自动跳歌。
+- 准备状态同时包含音源解析与音频会话激活，沿用播放按钮内的加载指示；播放页不新增诊断文字。
+- `script/check_audio_session.sh` 在 Swift 6 严格并发检查下通过，覆盖延迟激活、等待期间主线程可响应、先激活再播放、请求合并、暂停／切歌保护、过期失败与重试。`script/check_playback_resolution.sh` 回归通过。
+- iOS Simulator 构建与 macOS 无签名编译通过；iPhone 17e / iOS 26.5 已实际播放 Darren Hayes 的歌曲并验证暂停、恢复。本次运行日志未检出主线程激活告警。iOS 27 分支完成编译检查，尚未在 iOS 27 或真机上运行。
+
 ## 播放页歌词跟随修复
 
 - iOS 播放器初始打开歌词，仍可切换到封面或队列。
@@ -128,3 +137,9 @@ xcodebuild -project elk.xcodeproj -scheme elk -configuration Debug \
 - 播放时间采样从 200ms 缩短到 50ms。播放页当前句直接取消位置模糊，高亮过渡从 720ms 缩短到 150ms；当前句滚动立即开始，保留后续行的小幅错峰。快速换句不再等待旧动画完成。歌词源时间戳未加固定补偿。
 - `script/check_lyrics_follow.sh` 覆盖轻触、点击与滚动回调顺序、打断程序滚动、拖动／惯性滚动、按住期间暂停恢复、跳转取消旧恢复任务；`script/check_ios_player_chrome.sh` 通过。iOS Simulator 与 macOS Debug 构建通过。
 - iPhone 18 Pro / iOS 27 实际播放 Hello，验证默认歌词、点选后持续换句、手动滑动后恢复，以及功能区显示时重复点击当前句后恢复播放。录像：`.build/lyrics-follow-qa.mp4`，语义快照摘录：`.build/lyrics-follow-qa.json`。真机音频与歌词的精确偏差尚未测量。
+
+## 系统播放与桌面小组件
+
+详见 [NowPlaying.md](NowPlaying.md) 和 [Widgets.md](Widgets.md)。冷启动不恢复歌曲或自动播放；实时歌词在设置里单独开关，收起灵动岛显示 Elk 标志与专辑封面，展开后显示歌词。
+
+- 歌词滚动保留逐行错峰，不因快歌或歌词密集改成整段滚动。音画同步偏差与动画表现分开处理。

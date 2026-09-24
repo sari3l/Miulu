@@ -29,6 +29,13 @@ struct MobileSettingsView: View {
                     } label: {
                         Label("存储管理", systemImage: "internaldrive")
                     }
+                    NavigationLink {
+                        UnlockSettingsView()
+                            .navigationTitle("备用音源")
+                    } label: {
+                        Label("备用音源", systemImage: "antenna.radiowaves.left.and.right")
+                    }
+                    .accessibilityIdentifier("unlock-settings")
                 }
 
                 Section {
@@ -42,6 +49,25 @@ struct MobileSettingsView: View {
                     }
                 } footer: {
                     Text("实际音质取决于歌曲和音源的可用版本。")
+                }
+
+                Section {
+                    Toggle("锁屏与灵动岛歌词", isOn: Binding(
+                        get: { player.liveLyrics.isEnabled },
+                        set: { player.setLiveLyricsEnabled($0) }
+                    ))
+                    .accessibilityIdentifier("live-lyrics-enabled")
+                    if player.liveLyrics.isEnabled, !player.liveLyrics.isAuthorized {
+                        Text("请在系统设置中允许 Elk 使用实时活动。")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                    if let message = player.liveLyrics.errorMessage {
+                        Text(message).font(.footnote).foregroundStyle(.secondary)
+                    }
+                } header: {
+                    Text("实时歌词")
+                } footer: {
+                    Text("播放时在实时活动中显示当前歌词，长按灵动岛可展开。关闭后仍可使用系统播放器；歌词刷新与灵动岛展示由系统调度。")
                 }
 
                 Section {

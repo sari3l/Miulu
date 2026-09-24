@@ -38,10 +38,14 @@ final class MusicAccountStore {
     private(set) var accountSessionVersions: [CatalogSource: UInt64] = [:]
     private(set) var isBootstrapping = false
     private(set) var hasBootstrapped = false
+    private(set) var isSynchronizing = false
+    private(set) var synchronizationErrors: [CatalogSource: String] = [:]
     var pendingLoginSource: CatalogSource?
 
     @ObservationIgnored private let registry: MusicSourceRegistry
     @ObservationIgnored private var sessionEventTask: Task<Void, Never>?
+    @ObservationIgnored private var loginAttempts: [CatalogSource: String] = [:]
+    @ObservationIgnored private var signingOutSources: Set<CatalogSource> = []
     @ObservationIgnored private var homeRecommendationCache: [
         CatalogSource: HomeRecommendationCacheEntry
     ] = [:]
@@ -116,7 +120,22 @@ final class MusicAccountStore {
         guard service.supportedLoginMethods.contains(method) else {
             throw MusicServiceError.requestFailed("该音乐服务不支持所选登录方式")
         }
-        return try await service.beginQRCodeLogin(method: method)
+        let attempt = UUID().uuidString
+        loginAttempts[source] = attempt
+        do {
+            let ticket = try await service.beginQRCodeLogin(method: method)
+            try Task.checkCancellation()
+            guard loginAttempts[source] == attempt else { throw CancellationError() }
+            loginAttempts[source] = ticket.id
+            return ticket
+        } catch {
+            if loginAttempts[source] == attempt { loginAttempts[source] = nil }
+            throw error
+        }
+    }
+
+    func cancelQRCodeLogin(for source: CatalogSource) {
+        loginAttempts[source] = nil
     }
 
     func pollQRCodeLogin(_ ticket: MusicLoginTicket) async throws -> MusicLoginState {
@@ -125,11 +144,80 @@ final class MusicAccountStore {
         }
         let state = try await service.pollQRCodeLogin(ticket)
         if case .authenticated(let account) = state {
+            try Task.checkCancellation()
+            guard loginAttempts[ticket.source] == ticket.id else { throw CancellationError() }
+            let version = sessionVersion(for: ticket.source)
+            do {
+                try await KeychainSessionStore.shared.publishLogin(for: ticket.source)
+                synchronizationErrors[ticket.source] = nil
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                // QR login remains available even when iCloud cannot be used.
+                synchronizationErrors[ticket.source] = error.localizedDescription
+            }
+            guard sessionVersion(for: ticket.source) == version,
+                  loginAttempts[ticket.source] == ticket.id else { throw CancellationError() }
+            loginAttempts[ticket.source] = nil
             invalidateHomeRecommendations(for: account.source)
             accounts[account.source] = account
             advanceAccountSession(for: account.source)
         }
         return state
+    }
+
+    /// Re-read on foreground entry and periodically while the app is active. Keychain
+    /// synchronization is eventual and has no reliable "download now" operation.
+    func synchronizeAccounts() async {
+        guard hasBootstrapped, !isSynchronizing else { return }
+        isSynchronizing = true
+        defer { isSynchronizing = false }
+        for source in supportedSources {
+            guard !Task.isCancelled else { return }
+            do {
+                try await synchronizeAccount(for: source)
+                synchronizationErrors[source] = nil
+            } catch is CancellationError {
+                continue
+            } catch {
+                synchronizationErrors[source] = error.localizedDescription
+            }
+        }
+    }
+
+    func restoreFromICloud(for source: CatalogSource) async throws -> Bool {
+        guard loginAttempts[source] == nil, !signingOutSources.contains(source) else {
+            throw CancellationError()
+        }
+        try await KeychainSessionStore.shared.resumeSynchronization(for: source)
+        try await synchronizeAccount(for: source)
+        synchronizationErrors[source] = nil
+        return accounts[source] != nil
+    }
+
+    private func synchronizeAccount(for source: CatalogSource) async throws {
+        guard loginAttempts[source] == nil, !signingOutSources.contains(source),
+              let service = registry.accountService(for: source) else { return }
+        var version = sessionVersion(for: source)
+        let changed = try await service.reloadStoredSession()
+        guard version == sessionVersion(for: source), loginAttempts[source] == nil,
+              !signingOutSources.contains(source) else { throw CancellationError() }
+        if changed {
+            invalidateHomeRecommendations(for: source)
+            accounts[source] = nil
+            advanceAccountSession(for: source)
+            version = sessionVersion(for: source)
+        }
+        try Task.checkCancellation()
+        guard changed || accounts[source] == nil else { return }
+        let account = await service.restoreAccount()
+        try Task.checkCancellation()
+        guard version == sessionVersion(for: source), loginAttempts[source] == nil,
+              !signingOutSources.contains(source) else { throw CancellationError() }
+        if let account {
+            accounts[source] = account
+            advanceAccountSession(for: source)
+        }
     }
 
     func refreshAccount(for source: CatalogSource) async throws {
@@ -316,8 +404,21 @@ final class MusicAccountStore {
     }
 
     func logout(_ source: CatalogSource) async {
+        do {
+            try await logout(source, scope: .thisDevice)
+        } catch {
+            synchronizationErrors[source] = error.localizedDescription
+        }
+    }
+
+    func logout(_ source: CatalogSource, scope: MusicAccountLogoutScope) async throws {
         guard let service = registry.accountService(for: source) else { return }
-        await service.logout()
+        guard signingOutSources.insert(source).inserted else { return }
+        defer { signingOutSources.remove(source) }
+        loginAttempts[source] = nil
+        advanceAccountSession(for: source)
+        try await service.logout(scope: scope)
+        synchronizationErrors[source] = nil
         invalidateHomeRecommendations(for: source)
         accounts[source] = nil
         advanceAccountSession(for: source)

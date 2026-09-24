@@ -11,6 +11,8 @@ struct ElkApp: App {
     @State private var accounts: MusicAccountStore
     @State private var library: LibraryCollectionStore
     @State private var discovery: MusicDiscoveryStore
+    @State private var unlockChannels = UnlockChannelStore.shared
+    @Environment(\.scenePhase) private var scenePhase
 #if os(macOS)
     private let desktopLyricsController: DesktopLyricsPanelController
 #endif
@@ -77,6 +79,7 @@ struct ElkApp: App {
                     desktopLyricsController.sync(with: isDesktopLyricsEnabled)
                 }
                 .environment(accounts)
+                .environment(unlockChannels)
             }
         }
         .windowStyle(.hiddenTitleBar)
@@ -97,6 +100,31 @@ struct ElkApp: App {
                 .environment(accounts)
                 .environment(library)
                 .environment(discovery)
+                .environment(unlockChannels)
         }
+        .onChange(of: scenePhase, initial: true) { updateUnlockActivity(refresh: scenePhase == .active) }
+        .onChange(of: player.isPlaying) { updateUnlockActivity() }
+        .task(id: scenePhase) {
+            guard scenePhase == .active else { return }
+            while !Task.isCancelled {
+                await accounts.synchronizeAccounts()
+                do {
+                    try await Task.sleep(for: .seconds(30))
+                } catch {
+                    return
+                }
+            }
+        }
+    }
+
+    private func updateUnlockActivity(refresh: Bool = false) {
+#if os(iOS)
+        player.setLiveLyricsForeground(scenePhase == .active)
+#endif
+#if os(macOS)
+        unlockChannels.setRuntimeActive(true, refresh: refresh)
+#else
+        unlockChannels.setRuntimeActive(scenePhase == .active || player.isPlaying, refresh: refresh)
+#endif
     }
 }

@@ -29,6 +29,17 @@ struct UnlockTransportProbe {
         let client = PyncmdClient(session: session)
 
         FixtureProtocol.install { request in
+            try require(parameters(request)["types"] == "search" && request.timeoutInterval == 3,
+                        "Health checks must use the bounded API probe")
+            return "[]"
+        }
+        try await client.checkService()
+        try require(FixtureProtocol.requests.count == 1, "Health checks must not resolve an audio URL")
+        FixtureProtocol.install { _ in "<html>portal</html>" }
+        do { try await client.checkService(); throw ProbeError("HTML was accepted as a healthy API") }
+        catch PyncmdError.serviceUnavailable, PyncmdError.invalidResponse { }
+
+        FixtureProtocol.install { request in
             try require(parameters(request)["id"] == "a+b/c==&x%2B", "PHP decoding corrupted the provider ID")
             try require(request.value(forHTTPHeaderField: "Cookie") == nil, "Account cookies reached unlock")
             return validStream

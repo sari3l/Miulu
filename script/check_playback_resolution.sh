@@ -13,6 +13,7 @@ xcrun swiftc -parse-as-library \
     "$probe_dir/Snapshots.swift" "$probe_dir/Requests.swift" \
     "$project_root/elk/Services/UnifiedCatalogIdentity.swift" \
     "$project_root/elk/Services/Unlock/PyncmdClient.swift" \
+    "$project_root/elk/Services/Unlock/YouTubeUnlockProvider.swift" \
     "$project_root/elk/Playback/UnblockService.swift" \
     "$project_root/elk/Playback/PlaybackResolutionPlan.swift" \
     "$project_root/script/check_playback_resolution.swift" \

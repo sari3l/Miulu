@@ -37,6 +37,7 @@ actor QQMusicService: MusicSourceService, MusicCategorizedSearchSourceService,
     private var didLoadStoredCredential = false
     private var credentialLoadTask: Task<[String: String]?, Error>?
     private var credentialRevision: UInt64 = 0
+    private var needsAccountValidation = false
     private var authorizationGeneration = 0
     private var activeLoginToken: String?
     private var activeQQLoginCookies: [QQLoginCookie] = []
@@ -58,13 +59,19 @@ actor QQMusicService: MusicSourceService, MusicCategorizedSearchSourceService,
         guard !Task.isCancelled else { return nil }
         do {
             try await loadStoredCredentialIfNeeded()
-            guard let current = validCredential else { return nil }
+            guard let current = validCredential else {
+                needsAccountValidation = false
+                return nil
+            }
             let revision = credentialRevision
-            return try await fetchAccount(
+            let account = try await fetchAccount(
                 using: current,
                 invalidateOnExpired: true,
                 expectedRevision: revision
             )
+            guard revision == credentialRevision else { return nil }
+            needsAccountValidation = false
+            return account
         } catch {
             return nil
         }
@@ -357,18 +364,42 @@ actor QQMusicService: MusicSourceService, MusicCategorizedSearchSourceService,
     }
 
     func logout() async {
+        try? await logout(scope: .thisDevice)
+    }
+
+    func logout(scope: MusicAccountLogoutScope) async throws {
         authorizationGeneration &+= 1
         activeLoginToken = nil
         activeQQLoginCookies = []
-        credential = nil
         credentialRevision &+= 1
         let logoutRevision = credentialRevision
+        try await KeychainSessionStore.shared.signOut(
+            for: .qq, everywhere: scope == .allDevices, mutationRevision: logoutRevision
+        )
+        guard credentialRevision == logoutRevision else { throw CancellationError() }
+        credential = nil
         didLoadStoredCredential = true
         credentialLoadTask = nil
-        _ = try? await KeychainSessionStore.shared.delete(
-            for: .qq,
-            mutationRevision: logoutRevision
+    }
+
+    func reloadStoredSession() async throws -> Bool {
+        let previousRevision = credentialRevision
+        let needsReload = try await KeychainSessionStore.shared.needsReconciliation(
+            for: .qq, currentSession: credential?.storedValues
         )
+        guard credentialRevision == previousRevision else { throw CancellationError() }
+        guard needsReload else { return needsAccountValidation }
+        credentialRevision &+= 1
+        let revision = credentialRevision
+        let stored = try await KeychainSessionStore.shared.load(for: .qq, mutationRevision: revision)
+        guard credentialRevision == revision else { throw CancellationError() }
+        let incoming = stored.flatMap(QQMusicCredential.init(stored:))
+        let changed = incoming?.storedValues != credential?.storedValues
+        needsAccountValidation = needsAccountValidation || changed
+        credential = incoming
+        didLoadStoredCredential = true
+        credentialLoadTask = nil
+        return needsAccountValidation
     }
 
     func search(

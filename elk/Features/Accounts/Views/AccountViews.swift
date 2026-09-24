@@ -6,7 +6,6 @@ import SwiftUI
 struct MusicAccountsPopover: View {
     @Environment(MusicAccountStore.self) private var accounts
     @Environment(\.dismiss) private var dismiss
-    @State private var loggingOutSources: Set<CatalogSource> = []
 
     private let sources: [CatalogSource] = [.netease, .qq]
 
@@ -57,31 +56,14 @@ struct MusicAccountsPopover: View {
                     dismiss()
                 }
                 .accessibilityLabel("登录\(source.displayName)账号")
-            } else if loggingOutSources.contains(source) {
-                ProgressView()
-                    .controlSize(.small)
-                    .frame(width: 44)
-                    .accessibilityLabel("正在退出\(source.displayName)账号")
             } else {
-                Button("退出") {
-                    logout(source)
-                }
-                .foregroundStyle(.secondary)
-                .accessibilityLabel("退出\(source.displayName)账号")
+                MusicAccountLogoutMenu(source: source)
             }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
     }
 
-    private func logout(_ source: CatalogSource) {
-        guard loggingOutSources.insert(source).inserted else { return }
-
-        Task {
-            await accounts.logout(source)
-            loggingOutSources.remove(source)
-        }
-    }
 }
 
 struct MusicAccountsSettingsView: View {
@@ -105,17 +87,38 @@ struct MusicAccountsSettingsView: View {
                 Divider()
             }
 
+            VStack(alignment: .leading, spacing: 10) {
+                Text("在任一设备扫码登录后，可通过 iCloud 钥匙串恢复到其他设备。请使用同一 Apple 账户，并开启“密码与钥匙串”同步。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Button("检查登录同步", systemImage: "arrow.clockwise.icloud") {
+                    Task { await accounts.synchronizeAccounts() }
+                }
+                .disabled(accounts.isSynchronizing)
+                ForEach(accounts.supportedSources) { source in
+                    if let message = accounts.synchronizationErrors[source] {
+                        Text("\(source.displayName)登录同步暂不可用：\(message)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, 20)
+
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 24)
         .padding(.top, 30)
+        .task { await accounts.synchronizeAccounts() }
     }
 }
 
 private struct MusicAccountSettingsRow: View {
     @Environment(MusicAccountStore.self) private var accounts
     @State private var isRefreshing = false
-    @State private var isLoggingOut = false
+    @State private var isRestoring = false
+    @State private var cloudMessage: String?
     @State private var isShowingLogin = false
     @State private var errorMessage = ""
     @State private var isShowingError = false
@@ -127,23 +130,30 @@ private struct MusicAccountSettingsRow: View {
     }
 
     private var isBusy: Bool {
-        isRefreshing || isLoggingOut
+        isRefreshing || isRestoring
     }
 
     var body: some View {
-        Group {
+        VStack(alignment: .leading, spacing: 8) {
+            Group {
 #if os(macOS)
-        rowContent
+                rowContent
 #else
-        VStack(alignment: .leading, spacing: 12) {
-            accountIdentity
-            HStack(spacing: 20) {
-                accountActions
-            }
-            .buttonStyle(.bordered)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
+                VStack(alignment: .leading, spacing: 12) {
+                    accountIdentity
+                    HStack(spacing: 20) {
+                        accountActions
+                    }
+                    .buttonStyle(.bordered)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
 #endif
+            }
+            if let cloudMessage {
+                Text(cloudMessage)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
         }
         .padding(.vertical, 14)
         .sheet(isPresented: $isShowingLogin) {
@@ -184,10 +194,14 @@ private struct MusicAccountSettingsRow: View {
     @ViewBuilder
     private var accountActions: some View {
         if account == nil {
-            Button("登录") {
+            Button("扫码登录") {
                 isShowingLogin = true
             }
             .accessibilityLabel("登录\(source.displayName)账号")
+            Button(isRestoring ? "正在恢复…" : "从 iCloud 恢复") {
+                restoreFromICloud()
+            }
+            .disabled(isBusy)
         } else {
             Button {
                 refreshAccount()
@@ -207,11 +221,8 @@ private struct MusicAccountSettingsRow: View {
                     : "更新\(source.displayName)账号资料"
             )
 
-            Button("退出", role: .destructive) {
-                logout()
-            }
+            MusicAccountLogoutMenu(source: source)
             .disabled(isBusy)
-            .accessibilityLabel("退出\(source.displayName)账号")
         }
     }
 
@@ -231,13 +242,19 @@ private struct MusicAccountSettingsRow: View {
         }
     }
 
-    private func logout() {
+    private func restoreFromICloud() {
         guard !isBusy else { return }
-        isLoggingOut = true
-
+        isRestoring = true
+        cloudMessage = nil
         Task { @MainActor in
-            await accounts.logout(source)
-            isLoggingOut = false
+            defer { isRestoring = false }
+            do {
+                if try await !accounts.restoreFromICloud(for: source) {
+                    cloudMessage = "尚未找到有效登录信息，可稍后重试或扫码登录。"
+                }
+            } catch is CancellationError {
+                return
+            } catch { presentError(error) }
         }
     }
 
@@ -258,8 +275,42 @@ struct MusicLoginSheet: View {
     @State private var qrCodeImage: CGImage?
     @State private var errorMessage: String?
     @State private var loginTask: Task<Void, Never>?
+    @State private var cloudRestoreTask: Task<Void, Never>?
+    @State private var isRestoringCloud = false
+    @State private var cloudRestoreMessage: String?
 
     var body: some View {
+        Group {
+#if os(iOS)
+            NavigationStack {
+                loginContent
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(appTheme.background)
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("关闭", systemImage: "xmark") {
+                                cancelAndDismiss()
+                            }
+                            .labelStyle(.iconOnly)
+                            .keyboardShortcut(.cancelAction)
+                            .accessibilityIdentifier("music-login-close")
+                        }
+                    }
+            }
+#else
+            loginContent
+#endif
+        }
+        .loginSheetSurface(for: appTheme)
+        .onAppear(perform: startLogin)
+        .onChange(of: selectedLoginMethod) { _, _ in
+            startLogin()
+        }
+        .onDisappear(perform: cancelLogin)
+    }
+
+    private var loginContent: some View {
         VStack(spacing: 14) {
             header
 
@@ -296,6 +347,26 @@ struct MusicLoginSheet: View {
             statusContent
                 .frame(maxWidth: .infinity, minHeight: 24)
 
+            Button {
+                restoreFromICloud()
+            } label: {
+                Label(isRestoringCloud ? "正在恢复…" : "从 iCloud 恢复登录", systemImage: "icloud.and.arrow.down")
+            }
+            .font(.subheadline)
+            .disabled(isRestoringCloud)
+
+            if let cloudRestoreMessage {
+                Text(cloudRestoreMessage)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
+
+#if os(iOS)
+            if shouldOfferRefresh {
+                refreshButton
+            }
+#else
             HStack {
                 Button("取消", role: .cancel) {
                     cancelAndDismiss()
@@ -305,21 +376,20 @@ struct MusicLoginSheet: View {
                 Spacer()
 
                 if shouldOfferRefresh {
-                    Button("刷新二维码") {
-                        startLogin()
-                    }
-                    .keyboardShortcut(.defaultAction)
+                    refreshButton
                 }
             }
+#endif
         }
         .padding(20)
         .frame(width: 320)
-        .loginSheetSurface(for: appTheme)
-        .onAppear(perform: startLogin)
-        .onChange(of: selectedLoginMethod) { _, _ in
+    }
+
+    private var refreshButton: some View {
+        Button("刷新二维码") {
             startLogin()
         }
-        .onDisappear(perform: cancelLogin)
+        .keyboardShortcut(.defaultAction)
     }
 
     private var header: some View {
@@ -440,6 +510,36 @@ struct MusicLoginSheet: View {
     private func cancelLogin() {
         loginTask?.cancel()
         loginTask = nil
+        cloudRestoreTask?.cancel()
+        cloudRestoreTask = nil
+        isRestoringCloud = false
+        accounts.cancelQRCodeLogin(for: source)
+    }
+
+    private func restoreFromICloud() {
+        cancelLogin()
+        isRestoringCloud = true
+        cloudRestoreMessage = nil
+        cloudRestoreTask = Task { @MainActor in
+            defer { isRestoringCloud = false }
+            do {
+                let restored = try await accounts.restoreFromICloud(for: source)
+                try Task.checkCancellation()
+                if restored {
+                    dismiss()
+                } else {
+                    cloudRestoreMessage = "尚未找到有效登录信息。请确认另一台设备已登录并开启 iCloud 钥匙串，或继续扫码登录。"
+                    startLogin()
+                }
+            } catch is CancellationError {
+                if !Task.isCancelled { startLogin() }
+                return
+            } catch {
+                guard !Task.isCancelled else { return }
+                cloudRestoreMessage = "暂时无法恢复：\(error.localizedDescription)"
+                startLogin()
+            }
+        }
     }
 
     private func cancelAndDismiss() {

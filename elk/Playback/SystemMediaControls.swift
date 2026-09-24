@@ -1,6 +1,8 @@
 #if os(iOS) || os(macOS)
 import Foundation
 import MediaPlayer
+import AVFoundation
+import SwiftData
 #if os(iOS)
 import UIKit
 #else
@@ -12,22 +14,38 @@ import AppKit
 final class SystemMediaControls {
     private weak var player: PlayerController?
     private let commandCenter: MPRemoteCommandCenter
+#if os(iOS)
+    // A single player-bound session supplies the system Lock Screen, Control
+    // Center and Dynamic Island. Its lifetime must match the audio player.
+    private let session: MPNowPlayingSession
+    private var isActivatingSession = false
+#else
     private let nowPlayingInfoCenter: MPNowPlayingInfoCenter
+#endif
     private var commandTargets: [(command: MPRemoteCommand, target: Any)] = []
+    private var libraryObserver: NSObjectProtocol?
     private lazy var artworkLoader = NowPlayingArtworkLoader(load: Self.loadArtwork) { [weak self] in
         self?.refresh()
     }
 
-    init(
-        player: PlayerController,
-        commandCenter: MPRemoteCommandCenter = .shared(),
-        nowPlayingInfoCenter: MPNowPlayingInfoCenter = .default()
-    ) {
+    init(player: PlayerController) {
         self.player = player
-        self.commandCenter = commandCenter
-        self.nowPlayingInfoCenter = nowPlayingInfoCenter
+#if os(iOS)
+        let session = MPNowPlayingSession(players: [player.routePlayer])
+        self.session = session
+        commandCenter = session.remoteCommandCenter
+        session.automaticallyPublishesNowPlayingInfo = true
+#else
+        commandCenter = .shared()
+        nowPlayingInfoCenter = .default()
+#endif
 
         registerCommands()
+        libraryObserver = NotificationCenter.default.addObserver(
+            forName: ModelContext.didSave, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.refresh() }
+        }
         refresh()
     }
 
@@ -35,30 +53,76 @@ final class SystemMediaControls {
         for registration in commandTargets {
             registration.command.removeTarget(registration.target)
         }
+        if let libraryObserver { NotificationCenter.default.removeObserver(libraryObserver) }
     }
 
     func refresh() {
         guard let player, let track = player.currentTrack else {
             _ = artworkLoader.artwork(for: nil)
             setTransportCommandsEnabled(false)
+#if os(iOS)
+            player?.routePlayer.currentItem?.nowPlayingInfo = nil
+#else
             nowPlayingInfoCenter.nowPlayingInfo = nil
             nowPlayingInfoCenter.playbackState = .stopped
+#endif
             return
         }
 
         setTransportCommandsEnabled(true)
 
-        let isActuallyPlaying = player.routePlayer.timeControlStatus == .playing
-        commandCenter.playCommand.isEnabled = !isActuallyPlaying
-        commandCenter.pauseCommand.isEnabled = isActuallyPlaying
-        commandCenter.nextTrackCommand.isEnabled = player.queue.count > 1
-        commandCenter.previousTrackCommand.isEnabled = player.queue.count > 1 || player.currentTime > 0
+        // Playback intent includes buffering: pause must remain available even
+        // when no audio is advancing yet.
+        commandCenter.playCommand.isEnabled = !player.isPlaying
+        commandCenter.pauseCommand.isEnabled = player.isPlaying
+        commandCenter.nextTrackCommand.isEnabled = player.queue.count > 1 || !player.autoplayQueue.isEmpty
+        commandCenter.previousTrackCommand.isEnabled = !player.queue.isEmpty
+        commandCenter.changePlaybackPositionCommand.isEnabled = player.canSeek
+        commandCenter.likeCommand.isEnabled = player.canFavoriteCurrentTrack
+        commandCenter.likeCommand.isActive = track.isFavorite
+        commandCenter.likeCommand.localizedTitle = track.isFavorite ? "取消收藏" : "收藏歌曲"
+        commandCenter.likeCommand.localizedShortTitle = track.isFavorite ? "取消收藏" : "收藏"
+
+#if os(iOS)
+        // Audio-session activation is deliberately deferred until playback.
+        // Promote after the engine starts, when the session becomes eligible.
+        if player.isPlaybackActive, !session.isActive, !isActivatingSession {
+            isActivatingSession = true
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                _ = await self.session.becomeActiveIfPossible()
+                self.isActivatingSession = false
+            }
+        }
+        // A track can change while its old item is still attached. Never label
+        // the outgoing audio with the next song's title or cover.
+        guard let item = player.routePlayer.currentItem,
+              item.nowPlayingInfo?[MPNowPlayingInfoPropertyExternalContentIdentifier] as? String
+                == track.localID.uuidString else { return }
+        item.nowPlayingInfo = metadata(for: track)
+#else
+        var info = metadata(for: track)
+        info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = player.currentTime
+        info[MPNowPlayingInfoPropertyPlaybackRate] = player.routePlayer.timeControlStatus == .playing ? 1.0 : 0.0
+        info[MPNowPlayingInfoPropertyDefaultPlaybackRate] = 1.0
+        if player.duration > 0 { info[MPMediaItemPropertyPlaybackDuration] = player.duration }
+        nowPlayingInfoCenter.nowPlayingInfo = info
+        nowPlayingInfoCenter.playbackState = player.isPlaying ? .playing : .paused
+#endif
+    }
+
+    /// Populate before AVPlayer sees the item so automatic publication never
+    /// exposes an unlabelled stream during a track or quality change.
+    func prepare(_ item: AVPlayerItem, for track: Track) {
+#if os(iOS)
+        item.nowPlayingInfo = metadata(for: track)
+#endif
+    }
+
+    private func metadata(for track: Track) -> [String: Any] {
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: MusicDisplayText.simplified(track.name),
             MPMediaItemPropertyArtist: MusicDisplayText.simplified(track.artistName),
-            MPNowPlayingInfoPropertyElapsedPlaybackTime: player.currentTime,
-            MPNowPlayingInfoPropertyPlaybackRate: isActuallyPlaying ? 1.0 : 0.0,
-            MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0,
             MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue,
             MPNowPlayingInfoPropertyExternalContentIdentifier: track.localID.uuidString,
         ]
@@ -69,16 +133,12 @@ final class SystemMediaControls {
         if let artwork = artworkLoader.artwork(for: track.coverURL) {
             info[MPMediaItemPropertyArtwork] = artwork
         }
-        if player.duration > 0 {
-            info[MPMediaItemPropertyPlaybackDuration] = player.duration
-        }
-        if player.queue.indices.contains(player.queueIndex) {
+        if let player, player.queue.indices.contains(player.queueIndex) {
             info[MPNowPlayingInfoPropertyPlaybackQueueIndex] = player.queueIndex
             info[MPNowPlayingInfoPropertyPlaybackQueueCount] = player.queue.count
         }
 
-        nowPlayingInfoCenter.nowPlayingInfo = info
-        nowPlayingInfoCenter.playbackState = player.isPlaying ? .playing : .paused
+        return info
     }
 
     private static func loadArtwork(reference: String) async -> MPMediaItemArtwork? {
@@ -132,6 +192,19 @@ final class SystemMediaControls {
         register(commandCenter.previousTrackCommand) { player in
             player.previous()
         }
+        register(commandCenter.likeCommand) { player in
+            player.toggleCurrentTrackFavorite()
+        }
+        let seekCommand = commandCenter.changePlaybackPositionCommand
+        let target = seekCommand.addTarget { [weak player] event in
+            guard let event = event as? MPChangePlaybackPositionCommandEvent,
+                  event.positionTime.isFinite else { return .commandFailed }
+            guard let player else { return .noActionableNowPlayingItem }
+            let position = event.positionTime
+            Task { @MainActor in player.seek(position) }
+            return .success
+        }
+        commandTargets.append((seekCommand, target))
     }
 
     private func register(
@@ -156,6 +229,8 @@ final class SystemMediaControls {
         commandCenter.pauseCommand.isEnabled = isEnabled
         commandCenter.nextTrackCommand.isEnabled = isEnabled
         commandCenter.previousTrackCommand.isEnabled = isEnabled
+        commandCenter.changePlaybackPositionCommand.isEnabled = isEnabled
+        commandCenter.likeCommand.isEnabled = isEnabled
     }
 }
 #endif

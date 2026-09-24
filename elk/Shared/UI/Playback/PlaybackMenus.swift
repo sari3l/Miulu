@@ -10,6 +10,13 @@ struct PlaybackQualityMenu: View {
 
     var body: some View {
         Group {
+            if player.isUsingYouTube {
+                Text("AAC")
+                    .font(.caption.weight(.semibold))
+                    .padding(.horizontal, 8)
+                    .frame(minHeight: 24)
+                    .help("YouTube Music 实验渠道暂不支持切换音质")
+            } else {
 #if os(iOS)
         IOSPlayerMenuButton(
             title: player.isSwitchingQuality ? "切换中" : menuTitle(for: player.preferredQuality),
@@ -65,6 +72,7 @@ struct PlaybackQualityMenu: View {
             }
         }
 #endif
+            }
         }
         .menuStyle(.borderlessButton)
         .tint(.primary)
@@ -94,6 +102,7 @@ struct PlaybackQualityMenu: View {
     }
 
     private var accessibilityValue: String {
+        if player.isUsingYouTube { return "YouTube Music AAC 音频" }
         if player.isSwitchingQuality {
             return "正在切换到\(menuTitle(for: player.preferredQuality))"
         }

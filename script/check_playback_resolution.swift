@@ -27,6 +27,24 @@ nonisolated struct CatalogLyricsRequest {
         let qq = song(.qq, "qq")
         let netease = song(.netease, "netease", artist: "周杰倫")
         let joox = song(.joox, "joox", duration: 0)
+        var channels = PlaybackResolutionPlan(recording: qq, officialSources: [], unlockChannels: [.pyncmd, .youtube])
+        channels.includeDiscovered([netease, joox])
+        var youtubeCount = 0
+        var sawYouTube = false
+        while let step = channels.next() {
+            guard case .attempt(let value) = step else { preconditionFailure() }
+            if value.unlockChannel == .youtube {
+                youtubeCount += 1
+                sawYouTube = true
+            } else { precondition(!sawYouTube, "YouTube remains the final experimental fallback") }
+        }
+        precondition(youtubeCount == 1, "YouTube searches once per recording, not once per catalog ID")
+        var noUnlock = PlaybackResolutionPlan(recording: qq, officialSources: [.qq], unlockChannels: [])
+        attempt(&noUnlock, source: .qq, route: .official, id: qq.playbackID)
+        precondition(noUnlock.next() == nil && !noUnlock.didAttemptUnlock, "Disabled channels must not enter the plan")
+        var youtubeOnly = PlaybackResolutionPlan(recording: qq, officialSources: [], unlockChannels: [.youtube])
+        guard case .attempt(let youtubeAttempt) = youtubeOnly.next() else { preconditionFailure() }
+        precondition(youtubeAttempt.unlockChannel == .youtube && youtubeOnly.next() == nil)
         // Search has no deliberate source: stored primary and mapping order
         // must not decide priority.
         var recording = netease

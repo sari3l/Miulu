@@ -4,6 +4,7 @@ import SwiftUI
 private enum ElkSettingsSection: String, CaseIterable, Identifiable {
     case general
     case accounts
+    case unlock
     case storage
     case about
 
@@ -13,6 +14,7 @@ private enum ElkSettingsSection: String, CaseIterable, Identifiable {
         switch self {
         case .general: "通用"
         case .accounts: "账号管理"
+        case .unlock: "备用音源"
         case .storage: "存储管理"
         case .about: "关于"
         }
@@ -22,6 +24,7 @@ private enum ElkSettingsSection: String, CaseIterable, Identifiable {
         switch self {
         case .general: "gearshape"
         case .accounts: "person.crop.circle"
+        case .unlock: "antenna.radiowaves.left.and.right"
         case .storage: "internaldrive"
         case .about: "info.circle"
         }
@@ -47,6 +50,8 @@ struct ElkSettingsView: View {
                 )
             case .accounts:
                 MusicAccountsSettingsView()
+            case .unlock:
+                UnlockSettingsView()
             case .storage:
                 StorageSettingsView()
             case .about:
