@@ -10,7 +10,7 @@ struct PlayerChromeCheck {
         precondition(!chrome.isVisible, "Idle lyrics should hide controls")
 
         chrome.setInteracting(.touch, active: true, revealsControls: false)
-        precondition(!chrome.isVisible, "Touching without an upward lyric swipe must not reveal controls")
+        precondition(!chrome.isVisible, "Touching without a downward lyric swipe must not reveal controls")
         chrome.setInteracting(.touch, active: false, revealsControls: false)
         chrome.setInteracting(.menu, active: true, revealsControls: false)
         precondition(!chrome.isVisible, "A metadata menu must not reveal the hidden controls")
@@ -25,7 +25,7 @@ struct PlayerChromeCheck {
         precondition(IOSPlayerDismissalPolicy.shouldDismiss(offset: 35, predictedOffset: 400, height: 800))
 
         chrome.wake()
-        precondition(chrome.isVisible, "An upward lyric swipe should reveal controls immediately")
+        precondition(chrome.isVisible, "A downward lyric swipe should reveal controls immediately")
         chrome.setInteracting(.scrubbing, active: true)
         try await Task.sleep(for: .milliseconds(240))
         precondition(chrome.isVisible, "A held slider must not disappear")

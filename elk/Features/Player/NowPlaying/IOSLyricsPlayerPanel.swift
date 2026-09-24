@@ -8,14 +8,14 @@ struct IOSLyricsPlayerPanel<Controls: View>: View {
 
     let controlsVisible: Bool
     var onTouchChanged: (Bool) -> Void = { _ in }
-    var onSwipeUp: () -> Void = {}
+    var onSwipeDown: () -> Void = {}
     @ViewBuilder let controls: Controls
 
     var body: some View {
         SynchronizedLyricsView(presentation: .nowPlaying)
             .environment(\.iosLyricsBottomClearance, controlsVisible ? controlsHeight + 12 : 0)
             .background {
-                IOSPlaybackTouchObserver(onTouchChanged: onTouchChanged, onSwipeUp: onSwipeUp,
+                IOSPlaybackTouchObserver(onTouchChanged: onTouchChanged, onSwipeDown: onSwipeDown,
                                          excludedBottomHeight: controlsVisible ? controlsHeight + 12 : 0)
                     .allowsHitTesting(false)
             }

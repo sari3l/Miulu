@@ -121,7 +121,7 @@ private struct LyricsDocumentView: View {
 private struct TimedLyricsView: View {
     @Environment(PlayerController.self) private var player
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var nowPlayingScrollTargetID: LyricsLine.ID?
+    @State private var nowPlayingScrollPosition = ScrollPosition(idType: LyricsLine.ID.self)
     @State private var rowMotion = LyricsRowMotion()
     @State private var rowMotionTargetID: LyricsLine.ID?
     @State private var rowHeights: [LyricsLine.ID: CGFloat] = [:]
@@ -129,9 +129,7 @@ private struct TimedLyricsView: View {
     @State private var inspectorActiveRowHeights: [LyricsLine.ID: CGFloat] = [:]
     @State private var isCatchingUpScroll = false
     @State private var catchUpTrigger = 0
-    @State private var isManuallyBrowsing = false
-    @State private var isManualScrollInFlight = false
-    @State private var manualBrowseTrigger = 0
+    @State private var scrollFollow = LyricsScrollFollowState()
 
     let lines: [LyricsLine]
     let activeLineID: LyricsLine.ID?
@@ -168,7 +166,12 @@ private struct TimedLyricsView: View {
             lyricsStack(
                 activeIndex: activeIndex,
                 spacing: lineSpacing,
-                nowPlayingViewportHeight: geometry.size.height
+                nowPlayingViewportHeight: geometry.size.height,
+                onSeek: { line in
+                    seek(to: line) {
+                        scrollNowPlaying(to: line.id)
+                    }
+                }
             )
                 .scrollTargetLayout()
 #if os(iOS)
@@ -180,7 +183,7 @@ private struct TimedLyricsView: View {
                 .padding(.bottom, max(32, geometry.size.height * 0.70))
         }
         .scrollPosition(
-            id: $nowPlayingScrollTargetID,
+            $nowPlayingScrollPosition,
             anchor: LyricsScrollBehavior.nowPlayingAnchor
         )
 #if os(iOS)
@@ -198,7 +201,7 @@ private struct TimedLyricsView: View {
         }
 #endif
         .onAppear {
-            nowPlayingScrollTargetID = activeLineID
+            if let activeLineID { nowPlayingScrollPosition.scrollTo(id: activeLineID) }
         }
         .onChange(of: activeLineID) { oldID, newID in
             guard newID != oldID, let newID else { return }
@@ -209,8 +212,11 @@ private struct TimedLyricsView: View {
                 viewportHeight: geometry.size.height
             )
         }
-        .onScrollPhaseChange { _, newPhase in
-            handleScrollPhase(newPhase)
+        .onScrollPhaseChange { oldPhase, newPhase in
+            if handleScrollPhase(from: oldPhase, to: newPhase),
+               let latestID = player.activeLyricsLineID {
+                scrollNowPlaying(to: latestID)
+            }
         }
         .task(id: rowMotion.trigger) {
             await completeNowPlayingRowMotion()
@@ -218,7 +224,7 @@ private struct TimedLyricsView: View {
         .task(id: catchUpTrigger) {
             await completeCatchUpScroll()
         }
-        .task(id: manualBrowseTrigger) {
+        .task(id: scrollFollow.resumeTrigger) {
             await resumeNowPlayingAfterManualBrowse()
         }
     }
@@ -235,7 +241,11 @@ private struct TimedLyricsView: View {
                         .id(LyricsScrollMarker.top)
                         .accessibilityHidden(true)
 
-                    lyricsRows(activeIndex: activeIndex)
+                    lyricsRows(activeIndex: activeIndex) { line in
+                        seek(to: line) {
+                            scrollInspector(to: line.id, using: proxy, animated: true)
+                        }
+                    }
                 }
                 .padding(.horizontal, 24)
                 .padding(.bottom, max(32, geometry.size.height * 0.64))
@@ -252,8 +262,10 @@ private struct TimedLyricsView: View {
                     viewportHeight: geometry.size.height
                 )
             }
-            .onScrollPhaseChange { _, newPhase in
-                handleScrollPhase(newPhase)
+            .onScrollPhaseChange { oldPhase, newPhase in
+                if handleScrollPhase(from: oldPhase, to: newPhase) {
+                    scrollInspector(to: player.activeLyricsLineID, using: proxy, animated: true)
+                }
             }
             .task(id: rowMotion.trigger) {
                 await completeInspectorRowMotion(using: proxy)
@@ -261,7 +273,7 @@ private struct TimedLyricsView: View {
             .task(id: catchUpTrigger) {
                 await completeCatchUpScroll()
             }
-            .task(id: manualBrowseTrigger) {
+            .task(id: scrollFollow.resumeTrigger) {
                 await resumeInspectorAfterManualBrowse(using: proxy)
             }
         }
@@ -273,16 +285,15 @@ private struct TimedLyricsView: View {
         spacing: CGFloat,
         viewportHeight: CGFloat
     ) {
-        // Let an in-flight wave finish instead of snapping every row back to zero.
-        // The completion step catches up to the newest active line if playback
-        // advanced again while the rows were moving.
-        guard !isManuallyBrowsing else { return }
-        guard !rowMotion.isActive else { return }
+        guard !scrollFollow.isManuallyBrowsing else { return }
+        if rowMotion.isActive {
+            // Fast consecutive lines and seeks must not wait for an older wave.
+            cancelRowMotion()
+            scrollNowPlaying(to: newID)
+            return
+        }
         if isCatchingUpScroll {
-            catchUpTrigger &+= 1
-            withAnimation(LyricsScrollBehavior.nowPlayingScrollAnimation) {
-                nowPlayingScrollTargetID = newID
-            }
+            scrollNowPlaying(to: newID)
             return
         }
 
@@ -294,10 +305,7 @@ private struct TimedLyricsView: View {
             viewportHeight: viewportHeight,
             requiresScrollableInspectorLines: false
         ) else {
-            beginCatchUpScroll()
-            withAnimation(LyricsScrollBehavior.nowPlayingScrollAnimation) {
-                nowPlayingScrollTargetID = newID
-            }
+            scrollNowPlaying(to: newID)
             return
         }
 
@@ -311,7 +319,7 @@ private struct TimedLyricsView: View {
         using proxy: ScrollViewProxy,
         viewportHeight: CGFloat
     ) {
-        guard !isManuallyBrowsing else { return }
+        guard !scrollFollow.isManuallyBrowsing else { return }
         guard !rowMotion.isActive else { return }
         if isCatchingUpScroll {
             catchUpTrigger &+= 1
@@ -353,22 +361,19 @@ private struct TimedLyricsView: View {
         guard !Task.isCancelled,
               rowMotion.trigger == motion.trigger,
               rowMotion.isActive,
-              !isManuallyBrowsing else { return }
+              !scrollFollow.isManuallyBrowsing else { return }
 
         var transaction = Transaction(animation: nil)
         transaction.disablesAnimations = true
         withTransaction(transaction) {
             rowMotion.isActive = false
             rowMotionTargetID = nil
-            nowPlayingScrollTargetID = targetID
+            nowPlayingScrollPosition.scrollTo(id: targetID)
         }
 
         guard let latestID = player.activeLyricsLineID,
               latestID != targetID else { return }
-        beginCatchUpScroll()
-        withAnimation(LyricsScrollBehavior.nowPlayingScrollAnimation) {
-            nowPlayingScrollTargetID = latestID
-        }
+        scrollNowPlaying(to: latestID)
     }
 
     @MainActor
@@ -388,7 +393,7 @@ private struct TimedLyricsView: View {
         guard !Task.isCancelled,
               rowMotion.trigger == motion.trigger,
               rowMotion.isActive,
-              !isManuallyBrowsing else { return }
+              !scrollFollow.isManuallyBrowsing else { return }
 
         var transaction = Transaction(animation: nil)
         transaction.disablesAnimations = true
@@ -417,7 +422,10 @@ private struct TimedLyricsView: View {
         do {
             try await Task.sleep(
                 nanoseconds: UInt64(
-                    LyricsScrollBehavior.scrollAnimationDuration * 1_000_000_000
+                    (presentation == .nowPlaying
+                        ? LyricsScrollBehavior.nowPlayingScrollDuration
+                        : LyricsScrollBehavior.scrollAnimationDuration)
+                        * 1_000_000_000
                 )
             )
         } catch {
@@ -429,13 +437,12 @@ private struct TimedLyricsView: View {
         isCatchingUpScroll = false
     }
 
-    private func beginManualBrowsing() {
+    private func cancelRowMotion() {
         var transaction = Transaction(animation: nil)
         transaction.disablesAnimations = true
         withTransaction(transaction) {
-            isManuallyBrowsing = true
-            isManualScrollInFlight = true
-            manualBrowseTrigger &+= 1
+            // Invalidate the completion task before a seek can choose a new target.
+            rowMotion.trigger &+= 1
             rowMotion.isActive = false
             rowMotionTargetID = nil
             isCatchingUpScroll = false
@@ -443,17 +450,35 @@ private struct TimedLyricsView: View {
         }
     }
 
-    private func handleScrollPhase(_ phase: ScrollPhase) {
-        switch phase {
-        case .tracking, .interacting, .decelerating:
-            beginManualBrowsing()
-        case .idle:
-            guard isManuallyBrowsing else { return }
-            isManualScrollInFlight = false
-            manualBrowseTrigger &+= 1
-        case .animating:
-            break
+    private func handleScrollPhase(from oldPhase: ScrollPhase, to phase: ScrollPhase) -> Bool {
+        switch scrollFollow.scrollPhaseChanged(from: oldPhase, to: phase) {
+        case .none:
+            return false
+        case .suspend:
+            cancelRowMotion()
+            return false
+        case .resumeImmediately:
+            cancelRowMotion()
+            beginCatchUpScroll()
+            return true
         }
+    }
+
+    private func scrollNowPlaying(to lineID: LyricsLine.ID) {
+        beginCatchUpScroll()
+        withAnimation(reduceMotion ? nil : LyricsScrollBehavior.nowPlayingScrollAnimation) {
+            nowPlayingScrollPosition.scrollTo(id: lineID)
+        }
+    }
+
+    private func seek(to line: LyricsLine, scroll: () -> Void) {
+        guard player.canSeek else { return }
+        scrollFollow.resumeAutomatically()
+        cancelRowMotion()
+        beginCatchUpScroll()
+        player.seek(line.startTime)
+        // Recenter even when tapping the current line: its ID did not change.
+        scroll()
     }
 
     @MainActor
@@ -462,10 +487,7 @@ private struct TimedLyricsView: View {
         // The view's activeLineID is a snapshot from before the suspension.
         // Read the live player so resuming goes straight to the current line.
         guard let latestID = player.activeLyricsLineID else { return }
-        beginCatchUpScroll()
-        withAnimation(LyricsScrollBehavior.nowPlayingScrollAnimation) {
-            nowPlayingScrollTargetID = latestID
-        }
+        scrollNowPlaying(to: latestID)
     }
 
     @MainActor
@@ -478,8 +500,8 @@ private struct TimedLyricsView: View {
 
     @MainActor
     private func waitForManualBrowseResume() async -> Bool {
-        let trigger = manualBrowseTrigger
-        guard isManuallyBrowsing else { return false }
+        let trigger = scrollFollow.resumeTrigger
+        guard scrollFollow.isManuallyBrowsing else { return false }
 
         do {
             try await Task.sleep(
@@ -492,16 +514,9 @@ private struct TimedLyricsView: View {
         }
 
         guard !Task.isCancelled,
-              manualBrowseTrigger == trigger,
-              !isManualScrollInFlight else { return false }
-        isManuallyBrowsing = false
+              scrollFollow.canResume(after: trigger) else { return false }
+        scrollFollow.resumeAutomatically()
         return true
-    }
-
-    private func resumeAutomaticScrolling() {
-        isManuallyBrowsing = false
-        isManualScrollInFlight = false
-        manualBrowseTrigger &+= 1
     }
 
     private func makeRowMotion(
@@ -567,7 +582,7 @@ private struct TimedLyricsView: View {
             }
         }
 
-        if animated {
+        if animated && !reduceMotion {
             withAnimation(
                 .smooth(duration: 0.82, extraBounce: 0)
                     .delay(0.06),
@@ -581,19 +596,22 @@ private struct TimedLyricsView: View {
     private func lyricsStack(
         activeIndex: Int?,
         spacing: CGFloat,
-        nowPlayingViewportHeight: CGFloat
+        nowPlayingViewportHeight: CGFloat,
+        onSeek: @escaping (LyricsLine) -> Void
     ) -> some View {
         VStack(alignment: .leading, spacing: spacing) {
             lyricsRows(
                 activeIndex: activeIndex,
-                nowPlayingViewportHeight: nowPlayingViewportHeight
+                nowPlayingViewportHeight: nowPlayingViewportHeight,
+                onSeek: onSeek
             )
         }
     }
 
     private func lyricsRows(
         activeIndex: Int?,
-        nowPlayingViewportHeight: CGFloat? = nil
+        nowPlayingViewportHeight: CGFloat? = nil,
+        onSeek: @escaping (LyricsLine) -> Void
     ) -> some View {
         ForEach(Array(lines.enumerated()), id: \.element.id) { index, line in
             TimedLyricsLineButton(
@@ -602,7 +620,7 @@ private struct TimedLyricsView: View {
                 distanceFromActive: activeIndex.map { abs(index - $0) },
                 presentation: presentation,
                 nowPlayingViewportHeight: nowPlayingViewportHeight,
-                onSeek: resumeAutomaticScrolling
+                onSeek: { onSeek(line) }
             )
             .onGeometryChange(for: CGFloat.self) { geometry in
                 geometry.size.height
@@ -646,14 +664,15 @@ private enum LyricsScrollBehavior {
     static let leadingVisibleLineCount = 4
     static let inspectorAnchor = UnitPoint(x: 0.5, y: 0.36)
     static let nowPlayingAnchor = UnitPoint(x: 0.5, y: 0.30)
+    static let nowPlayingScrollDuration: TimeInterval = 0.35
     static let nowPlayingScrollAnimation = Animation.smooth(
-        duration: 0.82,
+        duration: nowPlayingScrollDuration,
         extraBounce: 0
-    ).delay(0.06)
+    )
     static let scrollAnimationDuration: TimeInterval = 0.88
     static let manualBrowseResumeDelay: TimeInterval = 3
     static let nowPlayingEmphasisAnimation = Animation.smooth(
-        duration: 0.72,
+        duration: 0.15,
         extraBounce: 0
     )
 }
@@ -677,28 +696,28 @@ private struct LyricsRowMotion: Equatable {
     static func baseLead(for presentation: LyricsPresentation) -> TimeInterval {
         switch presentation {
         case .inspector: 0.035
-        case .nowPlaying: 0.050
+        case .nowPlaying: 0
         }
     }
 
     static func delayStep(for presentation: LyricsPresentation) -> TimeInterval {
         switch presentation {
         case .inspector: 0.030
-        case .nowPlaying: 0.045
+        case .nowPlaying: 0.030
         }
     }
 
     static func delayCap(for presentation: LyricsPresentation) -> TimeInterval {
         switch presentation {
         case .inspector: 0.12
-        case .nowPlaying: 0.18
+        case .nowPlaying: 0.09
         }
     }
 
     static func moveDuration(for presentation: LyricsPresentation) -> TimeInterval {
         switch presentation {
         case .inspector: 0.38
-        case .nowPlaying: 0.50
+        case .nowPlaying: 0.32
         }
     }
 }
@@ -725,7 +744,9 @@ private struct LyricsRowMotionModifier: ViewModifier {
               let newIndex = motion.newIndex else { return 0 }
 
         let direction = newIndex > oldIndex ? 1 : -1
-        let distanceFromOld = (lineIndex - oldIndex) * direction
+        // The incoming line starts immediately; only following lines trail it.
+        let leadIndex = presentation == .nowPlaying ? newIndex : oldIndex
+        let distanceFromOld = (lineIndex - leadIndex) * direction
         guard distanceFromOld > 0 else {
             return LyricsRowMotion.baseLead(for: presentation)
         }
@@ -830,7 +851,7 @@ private struct InspectorLyricsLineHeightProbes: View {
 }
 
 private struct TimedLyricsLineButton: View {
-    @Environment(PlayerController.self) private var player
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovering = false
 
     let line: LyricsLine
@@ -841,10 +862,7 @@ private struct TimedLyricsLineButton: View {
     let onSeek: () -> Void
 
     var body: some View {
-        Button {
-            onSeek()
-            player.seek(TimeInterval(line.startTimeMilliseconds) / 1_000)
-        } label: {
+        Button(action: onSeek) {
             lyricsText(
                 originalWeight: originalFontWeight,
                 translatedWeight: translatedFontWeight
@@ -861,7 +879,8 @@ private struct TimedLyricsLineButton: View {
                 fallbackBlurRadius: blurRadius,
                 fallbackOpacity: visualOpacity,
                 nowPlayingViewportHeight: nowPlayingViewportHeight,
-                isHoverHighlighted: isHoverHighlighted
+                isHoverHighlighted: isHoverHighlighted,
+                isActive: isActive
             )
         )
         .scaleEffect(
@@ -870,7 +889,7 @@ private struct TimedLyricsLineButton: View {
         )
         .zIndex(isActive ? 1 : 0)
         .animation(
-            distanceAnimation,
+            reduceMotion ? nil : distanceAnimation,
             value: distanceFromActive
         )
         .animation(
@@ -981,6 +1000,7 @@ private struct LyricsVisualFocusModifier: ViewModifier {
     let fallbackOpacity: Double
     let nowPlayingViewportHeight: CGFloat?
     let isHoverHighlighted: Bool
+    let isActive: Bool
 
     @ViewBuilder
     func body(content: Content) -> some View {
@@ -996,9 +1016,9 @@ private struct LyricsVisualFocusModifier: ViewModifier {
                 let focusY = viewportHeight * 0.30
                 let distanceFromFocus = max(0, abs(lineFrame.midY - focusY) - 28)
                 let baseBlur = min(9.5, distanceFromFocus / 70 * 3)
-                let blur = isHoverHighlighted ? 0 : baseBlur
+                let blur = isActive || isHoverHighlighted ? 0 : baseBlur
                 let baseOpacity = max(0.38, 1 - Double(distanceFromFocus / 430))
-                let opacity = isHoverHighlighted ? 1 : baseOpacity
+                let opacity = isActive || isHoverHighlighted ? 1 : baseOpacity
 
                 return effect
                     .opacity(opacity)
