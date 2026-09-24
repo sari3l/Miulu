@@ -294,7 +294,6 @@ private struct MusicSourceAccountPopover: View {
 
     @Environment(MusicAccountStore.self) private var accounts
     @Environment(\.dismiss) private var dismiss
-    @State private var isLoggingOut = false
 
     private enum Metrics {
         static let width: CGFloat = 200
@@ -320,33 +319,12 @@ private struct MusicSourceAccountPopover: View {
 
                     Spacer(minLength: 8)
 
-                    Button(role: .destructive) {
-                        logout()
-                    } label: {
-                        Group {
-                            if isLoggingOut {
-                                ProgressView()
-                                    .controlSize(.small)
-                            } else {
-                                Image(systemName: "rectangle.portrait.and.arrow.right")
-                            }
-                        }
-                        .font(Metrics.actionIconFont)
-                        .frame(
-                            width: Metrics.actionButtonSize,
-                            height: Metrics.actionButtonSize
-                        )
-                        .contentShape(Circle())
-                    }
-                    .buttonStyle(.plain)
+                    MusicAccountLogoutMenu(source: source)
+                    .labelStyle(.iconOnly)
+                    .menuStyle(.borderlessButton)
+                    .frame(width: Metrics.actionButtonSize, height: Metrics.actionButtonSize)
                     .foregroundStyle(.secondary)
-                    .disabled(isLoggingOut)
                     .help("退出登录")
-                    .accessibilityLabel(
-                        isLoggingOut
-                            ? "正在退出\(source.displayName)"
-                            : "退出\(source.displayName)登录"
-                    )
                 }
                 .padding(14)
             } else {
@@ -387,16 +365,6 @@ private struct MusicSourceAccountPopover: View {
         .frame(width: Metrics.width)
     }
 
-    private func logout() {
-        guard !isLoggingOut else { return }
-        isLoggingOut = true
-
-        Task { @MainActor in
-            await accounts.logout(source)
-            isLoggingOut = false
-            dismiss()
-        }
-    }
 }
 
 private struct MusicSourceAccountAvatar: View {

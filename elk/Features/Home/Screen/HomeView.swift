@@ -94,6 +94,13 @@ struct HomeView: View {
         }
 #if os(iOS)
         .task { await editorial.load(using: discovery) }
+        .onChange(of: widgetRecommendationIDs, initial: true) {
+            let personal = featuredRecommendations
+            let publicPlaylists = editorial.sections.flatMap(\.playlists)
+            guard !personal.isEmpty || !editorial.sections.isEmpty else { return }
+            guard !personal.isEmpty || !publicPlaylists.isEmpty || !editorial.sections.contains(where: \.isLoading) else { return }
+            ElkWidgetPublisher.shared.publishRecommendations(personal, editorial: publicPlaylists)
+        }
         .task(id: hasArtistSignals) { await loadArtistContent() }
         .refreshable {
             async let publicContent: Void = editorial.load(using: discovery, forceRefresh: true)
@@ -170,6 +177,11 @@ struct HomeView: View {
     }
 
 #if os(iOS)
+    private var widgetRecommendationIDs: [String] {
+        featuredRecommendations.map { "\($0.id)|\($0.title)|\($0.artworkURL ?? "")" }
+            + editorial.sections.flatMap(\.playlists).map { "\($0.id)|\($0.title)|\($0.artworkURL ?? "")" }
+    }
+
     // Observe only the first signal arriving, not every play-count tick.
     private var hasArtistSignals: Bool {
         !recentEntries.isEmpty || !favoriteArtists.isEmpty || trackRecords.contains(where: \.isFavorite)

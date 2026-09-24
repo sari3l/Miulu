@@ -29,6 +29,10 @@ struct ContentView: View {
     @State private var collectionErrorMessage = ""
     @State private var isShowingCollectionError = false
     @State private var trackRowHoverState = TrackRowHoverState()
+#if os(iOS)
+    @State private var widgetPlaybackTask: Task<Void, Never>?
+    @State private var widgetPlaybackError: String?
+#endif
 #if os(macOS)
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isPlaybackLayerVisible = false
@@ -88,9 +92,66 @@ struct ContentView: View {
                 tab = .search
             }
         }
+#if os(iOS)
+        .onOpenURL { url in
+            handleSystemURL(url)
+        }
+        .alert("无法播放小组件内容", isPresented: Binding(
+            get: { widgetPlaybackError != nil }, set: { if !$0 { widgetPlaybackError = nil } }
+        )) {
+            Button("好", role: .cancel) { widgetPlaybackError = nil }
+        } message: {
+            Text(widgetPlaybackError ?? "")
+        }
+#endif
     }
 
 #if os(iOS)
+    private func handleSystemURL(_ url: URL) {
+        if url.scheme == "elk", url.host == "now-playing" {
+            if player.currentTrack != nil { player.presentNowPlaying() }
+            return
+        }
+        guard let route = ElkWidgetRoute(url: url) else { return }
+        widgetPlaybackTask?.cancel()
+        switch route {
+        case .open(let page):
+            switch page {
+            case .home:
+                tab = .home
+                homePath = []
+            case .recent:
+                tab = .home
+                if let recent = try? library.recentPlaylist(in: modelContext) {
+                    homePath = [.playlist(recent.localID)]
+                } else {
+                    homePath = []
+                }
+            case .lyrics:
+                if player.currentTrack != nil {
+                    player.nowPlayingPanel = .lyrics
+                    player.presentNowPlaying()
+                } else {
+                    tab = .home
+                    homePath = []
+                }
+            }
+        case .play(let itemID):
+            widgetPlaybackTask = Task { @MainActor in
+                do {
+                    // Explicit widget playback is the only launch path that
+                    // selects audio. A normal cold launch leaves the bar empty.
+                    try CarPlayServices.shared?.prepareLocalLibrary()
+                    try await player.playWidget(itemID: itemID, context: modelContext)
+                } catch is CancellationError {
+                    return
+                } catch {
+                    widgetPlaybackError = error.localizedDescription
+                }
+            }
+        }
+    }
+
     private func navigateFromPlayer(to route: Route) {
         switch tab {
         case .home: homePath.append(route)

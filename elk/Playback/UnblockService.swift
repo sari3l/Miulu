@@ -50,21 +50,23 @@ nonisolated struct UnblockLyricsQuery: Equatable, Sendable {
     }
 }
 
-/// Internal providers used by UnlockService. A provider is not a CatalogSource
-/// and is never exposed as a selectable search or playback source.
-nonisolated enum UnblockChannel: String, Sendable {
+/// Playback fallback channels, independent from catalog/account sources.
+nonisolated enum UnblockChannel: String, CaseIterable, Identifiable, Sendable {
     case pyncmd
+    case youtube
+
+    var id: String { rawValue }
 
     var displayName: String {
         switch self {
         case .pyncmd: "pyncmd"
+        case .youtube: "YouTube Music（实验）"
         }
     }
 }
 
 /// Resolves a provider-owned track when its official stream is unavailable.
-/// pyncmd is currently the only channel; more channels can be added here
-/// without changing catalog/account source semantics.
+/// Channel selection and health gating belong to UnlockChannelStore.
 nonisolated enum UnblockService {
     private static let logger = Logger(
         subsystem: "app.eonsen.elk",
@@ -87,12 +89,13 @@ nonisolated enum UnblockService {
     enum ResolutionError: LocalizedError, Sendable {
         case noMatchingRecording
         case sourceFailed(PyncmdSource, String)
+        case serviceUnavailable(PyncmdSource, String)
 
         var errorDescription: String? {
             switch self {
             case .noMatchingRecording:
                 "备用音源未找到匹配的歌曲版本"
-            case .sourceFailed(let source, let reason):
+            case .sourceFailed(let source, let reason), .serviceUnavailable(let source, let reason):
                 "\(source == .joox ? "Joox" : "网易云音乐") 备用音源：\(reason)"
             }
         }
@@ -101,9 +104,19 @@ nonisolated enum UnblockService {
     static func resolve(
         _ query: UnblockQuery,
         bitrate: Int = 999,
-        client: PyncmdClient = .shared
+        channel: UnblockChannel = .pyncmd,
+        client: PyncmdClient = .shared,
+        youtubeClient: YouTubeUnlockProvider = .shared,
+        onYouTubeProgress: @escaping @Sendable (YouTubeUnlockStage) async -> Void = { _ in }
     ) async throws -> Resolved {
         try Task.checkCancellation()
+        if channel == .youtube {
+            let recording = YouTubeRecording(title: query.title, artists: query.artists,
+                                             album: query.album, duration: query.duration)
+            let audio = try await youtubeClient.resolve(recording, onProgress: onYouTubeProgress)
+            try Task.checkCancellation()
+            return Resolved(url: audio.url, channel: .youtube, bitrate: audio.bitrate, size: audio.size)
+        }
         if let source = PyncmdSource(catalogSource: query.source) {
             return try await resolveDirect(
                 source: source,
@@ -141,7 +154,7 @@ nonisolated enum UnblockService {
             logger.debug(
                 "Unlock stream failed source=\(source.rawValue, privacy: .public) bitrate=\(bitrate, privacy: .public) error=\(code, privacy: .public)"
             )
-            throw ResolutionError.sourceFailed(source, error.localizedDescription)
+            throw resolutionError(error, source: source)
         }
     }
 
@@ -176,7 +189,7 @@ nonisolated enum UnblockService {
             logger.debug(
                 "QQ unlock search failed error=\(code, privacy: .public)"
             )
-            throw ResolutionError.sourceFailed(.joox, error.localizedDescription)
+            throw resolutionError(error, source: .joox)
         }
         try Task.checkCancellation()
         let matches = items.filter {
@@ -194,10 +207,18 @@ nonisolated enum UnblockService {
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
+                if case ResolutionError.serviceUnavailable = error { throw error }
                 lastError = error
             }
         }
         throw lastError
+    }
+
+    private static func resolutionError(_ error: Error, source: PyncmdSource) -> ResolutionError {
+        if let error = error as? PyncmdError, error.affectsServiceAvailability {
+            return .serviceUnavailable(source, error.localizedDescription)
+        }
+        return .sourceFailed(source, error.localizedDescription)
     }
 
     static func isSameRecording(

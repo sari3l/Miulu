@@ -32,6 +32,7 @@ nonisolated struct PlaybackResolutionPlan: Sendable {
         let query: UnblockQuery
         let route: PlaybackRoute
         let cachedURL: URL?
+        var unlockChannel: UnblockChannel = .pyncmd
     }
 
     enum Step: Sendable {
@@ -43,18 +44,23 @@ nonisolated struct PlaybackResolutionPlan: Sendable {
     private let officialSources: [CatalogSource]
     private let preferredSource: CatalogSource?
     private let availableSources: Set<CatalogSource>
+    private let unlockChannels: Set<UnblockChannel>
     private(set) var discoveredReferences: [CatalogTrackReference] = []
     private var official: [Attempt] = []
     private var unlock: [Attempt] = []
+    private var youtubeFallback: Attempt?
+    private var didAttemptYouTube = false
     private var undiscoveredSources: [CatalogSource] = []
     private var endpoints = Set<String>()
     private(set) var didAttemptUnlock = false
 
     init(recording: MusicTrackSnapshot, officialSources: [CatalogSource], cachedURL: URL? = nil,
-         preferredSource: CatalogSource? = nil, availableSources: [CatalogSource] = CatalogSource.remoteSources) {
+         preferredSource: CatalogSource? = nil, availableSources: [CatalogSource] = CatalogSource.remoteSources,
+         unlockChannels: Set<UnblockChannel> = [.pyncmd]) {
         self.recording = recording
         self.preferredSource = preferredSource
         self.availableSources = Set(availableSources)
+        self.unlockChannels = unlockChannels
         self.officialSources = CatalogSourcePriority.ordered(
             UnifiedCatalogIdentity.unique(officialSources.filter { availableSources.contains($0) }, by: \.self), by: { $0 })
         if recording.source == .mock, recording.hasPrimaryProvider != false {
@@ -70,7 +76,7 @@ nonisolated struct PlaybackResolutionPlan: Sendable {
         undiscoveredSources = self.officialSources.filter { !knownSources.contains($0) }
     }
 
-    var hasRemainingSteps: Bool { !official.isEmpty || !undiscoveredSources.isEmpty || !unlock.isEmpty }
+    var hasRemainingSteps: Bool { !official.isEmpty || !undiscoveredSources.isEmpty || !unlock.isEmpty || youtubeFallback != nil }
 
     mutating func next() -> Step? {
         // Collection provenance survives even when the saved recording has
@@ -95,6 +101,12 @@ nonisolated struct PlaybackResolutionPlan: Sendable {
             didAttemptUnlock = true
             return .attempt(unlock.removeFirst())
         }
+        if let attempt = youtubeFallback {
+            youtubeFallback = nil
+            didAttemptYouTube = true
+            didAttemptUnlock = true
+            return .attempt(attempt)
+        }
         return nil
     }
 
@@ -117,8 +129,14 @@ nonisolated struct PlaybackResolutionPlan: Sendable {
             if officialSources.contains(reference.id.source) {
                 official.append(Attempt(request: request, query: query, route: .official, cachedURL: nil))
             }
-            if [.netease, .qq, .joox].contains(reference.id.source) {
+            if unlockChannels.contains(.pyncmd), [.netease, .qq, .joox].contains(reference.id.source) {
                 unlock.append(Attempt(request: request, query: query, route: .unlock, cachedURL: nil))
+            }
+            // YouTube searches by recording metadata, not by catalog ID. Try it
+            // only once after all pyncmd endpoints, including across player failures.
+            if unlockChannels.contains(.youtube), youtubeFallback == nil, !didAttemptYouTube {
+                youtubeFallback = Attempt(request: request, query: query, route: .unlock,
+                                          cachedURL: nil, unlockChannel: .youtube)
             }
         }
         official = prioritized(official)

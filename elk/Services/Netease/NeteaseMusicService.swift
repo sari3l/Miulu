@@ -28,6 +28,7 @@ actor NeteaseMusicService: MusicSourceService, MusicHomeRecommendationService,
     private var didLoadStoredSession = false
     private var sessionLoadTask: Task<[String: String], Error>?
     private var sessionRevision = 0
+    private var needsAccountValidation = false
     private var activeLoginToken: String?
     // Keep only successful stable-ID matches. Missing artwork is deliberately
     // uncached so a later search can retry the optional enrichment request.
@@ -108,8 +109,15 @@ actor NeteaseMusicService: MusicSourceService, MusicHomeRecommendationService,
         guard !Task.isCancelled else { return nil }
         do {
             try await loadStoredSessionIfNeeded()
-            guard cookieJar["MUSIC_U"]?.isEmpty == false else { return nil }
-            return try await fetchAccount()
+            guard cookieJar["MUSIC_U"]?.isEmpty == false else {
+                needsAccountValidation = false
+                return nil
+            }
+            let revision = sessionRevision
+            let account = try await fetchAccount()
+            guard revision == sessionRevision else { return nil }
+            needsAccountValidation = false
+            return account
         } catch {
             return nil
         }
@@ -202,22 +210,43 @@ actor NeteaseMusicService: MusicSourceService, MusicHomeRecommendationService,
     }
 
     func logout() async {
-        try? await loadStoredSessionIfNeeded()
+        try? await logout(scope: .thisDevice)
+    }
+
+    func logout(scope: MusicAccountLogoutScope) async throws {
         activeLoginToken = nil
         sessionRevision &+= 1
         let logoutRevision = sessionRevision
-
-        if !Task.isCancelled {
-            if cookieJar["MUSIC_U"]?.isEmpty == false {
-                _ = try? await weapi(path: "/logout", payload: [:])
-            }
-        }
-
-        guard logoutRevision == sessionRevision else { return }
+        // Both devices may use the same server session. Device-local logout must
+        // not call /logout and revoke the session still used by the other device.
+        try await KeychainSessionStore.shared.signOut(
+            for: .netease, everywhere: scope == .allDevices, mutationRevision: UInt64(logoutRevision)
+        )
+        guard logoutRevision == sessionRevision else { throw CancellationError() }
         cookieJar.removeAll(keepingCapacity: false)
         didLoadStoredSession = true
         sessionLoadTask = nil
-        try? await KeychainSessionStore.shared.delete(for: .netease)
+    }
+
+    func reloadStoredSession() async throws -> Bool {
+        let previousRevision = sessionRevision
+        let needsReload = try await KeychainSessionStore.shared.needsReconciliation(
+            for: .netease, currentSession: hasAuthenticatedSession ? cookieJar : nil
+        )
+        guard sessionRevision == previousRevision else { throw CancellationError() }
+        guard needsReload else { return needsAccountValidation }
+        sessionRevision &+= 1
+        let revision = sessionRevision
+        let stored = try await KeychainSessionStore.shared.load(
+            for: .netease, mutationRevision: UInt64(revision)
+        ) ?? [:]
+        guard sessionRevision == revision else { throw CancellationError() }
+        let changed = stored != cookieJar
+        needsAccountValidation = needsAccountValidation || changed
+        cookieJar = stored
+        didLoadStoredSession = true
+        sessionLoadTask = nil
+        return needsAccountValidation
     }
 
     func search(
@@ -1886,7 +1915,9 @@ actor NeteaseMusicService: MusicSourceService, MusicHomeRecommendationService,
                 if !hasAuthenticatedSession, !storedSession.isEmpty {
                     // Remove anonymous jars saved by older builds. They may stay
                     // in memory for this launch, but they are not account state.
-                    try await KeychainSessionStore.shared.delete(for: .netease)
+                    _ = try await KeychainSessionStore.shared.delete(
+                        for: .netease, mutationRevision: UInt64(revision)
+                    )
                 }
             }
         } catch {
@@ -1915,9 +1946,13 @@ actor NeteaseMusicService: MusicSourceService, MusicHomeRecommendationService,
             // Anonymous API cookies are useful for the current process but do
             // not represent an account and must never become stored login data.
             if !hasAuthenticatedSession {
-                try await KeychainSessionStore.shared.delete(for: .netease)
+                _ = try await KeychainSessionStore.shared.delete(
+                    for: .netease, mutationRevision: UInt64(sessionRevision)
+                )
             } else {
-                try await KeychainSessionStore.shared.save(cookieJar, for: .netease)
+                _ = try await KeychainSessionStore.shared.save(
+                    cookieJar, for: .netease, mutationRevision: UInt64(sessionRevision)
+                )
             }
         } catch {
             throw MusicServiceError.requestFailed("无法安全保存网易云登录信息：\(error.localizedDescription)")
@@ -1976,7 +2011,9 @@ actor NeteaseMusicService: MusicSourceService, MusicHomeRecommendationService,
         didLoadStoredSession = true
         sessionLoadTask = nil
         sessionRevision &+= 1
-        try? await KeychainSessionStore.shared.delete(for: .netease)
+        _ = try? await KeychainSessionStore.shared.delete(
+            for: .netease, mutationRevision: UInt64(sessionRevision)
+        )
         await MusicSessionEventBus.shared.sessionExpired(for: .netease)
     }
 

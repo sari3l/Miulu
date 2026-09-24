@@ -103,6 +103,8 @@ final class PlayerController {
     // the product-facing rename from bitrate to quality.
     private static let preferredQualityKey = "player.preferredBitrate"
 
+    // Session-only state: cold launch must not restore the last song or audio.
+    // Listening history is published separately for the library and widgets.
     var currentTrack: Track? {
         didSet { refreshSystemMediaControls() }
     }
@@ -124,9 +126,18 @@ final class PlayerController {
     private(set) var isLoadingAutoplay = false
     private(set) var autoplayErrorMessage: String?
     var isPlaying = false {
-        didSet { refreshSystemMediaControls() }
+        didSet {
+#if os(iOS)
+            if !isPlaying { playbackStart.cancel() }
+#endif
+            refreshSystemMediaControls()
+        }
     }
     var currentTime: TimeInterval = 0
+    private var engineIsPlaying = false
+    /// Playback intent also covers resolving and buffering. Decorative activity
+    /// must follow AVPlayer's actual state, while pause remains available early.
+    var isPlaybackActive: Bool { isPlaying && !isResolving && engineIsPlaying }
     var isShuffled = false
     var repeatMode: RepeatMode = .off
     var showNowPlaying = false
@@ -140,7 +151,16 @@ final class PlayerController {
 #else
     var nowPlayingPanel: PlayerInspector? = nil
 #endif
-    var isResolving = false
+    private var isResolvingSource = false {
+        didSet { refreshLiveLyrics() }
+    }
+    var isResolving: Bool {
+#if os(iOS)
+        isResolvingSource || playbackStart.isPreparing
+#else
+        isResolvingSource
+#endif
+    }
     var playbackProvenance: String?
     var playbackError: String? {
         didSet {
@@ -153,9 +173,16 @@ final class PlayerController {
     var actualBitrate: Int?
     var activeStreamSize: Int64?
     var isSwitchingQuality = false
-    var lyricsState: LyricsState = .idle
+    var lyricsState: LyricsState = .idle {
+        didSet { refreshLiveLyrics() }
+    }
     var lyricsDocument: LyricsDocument?
-    var activeLyricsLineID: LyricsLine.ID?
+    private var lyricsTrackID: UUID?
+    var activeLyricsLineID: LyricsLine.ID? {
+        didSet {
+            if activeLyricsLineID != oldValue { refreshLiveLyrics() }
+        }
+    }
     var preferredQuality: PlaybackQuality = .hiRes {
         didSet {
             guard preferredQuality != oldValue else { return }
@@ -167,6 +194,12 @@ final class PlayerController {
     }
 
     private let engine = AVPlayer()
+#if os(iOS)
+    @ObservationIgnored private let playbackStart = PlaybackStartGate()
+    @ObservationIgnored private var audioEvents: IOSPlaybackAudioEvents?
+    private var interruptionResumeGeneration: Int?
+    let liveLyrics = LiveLyricsActivityController()
+#endif
     @ObservationIgnored private let catalog: MusicCatalogService
     @ObservationIgnored private let library: LibraryCollectionStore
     @ObservationIgnored private var modelContext: ModelContext?
@@ -207,6 +240,7 @@ final class PlayerController {
     private var currentOccurrenceWasRequested = false
 
     var isUsingUnlock: Bool { activePlaybackRoute == .unlock }
+    var isUsingYouTube: Bool { isUsingUnlock && activeAttempt?.unlockChannel == .youtube }
 
     init(catalog: MusicCatalogService, library: LibraryCollectionStore) {
         self.catalog = catalog
@@ -251,6 +285,8 @@ final class PlayerController {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 let currentItemID = self.engine.currentItem.map(ObjectIdentifier.init)
+                guard observedItemID == currentItemID else { return }
+                self.engineIsPlaying = self.engine.timeControlStatus == .playing
                 if didStartPlaying,
                    self.engine.timeControlStatus == .playing,
                    observedItemID == currentItemID,
@@ -264,14 +300,20 @@ final class PlayerController {
             }
         }
 #endif
-#if os(iOS)
-        do {
-            try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
-            try AVAudioSession.sharedInstance().setActive(true)
-        } catch {}
-#endif
 #if os(iOS) || os(macOS)
         systemMediaControls = SystemMediaControls(player: self)
+#endif
+#if os(iOS)
+        audioEvents = IOSPlaybackAudioEvents(
+            onInterruptionBegan: { [weak self] in self?.audioInterruptionBegan() },
+            onInterruptionEnded: { [weak self] shouldResume in self?.audioInterruptionEnded(shouldResume: shouldResume) },
+            onOutputDisconnected: { [weak self] in self?.pause() },
+            onMediaServicesReset: { [weak self] in
+                self?.pause()
+                self?.engine.replaceCurrentItem(with: nil)
+                self?.refreshSystemMediaControls()
+            }
+        )
 #endif
     }
 
@@ -591,7 +633,7 @@ final class PlayerController {
         preferredQuality = quality
         cancelQualitySwitch()
 
-        guard isUsingUnlock,
+        guard isUsingUnlock, !isUsingYouTube,
               let track = currentTrack,
               engine.currentItem != nil,
               let itemToken = activeItemToken,
@@ -608,7 +650,7 @@ final class PlayerController {
         isSwitchingQuality = true
         qualitySwitchTask = Task { [weak self] in
             guard let self else { return }
-            let resolved = try? await UnblockService.resolve(query, bitrate: quality.rawValue)
+            let resolved = try? await UnlockChannelStore.shared.resolve(query, channel: .pyncmd, bitrate: quality.rawValue)
             guard !Task.isCancelled,
                   qualitySwitchToken == switchToken
             else { return }
@@ -617,6 +659,7 @@ final class PlayerController {
                 finishQualitySwitch(token: switchToken)
                 return
             }
+            let channelRevision = UnlockChannelStore.shared.revision(for: .pyncmd)
 
             let asset = AVURLAsset(url: resolved.url)
             let isPlayable: Bool
@@ -635,12 +678,15 @@ final class PlayerController {
                   itemToken == activeItemToken,
                   currentTrack?.localID == trackLocalID,
                   isUsingUnlock,
+                  UnlockChannelStore.shared.enabledChannels.contains(.pyncmd),
+                  channelRevision == UnlockChannelStore.shared.revision(for: .pyncmd),
                   !Task.isCancelled,
                   qualitySwitchToken == switchToken
             else {
                 finishQualitySwitch(token: switchToken)
                 return
             }
+            UnlockChannelStore.shared.recordAudioSuccess(for: .pyncmd, revision: channelRevision)
 
             replaceUnlockItemPreservingPlayback(
                 resolved,
@@ -664,18 +710,24 @@ final class PlayerController {
     }
 
     func resume() {
+#if os(iOS)
+        interruptionResumeGeneration = nil
+#endif
         guard currentTrack != nil, !isPlaying else { return }
         // A terminal failure can leave an unusable AVPlayerItem attached.
         // Resolve a fresh stream when retrying instead of replaying that item.
         if engine.currentItem == nil || playbackError != nil {
             startPlayback()
         } else {
-            playEngine()
             isPlaying = true
+            playEngine()
         }
     }
 
     func pause() {
+#if os(iOS)
+        interruptionResumeGeneration = nil
+#endif
         guard currentTrack != nil, isPlaying else { return }
         engine.pause()
         isPlaying = false
@@ -690,8 +742,8 @@ final class PlayerController {
 
         seek(0)
         if !isPlaying {
-            playEngine()
             isPlaying = true
+            playEngine()
         }
     }
 
@@ -707,8 +759,8 @@ final class PlayerController {
         switch repeatMode {
         case .one:
             seek(0)
-            playEngine()
             isPlaying = true
+            playEngine()
         case .all, .off:
             let nextIndex = queueIndex + 1
             if nextIndex < queue.count {
@@ -751,6 +803,7 @@ final class PlayerController {
     }
 
     func seek(_ time: TimeInterval) {
+        guard canSeek, time.isFinite else { return }
         let clamped = min(max(time, 0), duration)
         currentTime = clamped
         updateActiveLyricsLine(at: clamped)
@@ -760,11 +813,25 @@ final class PlayerController {
             toleranceAfter: .zero
         )
         refreshSystemMediaControls()
+        refreshLiveLyrics(force: true)
     }
 
     var canSeek: Bool {
         currentTrack != nil && !isResolving && engine.currentItem?.status == .readyToPlay
             && duration.isFinite && duration > 0
+    }
+
+    var canFavoriteCurrentTrack: Bool { currentTrack != nil && modelContext != nil }
+
+    func toggleCurrentTrackFavorite() {
+        guard let currentTrack, let modelContext else { return }
+        do {
+            try library.toggleFavorite(currentTrack, in: modelContext)
+            refreshSystemMediaControls()
+        } catch {
+            Logger(subsystem: Bundle.main.bundleIdentifier ?? "elk", category: "NowPlaying")
+                .error("Unable to save favorite: \(error.localizedDescription, privacy: .private)")
+        }
     }
 
     func cycleRepeat() {
@@ -779,11 +846,18 @@ final class PlayerController {
     /// an explicit user action; recent history remains available in the library.
     func attach(to context: ModelContext) {
         modelContext = context
+#if os(iOS)
+        ElkWidgetPublisher.shared.publishRecent(in: context, library: library)
+#endif
     }
 
     private func startPlayback() {
         guard var track = currentTrack else { return }
         let preferredSource = queuePreferredSources[track.localID]
+#if os(iOS)
+        interruptionResumeGeneration = nil
+        playbackStart.cancel()
+#endif
         cancelQualitySwitch()
         resolveTask?.cancel()
         resolveGeneration += 1
@@ -800,7 +874,7 @@ final class PlayerController {
                 engine.pause()
                 engine.replaceCurrentItem(with: nil)
                 detachItemObservers()
-                isResolving = false
+                isResolvingSource = false
                 isPlaying = false
                 playbackError = error.localizedDescription
                 return
@@ -813,7 +887,7 @@ final class PlayerController {
         itemDuration = track.displayDuration
         beginLyricsLoad(for: track, context: modelContext)
         isPlaying = true
-        isResolving = true
+        isResolvingSource = true
         playbackProvenance = nil
         playbackError = nil
         activePlaybackRoute = nil
@@ -831,7 +905,8 @@ final class PlayerController {
             },
             cachedURL: track.source == .mock ? track.streamURL.flatMap(URL.init(string:)) : nil,
             preferredSource: preferredSource,
-            availableSources: catalog.registry.catalogSources
+            availableSources: catalog.registry.catalogSources,
+            unlockChannels: UnlockChannelStore.shared.enabledChannels
         )
         activeAttempt = nil
         activeResolutionPlan = nil
@@ -845,6 +920,9 @@ final class PlayerController {
         do {
             _ = try library.recordRecent(track, in: modelContext)
             recentRecordedGeneration = generation
+#if os(iOS)
+            ElkWidgetPublisher.shared.publishRecent(in: modelContext, library: library)
+#endif
         } catch {
             Logger(subsystem: Bundle.main.bundleIdentifier ?? "elk", category: "PlaybackHistory")
                 .error("Unable to save playback history: \(error.localizedDescription)")
@@ -1050,6 +1128,7 @@ final class PlayerController {
         lyricsGeneration += 1
         let generation = lyricsGeneration
         let trackLocalID = track.localID
+        lyricsTrackID = nil
         activeLyricsLineID = nil
 
         let cachedOriginal = track.lyrics.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1059,10 +1138,12 @@ final class PlayerController {
                 original: track.lyrics,
                 translated: track.translatedLyrics
             )
+            lyricsTrackID = trackLocalID
             lyricsState = .loaded
             updateActiveLyricsLine(at: currentTime)
         } else {
             lyricsDocument = nil
+            lyricsTrackID = trackLocalID
             lyricsState = .idle
         }
 
@@ -1192,15 +1273,22 @@ final class PlayerController {
                 do {
                     let candidate = try await resolveCandidate(
                         attempt.route, request: attempt.request,
-                        fallbackQuery: attempt.query, cachedURL: attempt.cachedURL
+                        fallbackQuery: attempt.query, cachedURL: attempt.cachedURL,
+                        unlockChannel: attempt.unlockChannel
                     )
                     guard !Task.isCancelled, generation == resolveGeneration else { return }
                     let asset = AVURLAsset(url: candidate.url)
                     let isPlayable = try await asset.load(.isPlayable)
                     guard !Task.isCancelled, generation == resolveGeneration else { return }
                     guard isPlayable else { throw MusicServiceError.invalidResponse }
+                    if candidate.route == .unlock, let revision = candidate.healthRevision {
+                        guard UnlockChannelStore.shared.enabledChannels.contains(attempt.unlockChannel),
+                              revision == UnlockChannelStore.shared.revision(for: attempt.unlockChannel)
+                        else { throw CancellationError() }
+                        UnlockChannelStore.shared.recordAudioSuccess(for: attempt.unlockChannel, revision: revision)
+                    }
 
-                    isResolving = false
+                    isResolvingSource = false
                     playbackProvenance = candidate.provenance
                     activePlaybackRoute = candidate.route
                     actualBitrate = candidate.actualBitrate
@@ -1213,6 +1301,7 @@ final class PlayerController {
                         remainingRoutes: plan,
                         provenance: candidate.provenance,
                         route: candidate.route,
+                        unlockChannel: attempt.unlockChannel,
                         actualBitrate: candidate.actualBitrate,
                         streamSize: candidate.streamSize,
                         fallbackResumeTime: resumeTime,
@@ -1244,13 +1333,15 @@ final class PlayerController {
         let route: PlaybackRoute
         let actualBitrate: Int?
         let streamSize: Int64?
+        var healthRevision: UInt64? = nil
     }
 
     private func resolveCandidate(
         _ route: PlaybackRoute,
         request: CatalogPlaybackRequest,
         fallbackQuery: UnblockQuery,
-        cachedURL: URL?
+        cachedURL: URL?,
+        unlockChannel: UnblockChannel
     ) async throws -> PlaybackCandidate {
         switch route {
         case .official:
@@ -1278,8 +1369,9 @@ final class PlayerController {
                 throw PlaybackRouteError(sourceName: route.displayName)
             }
         case .unlock:
-            let resolved = try await UnblockService.resolve(
+            let resolved = try await UnlockChannelStore.shared.resolve(
                 fallbackQuery,
+                channel: unlockChannel,
                 bitrate: preferredQuality.rawValue
             )
             return PlaybackCandidate(
@@ -1287,7 +1379,8 @@ final class PlayerController {
                 provenance: resolved.channel.displayName,
                 route: .unlock,
                 actualBitrate: resolved.bitrate,
-                streamSize: resolved.size
+                streamSize: resolved.size,
+                healthRevision: UnlockChannelStore.shared.revision(for: unlockChannel)
             )
         }
     }
@@ -1300,6 +1393,7 @@ final class PlayerController {
         remainingRoutes: PlaybackResolutionPlan,
         provenance: String,
         route: PlaybackRoute,
+        unlockChannel: UnblockChannel = .pyncmd,
         actualBitrate: Int?,
         streamSize: Int64?,
         fallbackResumeTime: CMTime?,
@@ -1308,7 +1402,8 @@ final class PlayerController {
     ) -> UUID {
         detachItemObservers()
         activeResolutionPlan = remainingRoutes
-        activeAttempt = PlaybackResolutionPlan.Attempt(request: request, query: fallbackQuery, route: route, cachedURL: cachedURL)
+        activeAttempt = PlaybackResolutionPlan.Attempt(request: request, query: fallbackQuery, route: route,
+                                                      cachedURL: cachedURL, unlockChannel: unlockChannel)
         let itemToken = UUID()
         activeItemToken = itemToken
         endObserver = NotificationCenter.default.addObserver(
@@ -1348,6 +1443,10 @@ final class PlayerController {
             }
         }
         itemStatusObservation = item.observe(\.status, options: [.new]) { [weak self] item, _ in
+            Task { @MainActor [weak self] in
+                guard let self, item === self.engine.currentItem else { return }
+                self.refreshSystemMediaControls()
+            }
             guard item.status == .failed else { return }
             let message = item.error?.localizedDescription
             Task { @MainActor [weak self] in
@@ -1366,6 +1465,9 @@ final class PlayerController {
                 )
             }
         }
+#if os(iOS) || os(macOS)
+        if let track = currentTrack { systemMediaControls?.prepare(item, for: track) }
+#endif
         engine.replaceCurrentItem(with: item)
         engine.volume = Float(volume)
         activePlaybackRoute = route
@@ -1406,7 +1508,7 @@ final class PlayerController {
             )
             return
         }
-        isResolving = true
+        isResolvingSource = true
         playbackError = nil
         engine.pause()
         engine.replaceCurrentItem(with: nil)
@@ -1558,7 +1660,7 @@ final class PlayerController {
         failedRoute: PlaybackRoute?
     ) {
         playbackError = errorMessage
-        isResolving = false
+        isResolvingSource = false
         isPlaying = false
         engine.pause()
         detachItemObservers()
@@ -1614,18 +1716,97 @@ final class PlayerController {
     }
 
     private func playEngine() {
-        guard currentTrack != nil else { return }
+        guard currentTrack != nil, let item = engine.currentItem else { return }
         currentOccurrenceWasRequested = true
+#if os(iOS)
+        let generation = resolveGeneration
+        playbackStart.start {
+            try await IOSAudioSessionActivation.shared.activate()
+        } isCurrent: { [weak self] in
+            guard let self else { return false }
+            return self.isPlaying && self.resolveGeneration == generation && self.engine.currentItem === item
+        } play: { [weak self] in
+            self?.engine.play()
+        } failed: { [weak self] error in
+            // Device/session failures are not source failures. Keep the song
+            // selected for retry instead of exhausting sources or auto-skipping.
+            self?.finishTerminalPlaybackFailure(errorMessage: error.localizedDescription, failedRoute: nil)
+        }
+#else
         engine.play()
+#endif
     }
 
     private func refreshSystemMediaControls() {
 #if os(iOS) || os(macOS)
         systemMediaControls?.refresh()
 #endif
+        refreshLiveLyrics()
     }
 
+    private func refreshLiveLyrics(force: Bool = false) {
+#if os(iOS)
+        guard let track = currentTrack, playbackError == nil else {
+            liveLyrics.update(nil)
+            ElkWidgetPublisher.shared.stopLyricsPlayback()
+            return
+        }
+        let document = lyricsTrackID == track.localID ? lyricsDocument : nil
+        // Home Screen widgets follow playback even when the optional Lock
+        // Screen / Dynamic Island lyrics activity is switched off.
+        ElkWidgetPublisher.shared.publishLyrics(track: track, document: document,
+            time: currentTime, isPlaying: isPlaying, isPreparing: isPlaying && !isPlaybackActive,
+            isLoading: lyricsState == .loading)
+        let snapshot = LiveLyricsSnapshot(
+            trackID: track.localID.uuidString, title: MusicDisplayText.simplified(track.name),
+            artist: MusicDisplayText.simplified(track.artistName),
+            document: document,
+            time: currentTime, duration: duration, isPlaying: isPlaying,
+            isPreparing: isPlaying && !isPlaybackActive, isLoadingLyrics: lyricsState == .loading
+        )
+        liveLyrics.update(snapshot, artworkReference: track.coverURL, force: force)
+#endif
+    }
+
+#if os(iOS)
+    private func audioInterruptionBegan() {
+        let pendingResume = isPlaying ? resolveGeneration : nil
+        pause()
+        interruptionResumeGeneration = pendingResume
+    }
+
+    private func audioInterruptionEnded(shouldResume: Bool) {
+        let pendingResume = interruptionResumeGeneration
+        interruptionResumeGeneration = nil
+        guard shouldResume, pendingResume == resolveGeneration, pendingResume != nil else { return }
+        resume()
+    }
+
+    func playWidget(itemID: String, context: ModelContext) async throws {
+        let tracks = try await ElkWidgetPublisher.shared.tracksForPlayback(
+            itemID: itemID, library: library, catalog: catalog, registry: catalog.registry, in: context
+        )
+        try Task.checkCancellation()
+        guard let first = tracks.first else { return }
+        play(first, in: tracks, context: context, originTitle: "小组件")
+    }
+
+    func setLiveLyricsEnabled(_ enabled: Bool) {
+        liveLyrics.setEnabled(enabled)
+        refreshLiveLyrics(force: true)
+    }
+
+    func setLiveLyricsForeground(_ foreground: Bool) {
+        liveLyrics.setForeground(foreground)
+        refreshLiveLyrics(force: foreground)
+    }
+#endif
+
     private func detachItemObservers() {
+        engineIsPlaying = false
+#if os(iOS)
+        playbackStart.cancel()
+#endif
         if let endObserver {
             NotificationCenter.default.removeObserver(endObserver)
             self.endObserver = nil

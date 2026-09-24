@@ -43,6 +43,15 @@ nonisolated enum PyncmdError: LocalizedError, Sendable {
     case requestRejected(String)
     case serviceUnavailable
     case streamUnavailable
+    case httpStatus(Int)
+
+    var affectsServiceAvailability: Bool {
+        switch self {
+        case .serviceUnavailable, .invalidResponse: true
+        case .httpStatus(let status): status == 429 || status >= 500
+        default: false
+        }
+    }
 
     /// Stable diagnostics without logging URLs, query text, or server payloads.
     var diagnosticCode: String {
@@ -53,6 +62,7 @@ nonisolated enum PyncmdError: LocalizedError, Sendable {
         case .requestRejected: "request_rejected"
         case .serviceUnavailable: "service_unavailable"
         case .streamUnavailable: "stream_unavailable"
+        case .httpStatus: "http_error"
         }
     }
 
@@ -70,6 +80,8 @@ nonisolated enum PyncmdError: LocalizedError, Sendable {
             "pyncmd 服务暂时无法访问"
         case .streamUnavailable:
             "pyncmd 未返回可用的播放地址"
+        case .httpStatus(let status):
+            "pyncmd 请求失败（HTTP \(status)）"
         }
     }
 }
@@ -98,6 +110,16 @@ actor PyncmdClient {
             configuration.timeoutIntervalForResource = 20
             self.session = URLSession(configuration: configuration)
         }
+    }
+
+    /// Validate the API response, not just DNS or the website's HTTP status.
+    /// An empty search result is healthy; no stream is requested by this probe.
+    func checkService() async throws {
+        let data = try await request([
+            "types": "search", "source": "netease", "name": "Elk network check",
+            "count": "1", "pages": "1",
+        ], timeout: 3)
+        _ = try decodeSearchSongs(data)
     }
 
     func search(
@@ -196,7 +218,7 @@ actor PyncmdClient {
         )
     }
 
-    private func request(_ parameters: [String: String]) async throws -> Data {
+    private func request(_ parameters: [String: String], timeout: TimeInterval = 12) async throws -> Data {
         try Task.checkCancellation()
         guard var components = URLComponents(
             url: Self.apiURL,
@@ -219,7 +241,7 @@ actor PyncmdClient {
         }
 
         var request = URLRequest(url: url)
-        request.timeoutInterval = 12
+        request.timeoutInterval = timeout
         request.setValue("Elk/1.0", forHTTPHeaderField: "User-Agent")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue(Self.siteURL.absoluteString, forHTTPHeaderField: "Referer")
@@ -240,11 +262,11 @@ actor PyncmdClient {
         guard let http = response as? HTTPURLResponse else {
             throw PyncmdError.invalidResponse
         }
+        guard (200..<300).contains(http.statusCode) else {
+            throw PyncmdError.httpStatus(http.statusCode)
+        }
         if let detail = serviceDetail(from: data) {
             throw PyncmdError.requestRejected(detail)
-        }
-        guard (200..<300).contains(http.statusCode) else {
-            throw PyncmdError.requestRejected("pyncmd 请求失败（HTTP \(http.statusCode)）")
         }
         guard !data.isEmpty,
               !String(decoding: data.prefix(64), as: UTF8.self)

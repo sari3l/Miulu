@@ -430,6 +430,10 @@ nonisolated protocol MusicOfficialLyricsService: Sendable {
 
 /// Account capability. Keeping this separate prevents catalog-only sources
 /// from entering QR login, Keychain restoration, or logout flows.
+nonisolated enum MusicAccountLogoutScope: Sendable {
+    case thisDevice, allDevices
+}
+
 nonisolated protocol MusicAccountService: Sendable {
     var source: CatalogSource { get }
     var supportedLoginMethods: [MusicLoginMethod] { get }
@@ -438,6 +442,13 @@ nonisolated protocol MusicAccountService: Sendable {
     func beginQRCodeLogin(method: MusicLoginMethod) async throws -> MusicLoginTicket
     func pollQRCodeLogin(_ ticket: MusicLoginTicket) async throws -> MusicLoginState
     func logout() async
+    func logout(scope: MusicAccountLogoutScope) async throws
+    func reloadStoredSession() async throws -> Bool
+}
+
+nonisolated extension MusicAccountService {
+    func logout(scope: MusicAccountLogoutScope) async throws { await logout() }
+    func reloadStoredSession() async throws -> Bool { false }
 }
 
 nonisolated protocol MusicAccountPlaylistService: Sendable {
