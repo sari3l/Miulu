@@ -12,6 +12,7 @@ struct TrackRow: View {
     var playbackQueue: [Track] = []
     var playbackQueueTitle: String? = nil
     var currentPlaylist: Playlist? = nil
+    var currentAlbum: Album? = nil
     var playlistEntry: PlaylistEntry? = nil
     var playsWithinCurrentQueue = false
     var playlistLayout: PlaylistTrackLayout? = nil
@@ -242,7 +243,8 @@ struct TrackRow: View {
                         let queue = (playbackQueue.isEmpty ? [track] : playbackQueue).map {
                             $0.libraryIdentity == track.libraryIdentity ? variant : $0
                         }
-                        player.play(variant, in: queue, context: modelContext, originTitle: playbackQueueTitle,
+                        player.play(variant, in: queue, context: modelContext,
+                                    originPlaylist: currentPlaylist, originAlbum: currentAlbum, originTitle: playbackQueueTitle,
                                     preferredSource: variant.source)
                     }
                 }
@@ -339,6 +341,7 @@ struct TrackRow: View {
             in: playbackQueue,
             context: modelContext,
             originPlaylist: currentPlaylist,
+            originAlbum: currentAlbum,
             originTitle: playbackQueueTitle
         )
     }
@@ -364,7 +367,10 @@ struct TrackRow: View {
     }
 
     private func playNext() {
-        player.playNext(track, context: modelContext)
+        let sourceContext: PlaybackSourceContext = currentAlbum != nil || currentPlaylist != nil
+            ? .collection(currentAlbum?.source ?? currentPlaylist?.source) : .automatic
+        player.playNext(track, context: modelContext,
+                        preferredSource: sourceContext.preferredSource(for: track.source))
     }
 
     private func toggleFavorite() {

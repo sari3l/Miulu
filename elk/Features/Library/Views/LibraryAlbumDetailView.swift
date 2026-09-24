@@ -77,7 +77,7 @@ struct LibraryAlbumSection: View {
                 ForEach(Array(tracks.enumerated()), id: \.element.localID) { index, track in
                     HStack(spacing: 16) {
                         Text("\(index + 1)").foregroundStyle(.secondary).frame(width: 24)
-                        LibrarySongTitleCell(track: track, queue: tracks, queueTitle: album.title,
+                        LibrarySongTitleCell(track: track, queue: tracks, queueTitle: album.title, originAlbum: album.album,
                                              player: player, library: library, context: context)
                         Text(Duration.seconds(track.duration).formatted(.time(pattern: .minuteSecond)))
                             .monospacedDigit().foregroundStyle(.secondary).frame(width: 48)

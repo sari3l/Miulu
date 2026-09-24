@@ -107,7 +107,11 @@ final class PlayerController {
         didSet { refreshSystemMediaControls() }
     }
     var queue: [Track] = [] {
-        didSet { refreshSystemMediaControls() }
+        didSet {
+            let ids = Set(queue.map(\.localID))
+            queuePreferredSources = queuePreferredSources.filter { ids.contains($0.key) }
+            refreshSystemMediaControls()
+        }
     }
     var queueIndex: Int = 0 {
         didSet { refreshSystemMediaControls() }
@@ -190,6 +194,9 @@ final class PlayerController {
     private var recentRecordedGeneration: Int?
     @ObservationIgnored private var activeResolutionPlan: PlaybackResolutionPlan?
     @ObservationIgnored private var activeAttempt: PlaybackResolutionPlan.Attempt?
+    // Per queue entry, so navigation/retry keeps provenance while an inserted
+    // search result cannot inherit the surrounding album or playlist's source.
+    @ObservationIgnored private var queuePreferredSources: [UUID: CatalogSource] = [:]
     private var activeItemToken: UUID?
     private var itemDuration: TimeInterval = 0 {
         didSet {
@@ -397,6 +404,7 @@ final class PlayerController {
         }
 
         autoplayQueue = Array(autoplayQueue.dropFirst(selectedIndex + 1))
+        queuePreferredSources = [:]
         queue = [track]
         queueIndex = 0
         queueOrigin = PlaybackQueueOrigin(title: "自动连播")
@@ -431,6 +439,8 @@ final class PlayerController {
         catalogQueueTask?.cancel()
         playbackError = nil
         let input = snapshots.isEmpty ? [selected] : snapshots
+        let sourceContext = PlaybackSourceContext.catalog(albumID: originCatalogAlbumID,
+            playlistID: originRemotePlaylistID, trackSource: selected.source)
         catalogQueueTask = Task { [weak self] in
             let merge = Task.detached(priority: .userInitiated) { UnifiedCatalogIdentity.tracks(input) }
             var resolved = await merge.value
@@ -451,7 +461,7 @@ final class PlayerController {
             let track = queue[selectedIndex]
             catalogQueueTask = nil
             play(track, in: queue, context: context, originRemotePlaylistID: originRemotePlaylistID,
-                 originCatalogAlbumID: originCatalogAlbumID, originTitle: originTitle)
+                 originCatalogAlbumID: originCatalogAlbumID, originTitle: originTitle, sourceContext: sourceContext)
         }
     }
 
@@ -464,12 +474,27 @@ final class PlayerController {
         originAlbum: Album? = nil,
         originCatalogAlbumID: CatalogEntityID? = nil,
         originTitle: String? = nil,
+        sourceContext: PlaybackSourceContext? = nil,
         preferredSource: CatalogSource? = nil
     ) {
         catalogQueueTask?.cancel()
         catalogQueueTask = nil
         modelContext = context
         transitionCurrentTrack(to: track)
+
+        let inferredSourceContext: PlaybackSourceContext
+        if originAlbum != nil || originPlaylist != nil {
+            inferredSourceContext = .collection(originAlbum?.source ?? originPlaylist?.source)
+        } else {
+            inferredSourceContext = .catalog(albumID: originCatalogAlbumID,
+                playlistID: originRemotePlaylistID, trackSource: track.source)
+        }
+        let resolvedSourceContext = sourceContext ?? inferredSourceContext
+        queuePreferredSources = [:]
+        for item in [track] + queue {
+            queuePreferredSources[item.localID] = resolvedSourceContext.preferredSource(for: item.source)
+        }
+        if let preferredSource { queuePreferredSources[track.localID] = preferredSource }
 
         let resolvedOriginTitle = originTitle
             ?? originPlaylist?.name
@@ -479,12 +504,13 @@ final class PlayerController {
             self.queue = [track]
             queueIndex = 0
             queueOrigin = PlaybackQueueOrigin(
+                playlistLocalID: originPlaylist?.localID,
                 remotePlaylistID: originRemotePlaylistID,
                 albumLocalID: originAlbum?.localID,
                 catalogAlbumID: originCatalogAlbumID,
                 title: resolvedOriginTitle
             )
-            startPlayback(preferredSource: preferredSource)
+            startPlayback()
             refreshAutoplayQueueIfEnabled()
             return
         }
@@ -503,7 +529,7 @@ final class PlayerController {
             catalogAlbumID: originCatalogAlbumID,
             title: resolvedOriginTitle
         )
-        startPlayback(preferredSource: preferredSource)
+        startPlayback()
         refreshAutoplayQueueIfEnabled()
     }
 
@@ -518,10 +544,10 @@ final class PlayerController {
         startPlayback()
     }
 
-    func playNext(_ track: Track, context: ModelContext) {
+    func playNext(_ track: Track, context: ModelContext, preferredSource: CatalogSource? = nil) {
         modelContext = context
         guard let currentTrack else {
-            play(track, context: context)
+            play(track, context: context, preferredSource: preferredSource)
             return
         }
         guard track.localID != currentTrack.localID else { return }
@@ -539,6 +565,7 @@ final class PlayerController {
             $0.localID != track.localID
         }
         queue = Array(prefix) + [track] + deduplicatedUpcoming
+        queuePreferredSources[track.localID] = preferredSource
     }
 
     func removeFromQueue(_ track: Track) {
@@ -754,15 +781,19 @@ final class PlayerController {
         modelContext = context
     }
 
-    private func startPlayback(preferredSource: CatalogSource? = nil) {
+    private func startPlayback() {
         guard var track = currentTrack else { return }
+        let preferredSource = queuePreferredSources[track.localID]
         cancelQualitySwitch()
         resolveTask?.cancel()
         resolveGeneration += 1
         let generation = resolveGeneration
         if track.modelContext == nil, let context = modelContext {
             do {
+                let originalID = track.localID
                 track = try CatalogSearchImporter.materialize(track, in: context)
+                queuePreferredSources[originalID] = nil
+                queuePreferredSources[track.localID] = preferredSource
                 currentTrack = track
                 if queue.indices.contains(queueIndex) { queue[queueIndex] = track }
             } catch {
@@ -1004,6 +1035,7 @@ final class PlayerController {
             return false
         }
         autoplayQueue.removeFirst()
+        queuePreferredSources = [:]
         queue = [nextTrack]
         queueIndex = 0
         queueOrigin = PlaybackQueueOrigin(title: "自动连播")

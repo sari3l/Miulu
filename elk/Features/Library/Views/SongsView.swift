@@ -115,6 +115,7 @@ struct LibrarySongTitleCell: View {
     let track: Track
     let queue: [Track]
     var queueTitle = "歌曲"
+    var originAlbum: Album? = nil
     let player: PlayerController
     let library: LibraryCollectionStore
     let context: ModelContext
@@ -159,7 +160,8 @@ struct LibrarySongTitleCell: View {
     @ViewBuilder private var actions: some View {
         Button("播放", systemImage: "play.fill") { play(track) }
         Button("下一首播放", systemImage: "text.line.first.and.arrowtriangle.forward") {
-            player.playNext(track, context: context)
+            let sourceContext: PlaybackSourceContext = originAlbum.map { .collection($0.source) } ?? .automatic
+            player.playNext(track, context: context, preferredSource: sourceContext.preferredSource(for: track.source))
         }
         if track.playbackVariants.count > 1 {
             Menu("使用来源播放") {
@@ -176,7 +178,7 @@ struct LibrarySongTitleCell: View {
 
     private func play(_ variant: Track, preferredSource: CatalogSource? = nil) {
         let resolvedQueue = queue.map { $0.libraryIdentity == track.libraryIdentity ? variant : $0 }
-        player.play(variant, in: resolvedQueue, context: context, originTitle: queueTitle,
+        player.play(variant, in: resolvedQueue, context: context, originAlbum: originAlbum, originTitle: queueTitle,
                     preferredSource: preferredSource)
     }
 }
