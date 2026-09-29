@@ -6,11 +6,8 @@ struct HomeHeader: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("主页")
                 .font(.system(size: 34, weight: .bold))
-            Rectangle()
-                .fill(Color.primary.opacity(0.12))
-                .frame(height: 1)
         }
-        .padding(.horizontal, 28)
+        .padding(.horizontal, 20)
         .padding(.top, 6)
     }
 }

@@ -8,6 +8,7 @@ struct SearchLandingView: View {
     @State private var categories: [SearchBrowseCategory] = []
     @State private var isLoading = true
     @State private var errorMessage: String?
+    @State private var loadedSource: CatalogSource?
 
     var body: some View {
         ScrollView {
@@ -52,7 +53,12 @@ struct SearchLandingView: View {
                 VStack(alignment: .leading, spacing: 18) {
                     Text("类别浏览").font(.title2.bold())
                     if isLoading {
-                        ProgressView("正在加载类别…").frame(maxWidth: .infinity, minHeight: 160)
+                        SearchBrowseGrid(minimumCardWidth: 190, maximumCardWidth: 300) {
+                            ForEach(0..<8, id: \.self) { _ in
+                                SkeletonBlock(cornerRadius: 14).aspectRatio(1.7, contentMode: .fit)
+                            }
+                        }
+                        .accessibilityLabel("正在加载类别")
                     } else if let errorMessage {
                         ContentUnavailableView {
                             Label("类别加载失败", systemImage: "wifi.exclamationmark")
@@ -87,13 +93,17 @@ struct SearchLandingView: View {
     }
 
     private func load() async {
+        guard loadedSource != source else { return }
+        let requestedSource = source
         categories = []
         errorMessage = nil
         isLoading = true
         do {
-            let result = try await SearchBrowseService().categories(source: source)
+            let result = try await SearchBrowseDirectory.shared.categories(source: requestedSource)
             try Task.checkCancellation()
-            categories = result ?? []
+            guard source == requestedSource else { return }
+            categories = result
+            loadedSource = requestedSource
             isLoading = false
         } catch is CancellationError {
         } catch {
@@ -106,6 +116,7 @@ struct SearchLandingView: View {
 
 private struct SearchCategoryCard: View {
     let category: SearchBrowseCategory
+    @State private var artworkURL: String?
 
     private var colors: [String] {
 #if os(iOS)
@@ -128,8 +139,13 @@ private struct SearchCategoryCard: View {
     }
 
     var body: some View {
-        CategoryCard(title: category.title, seed: category.id, colors: (colors + colors).map { ColorHex($0) })
+        CategoryCard(title: category.title, seed: category.id, colors: (colors + colors).map { ColorHex($0) }, artworkURL: artworkURL)
             .accessibilityLabel("\(category.group)，\(category.title)")
+            .task(id: category.id) {
+                let url = await SearchBrowseDirectory.shared.artwork(for: category)
+                guard !Task.isCancelled else { return }
+                artworkURL = url
+            }
     }
 }
 

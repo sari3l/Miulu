@@ -168,17 +168,18 @@ struct BestSearchResultCard: View {
 
     private var playbackArtworkOverlay: some View {
         ZStack {
-            if isCurrent || showsControls {
+            if (isCurrent && player.isPlaybackActive) || showsControls {
                 Color.black.opacity(showsControls ? 0.38 : 0.24)
             }
 
-            if isCurrent, !showsControls {
-                BestResultPlaybackIndicator(isPlaying: player.isPlaying)
+            if isCurrent, player.isPlaybackActive, !showsControls {
+                AnimatedNowPlayingWaveform()
                     .foregroundStyle(.white)
             }
         }
         .animation(.easeInOut(duration: 0.14), value: showsControls)
         .animation(.easeInOut(duration: 0.14), value: player.isPlaying)
+        .animation(.easeInOut(duration: 0.14), value: player.isPlaybackActive)
     }
 
     private var artworkPlaybackButton: some View {
@@ -338,7 +339,8 @@ struct BestSearchResultCard: View {
 
     private var playbackAccessibilityValue: String {
         guard isCurrent else { return "未播放" }
-        return player.isPlaying ? "正在播放" : "已暂停"
+        if player.isPlaybackActive { return "正在播放" }
+        return player.isPlaying ? "正在准备播放" : "已暂停"
     }
 
     private func playbackAction() {
@@ -414,54 +416,5 @@ struct BestSearchResultCard: View {
     private func present(_ error: Error) {
         errorMessage = error.localizedDescription
         isShowingError = true
-    }
-}
-
-private struct BestResultPlaybackIndicator: View {
-    let isPlaying: Bool
-
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        if isPlaying, !reduceMotion {
-            TimelineView(.animation(minimumInterval: 1 / 12)) { context in
-                activeBars(phase: context.date.timeIntervalSinceReferenceDate)
-            }
-        } else if isPlaying {
-            activeBars(phase: 0)
-        } else {
-            pausedDots
-        }
-    }
-
-    private func activeBars(phase: TimeInterval) -> some View {
-        HStack(alignment: .center, spacing: 2) {
-            ForEach(0..<4, id: \.self) { index in
-                Capsule()
-                    .frame(width: 3, height: activeBarHeight(index: index, phase: phase))
-            }
-        }
-        .frame(width: 24, height: 24)
-        .accessibilityHidden(true)
-    }
-
-    private var pausedDots: some View {
-        HStack(alignment: .bottom, spacing: 2) {
-            ForEach(0..<4, id: \.self) { index in
-                Capsule()
-                    .frame(width: 3, height: index.isMultiple(of: 2) ? 3 : 5)
-            }
-        }
-        .frame(width: 24, height: 24)
-        .accessibilityHidden(true)
-    }
-
-    private func activeBarHeight(index: Int, phase: TimeInterval) -> CGFloat {
-        if reduceMotion {
-            return [9, 17, 13, 20][index]
-        }
-        let speed = 3.0 + (Double(index) * 0.45)
-        let wave = (sin((phase * speed) + (Double(index) * 1.35)) + 1) / 2
-        return 7 + (CGFloat(wave) * 14)
     }
 }

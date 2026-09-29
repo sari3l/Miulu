@@ -25,11 +25,27 @@ struct HomeEditorialSectionView: View {
             .padding(.horizontal, 20)
 
             if section.isLoading {
-                HStack {
-                    ProgressView()
-                    Text("正在挑选歌单…").font(.subheadline).foregroundStyle(.secondary)
+                SkeletonLoadingGroup {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(alignment: .top, spacing: 14) {
+                            ForEach(0..<4, id: \.self) { _ in
+                                VStack(alignment: .leading, spacing: 7) {
+                                    SkeletonBlock(cornerRadius: section.slot.isFeatured ? 18 : 10)
+                                        .aspectRatio(section.slot.isFeatured ? 0.88 : 1, contentMode: .fit)
+                                    if !section.slot.isFeatured {
+                                        SkeletonBlock(cornerRadius: 4, isAnimated: false).frame(height: 34)
+                                        SkeletonBlock(cornerRadius: 3, isAnimated: false).frame(width: 70, height: 12)
+                                    }
+                                }
+                                .containerRelativeFrame(.horizontal) { width, _ in cardWidth(width) }
+                            }
+                        }
+                    }
+                    .contentMargins(.horizontal, 20, for: .scrollContent)
+                    .scrollDisabled(true)
                 }
-                .frame(maxWidth: .infinity, minHeight: section.slot.isFeatured ? 300 : 190)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("正在加载\(section.slot.title)")
             } else if section.unavailable {
                 HStack {
                     Text("暂时没有可用的歌单").font(.subheadline).foregroundStyle(.secondary)
@@ -43,8 +59,7 @@ struct HomeEditorialSectionView: View {
                         ForEach(section.playlists) { playlist in
                             HomeEditorialPlaylistCard(playlist: playlist, featured: section.slot.isFeatured)
                                 .containerRelativeFrame(.horizontal) { width, _ in
-                                    if dynamicTypeSize.isAccessibilitySize { return max(240, width - 40) }
-                                    return section.slot.isFeatured ? min(340, width * 0.78) : min(210, max(152, width * 0.43))
+                                    cardWidth(width)
                                 }
                         }
                     }
@@ -54,6 +69,15 @@ struct HomeEditorialSectionView: View {
                 .scrollTargetBehavior(.viewAligned)
             }
         }
+    }
+
+    private func cardWidth(_ width: CGFloat) -> CGFloat {
+#if os(macOS)
+        section.slot.isFeatured ? min(340, max(240, (width - 28) / 3)) : min(210, max(160, (width - 42) / 4))
+#else
+        if dynamicTypeSize.isAccessibilitySize { return max(240, width - 40) }
+        return section.slot.isFeatured ? min(340, width * 0.78) : min(210, max(152, width * 0.43))
+#endif
     }
 }
 

@@ -130,6 +130,23 @@ xcodebuild -project elk.xcodeproj -scheme elk -configuration Debug \
 - `script/check_audio_session.sh` 在 Swift 6 严格并发检查下通过，覆盖延迟激活、等待期间主线程可响应、先激活再播放、请求合并、暂停／切歌保护、过期失败与重试。`script/check_playback_resolution.sh` 回归通过。
 - iOS Simulator 构建与 macOS 无签名编译通过；iPhone 17e / iOS 26.5 已实际播放 Darren Hayes 的歌曲并验证暂停、恢复。本次运行日志未检出主线程激活告警。iOS 27 分支完成编译检查，尚未在 iOS 27 或真机上运行。
 
+## 封面播放动画连续性
+
+- 歌曲列表和最佳搜索结果原本各自使用 `TimelineView`，将音量柱限制为每秒 12 次刷新。现在统一使用 `AnimatedNowPlayingWaveform`，四根柱子采用固定布局、独立时长的缩放往返动画，由 SwiftUI 连续插值，不再逐帧计算高度和布局。
+- 视图消失、场景非活跃或开启「减少动态效果」时停止循环；减少动态效果时保留静态播放标记。搜索结果暂停后的点状标记在下一轮一并移除，见下文。
+- iOS Simulator 与 macOS 无签名编译通过，`script/check_audio_session.sh` 回归通过。重新安装后的 iPhone 17e / iOS 26.5 连续播放 Darren Hayes 的歌曲并暂停，控制台与统一日志均未检出主线程音频会话激活告警。
+- 用户报告中的 `PlayerController.swift:259` 已不再是会话激活调用，可能对应旧构建；当前唯一同步 `setActive(true)` 位于 iOS 26 后台串行队列兼容路径。本轮未测量真机动画帧率。
+
+## 分类封面、电台加载与桌面主页
+
+- iOS／macOS 搜索分类仍使用 QQ 的真实分类目录。目录接口只有分类名称，没有专用分类封面；现在按需读取对应分类的第一张歌单封面，保留真实分类跳转。图片加载失败时保留渐变底色。分类与封面缓存一天，请求合并并最多同时请求四张封面；失败短暂缓存，避免滚动反复请求。
+- 电台数据由导航容器持有，按平台、账号和会话版本隔离，缓存 15 分钟。首次加载使用同尺寸卡片骨架；切回页面不重新插入加载文字，后台刷新保留已有内容。支持下拉刷新与失败重试，旧账号响应不能覆盖新账号状态。
+- 封面波形改为跟随 AVPlayer 的实际播放状态。解析、音频会话准备、缓冲和暂停均不显示装饰波形；移除最佳结果／最近搜索中的暂停圆点。播放意图仍单独用于控制按钮，准备期间可以暂停。
+- macOS 主页复用今日精选、场景歌单、个人电台、自己的歌单、常听艺人、新作、更多作品和轮换风格栏目，保留最近播放、账号推荐及资料库专辑，并补充公开新歌与新专辑。桌面卡片按窗口宽度显示多列，栏目首次加载使用骨架。公共内容不要求登录。
+- iPhone 17e / iOS 26.5：类别封面与「国语」真实歌单列表通过；电台切到搜索再返回，内容与位置相同；Hello 实际播放时出现波形，暂停后封面无波形或圆点。macOS 实际窗口检查了分类封面和扩展主页各栏目。macOS 播放暂停状态未完成独立界面回归，采用共享组件与两平台编译检查。
+- `script/check_browse_presentation.sh` 通过：分类请求合并、缓存、来源隔离、并发上限，以及电台缓存、刷新保留、页面取消、账号切换、空结果与失败恢复。`script/check_public_discovery.sh` 和 `script/check_home_artists.sh` 回归通过；iOS Simulator 与 macOS Debug 构建通过。
+- 截图：`.build/ios-qa/search-category-covers.jpg`、`.build/ios-qa/search-paused-cover.jpg`、`.build/ios-qa/radio-cached-content.jpg`；电台切换录像：`.build/ios-qa/radio-cache.mp4`。未测量真机动画帧率。
+
 ## 播放页歌词跟随修复
 
 - iOS 播放器初始打开歌词，仍可切换到封面或队列。

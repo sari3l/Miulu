@@ -20,12 +20,10 @@ struct HomeView: View {
     @State private var recentTrackSnapshot: [Track]?
     @State private var playbackErrorMessage = ""
     @State private var isShowingPlaybackError = false
-#if os(iOS)
     @Environment(SearchState.self) private var search
     @Query(filter: #Predicate<LocalArtistRecord> { $0.isFavorite }) private var favoriteArtists: [LocalArtistRecord]
     @State private var editorial = HomeEditorialContent()
     @State private var artistContent = HomeArtistContent()
-#endif
 
     init() {
         let predicate = #Predicate<Playlist> {
@@ -48,7 +46,6 @@ struct HomeView: View {
                     .padding(.top, 8)
 #endif
 
-#if os(iOS)
                 if let picks = editorial.sections.first {
                     HomeEditorialSectionView(section: picks, retry: retryEditorial)
                 }
@@ -71,29 +68,15 @@ struct HomeView: View {
                 ForEach(editorial.sections.dropFirst(2)) { section in
                     HomeEditorialSectionView(section: section, retry: retryEditorial)
                 }
-#else
-                featuredSection
-                HomeRecentlyPlayedContainer()
-                PublicMusicDiscoveryView(sections: personalizedRecommendationSources.isEmpty ? [.playlists, .newReleases] : [.playlists])
-
-                ForEach(sourceSections) { section in
-                    HomeMusicServiceSection(
-                        section: section,
-                        playTrack: play,
-                        playAlbum: play
-                    )
-                }
-
-                HomeAlbumsSection(
-                    albums: newestAlbums,
-                    playAlbum: play
-                )
+#if os(macOS)
+                PublicMusicDiscoveryView(sections: [.newReleases, .newAlbums])
+                HomeAlbumsSection(albums: newestAlbums, playAlbum: play)
 #endif
             }
             .padding(.bottom, 20)
         }
-#if os(iOS)
         .task { await editorial.load(using: discovery) }
+#if os(iOS)
         .onChange(of: widgetRecommendationIDs, initial: true) {
             let personal = featuredRecommendations
             let publicPlaylists = editorial.sections.flatMap(\.playlists)
@@ -101,6 +84,7 @@ struct HomeView: View {
             guard !personal.isEmpty || !publicPlaylists.isEmpty || !editorial.sections.contains(where: \.isLoading) else { return }
             ElkWidgetPublisher.shared.publishRecommendations(personal, editorial: publicPlaylists)
         }
+#endif
         .task(id: hasArtistSignals) { await loadArtistContent() }
         .refreshable {
             async let publicContent: Void = editorial.load(using: discovery, forceRefresh: true)
@@ -129,7 +113,6 @@ struct HomeView: View {
                 .background(.background)
             }
         }
-#endif
 #if DEBUG
         .task(id: diagnosticFingerprint) {
             CatalogResponseDiagnostics.homeLibrarySnapshot(diagnostics)
@@ -165,14 +148,16 @@ struct HomeView: View {
     }
 
     private var showsDiscoveryUnavailable: Bool {
-#if os(iOS)
+#if os(macOS)
+        // The desktop page also has independent release feeds. A themed-playlist
+        // failure must not cover those feeds or prevent scrolling to their retry.
+        return false
+#else
         guard personalizedRecommendationSources.isEmpty, featuredRecommendations.isEmpty,
-              sourceSections.isEmpty, newestAlbums.isEmpty,
+              newestAlbums.isEmpty,
               recentEntries.isEmpty, homePlaylists.isEmpty, tracks.isEmpty,
               artistContent.profile.interests.isEmpty else { return false }
         return editorial.isUnavailable
-#else
-        return false
 #endif
     }
 
@@ -181,6 +166,7 @@ struct HomeView: View {
         featuredRecommendations.map { "\($0.id)|\($0.title)|\($0.artworkURL ?? "")" }
             + editorial.sections.flatMap(\.playlists).map { "\($0.id)|\($0.title)|\($0.artworkURL ?? "")" }
     }
+#endif
 
     // Observe only the first signal arriving, not every play-count tick.
     private var hasArtistSignals: Bool {
@@ -197,7 +183,6 @@ struct HomeView: View {
     private func retryEditorial() {
         Task { await editorial.load(using: discovery, forceRefresh: true) }
     }
-#endif
 
     private var featuredRecommendations: [HomeFeaturedRecommendation] {
         HomeDiscoveryComposer.featuredRecommendations(
@@ -207,16 +192,8 @@ struct HomeView: View {
             tracks: tracks,
             recommendationStates: activeRecommendationStates,
             loggedInSources: personalizedRecommendationSources,
-            includeLibraryFallback: includesLibraryFeaturedContent
+            includeLibraryFallback: false
         )
-    }
-
-    private var includesLibraryFeaturedContent: Bool {
-#if os(iOS)
-        false
-#else
-        true
-#endif
     }
 
     private var homePlaylists: [Playlist] {
@@ -238,8 +215,8 @@ struct HomeView: View {
             retryRecommendations: retryRecommendations,
             playPlaylist: play, playTrack: play, playAlbum: play,
             playRemotePlaylist: play, playTrackQueue: playRecommendationQueue,
-            title: includesLibraryFeaturedContent ? "专属精选推荐" : "为你推荐",
-            subtitle: includesLibraryFeaturedContent ? "基于你的音乐账号、资料库与最近播放" : "来自你的音乐账号"
+            title: "为你推荐",
+            subtitle: "来自你的音乐账号"
         )
     }
 
@@ -254,24 +231,13 @@ struct HomeView: View {
     ] {
         Dictionary(uniqueKeysWithValues: personalizedRecommendationSources.map { source in
             var state = recommendationState(for: source)
-#if os(iOS)
             // QQ's track response is its public new-song feed, not a personal mix.
             if source == .qq {
                 state.tracks = []
                 if state.phase == .loaded && state.playlists.isEmpty { state.phase = .empty }
             }
-#endif
             return (source, state)
         })
-    }
-
-    private var sourceSections: [HomeMusicServiceCollection] {
-        HomeDiscoveryComposer.musicServiceCollections(
-            playlists: playlists,
-            recentTracks: recentTrackSnapshot ?? [],
-            albums: albums,
-            tracks: tracks
-        )
     }
 
     private var newestAlbums: [Album] {

@@ -8,8 +8,7 @@ struct RadioView: View {
     @Environment(PlayerController.self) private var player
     @Environment(MusicAccountStore.self) private var accounts
     @Environment(\.modelContext) private var modelContext
-    @State private var sourceStates: [CatalogSource: RadioSourceState] = [:]
-    @State private var retryGenerations: [CatalogSource: UInt64] = [:]
+    @Environment(RadioContentStore.self) private var content
     @State private var playbackRequestID: UUID?
 
     var body: some View {
@@ -29,65 +28,23 @@ struct RadioView: View {
             }
             .padding(.bottom, 20)
         }
-        .task(id: loadTaskID(for: .netease)) {
-            await loadRadioSections(taskID: loadTaskID(for: .netease))
-        }
-        .task(id: loadTaskID(for: .qq)) {
-            await loadRadioSections(taskID: loadTaskID(for: .qq))
+        .task(id: sourceContextID(for: .netease)) { await load(.netease) }
+        .task(id: sourceContextID(for: .qq)) { await load(.qq) }
+        .refreshable {
+            async let netease: Void = load(.netease, forceRefresh: true)
+            async let qq: Void = load(.qq, forceRefresh: true)
+            _ = await (netease, qq)
         }
         .navigationTitle("电台")
     }
 
     private func retry(_ source: CatalogSource) {
-        retryGenerations[source, default: 0] &+= 1
+        Task { await load(source, forceRefresh: true) }
     }
 
-    private func loadRadioSections(taskID: RadioLoadTaskID) async {
-        let source = taskID.source
-        let contextID = sourceContextID(for: source)
-        var state = sourceState(for: source)
-        if state.contextID != contextID {
-            state = RadioSourceState(contextID: contextID)
-        }
-
-        let loadID = UUID()
-        state.phase = .loading
-        state.loadID = loadID
-        sourceStates[source] = state
-
-        do {
-            let sections = try await accounts.radioSections(for: source)
-            try Task.checkCancellation()
-            guard loadTaskID(for: source) == taskID,
-                  sourceContextID(for: source) == contextID,
-                  sourceStates[source]?.loadID == loadID else {
-                return
-            }
-
-            sourceStates[source] = RadioSourceState(
-                phase: sections.isEmpty ? .empty : .loaded,
-                sections: sections,
-                contextID: contextID
-            )
-        } catch is CancellationError {
-            guard loadTaskID(for: source) == taskID,
-                  sourceStates[source]?.loadID == loadID else {
-                return
-            }
-            var cancelledState = sourceState(for: source)
-            cancelledState.phase = cancelledState.sections.isEmpty ? .idle : .loaded
-            cancelledState.loadID = nil
-            sourceStates[source] = cancelledState
-        } catch {
-            guard loadTaskID(for: source) == taskID,
-                  sourceContextID(for: source) == contextID,
-                  sourceStates[source]?.loadID == loadID else {
-                return
-            }
-            var failedState = sourceState(for: source)
-            failedState.phase = .failed(error.localizedDescription)
-            failedState.loadID = nil
-            sourceStates[source] = failedState
+    private func load(_ source: CatalogSource, forceRefresh: Bool = false) async {
+        await content.load(source: source, contextID: sourceContextID(for: source), forceRefresh: forceRefresh) {
+            try await accounts.radioSections(for: source)
         }
     }
 
@@ -139,11 +96,7 @@ struct RadioView: View {
     }
 
     private func sourceState(for source: CatalogSource) -> RadioSourceState {
-        guard let state = sourceStates[source],
-              state.contextID == sourceContextID(for: source) else {
-            return RadioSourceState(contextID: sourceContextID(for: source))
-        }
-        return state
+        content.state(for: source, contextID: sourceContextID(for: source))
     }
 
     private func sourceContextID(for source: CatalogSource) -> String {
@@ -151,36 +104,6 @@ struct RadioView: View {
         return "\(source.rawValue):\(accountID):\(accounts.sessionVersion(for: source))"
     }
 
-    private func loadTaskID(for source: CatalogSource) -> RadioLoadTaskID {
-        RadioLoadTaskID(
-            source: source,
-            accountID: accounts.account(for: source)?.id,
-            sessionVersion: accounts.sessionVersion(for: source),
-            retryGeneration: retryGenerations[source, default: 0]
-        )
-    }
-}
-
-private struct RadioLoadTaskID: Hashable {
-    let source: CatalogSource
-    let accountID: String?
-    let sessionVersion: UInt64
-    let retryGeneration: UInt64
-}
-
-private enum RadioLoadPhase: Equatable {
-    case idle
-    case loading
-    case loaded
-    case empty
-    case failed(String)
-}
-
-private struct RadioSourceState {
-    var phase: RadioLoadPhase = .idle
-    var sections: [MusicRadioSectionSnapshot] = []
-    var contextID: String
-    var loadID: UUID?
 }
 
 private struct RadioPageHeader: View {
@@ -244,10 +167,8 @@ private struct RadioProviderSection: View {
     @ViewBuilder
     private var status: some View {
         switch state.phase {
-        case .idle:
-            RadioLoadingRow(title: "准备加载\(sourceTitle)…")
-        case .loading:
-            RadioLoadingRow(title: "正在加载\(sourceTitle)…")
+        case .idle, .loading:
+            if state.sections.isEmpty { RadioShelfSkeleton() }
         case .loaded:
             EmptyView()
         case .empty:
@@ -286,19 +207,21 @@ private struct RadioProviderSection: View {
     }
 }
 
-private struct RadioLoadingRow: View {
-    let title: String
+private struct RadioShelfSkeleton: View {
+    private struct Item: Identifiable { let id: Int }
 
     var body: some View {
-        HStack(spacing: 10) {
-            ProgressView()
-                .controlSize(.small)
-            Text(title)
-                .font(.subheadline.weight(.semibold))
+        SkeletonLoadingGroup {
+            VStack(alignment: .leading, spacing: 12) {
+                SkeletonBlock(cornerRadius: 4, isAnimated: false)
+                    .frame(width: 120, height: 23).padding(.horizontal, 20)
+                Shelf(title: "", items: (0..<6).map { Item(id: $0) }) { _ in
+                    MediaCardSkeleton()
+                }
+            }
         }
-        .padding(.horizontal, 20)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("正在加载电台")
     }
 }
 
