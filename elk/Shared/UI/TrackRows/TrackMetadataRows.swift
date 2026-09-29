@@ -59,6 +59,7 @@ struct TrackMetadataRow: View {
     let isFavorite: Bool
     let isCurrent: Bool
     let isPlaying: Bool
+    let isPlaybackActive: Bool
     let isHovering: Bool
     var index: Int? = nil
     var showsFavoriteControl = true
@@ -190,7 +191,7 @@ struct TrackMetadataRow: View {
         .frame(width: 46, height: 46)
         .overlay {
             ZStack {
-                if isCurrent && isPlaying && !showsPlaybackButton {
+                if isCurrent && isPlaybackActive && !showsPlaybackButton {
                     Color.black.opacity(0.18)
                     AnimatedNowPlayingWaveform()
                         .foregroundStyle(.white)
@@ -263,6 +264,7 @@ struct PlaylistTrackMetadataRow: View {
     let layout: PlaylistTrackLayout
     let isCurrent: Bool
     let isPlaying: Bool
+    let isPlaybackActive: Bool
     let isHovering: Bool
     let play: () -> Void
     let togglePlayback: () -> Void
@@ -409,7 +411,7 @@ struct PlaylistTrackMetadataRow: View {
         )
         .overlay {
             ZStack {
-                if isCurrent && isPlaying && !showsPlaybackButton {
+                if isCurrent && isPlaybackActive && !showsPlaybackButton {
                     Color.black.opacity(0.18)
                     AnimatedNowPlayingWaveform()
                         .foregroundStyle(.white)
@@ -494,37 +496,41 @@ struct PlaylistTrackMetadataRow: View {
 
 struct AnimatedNowPlayingWaveform: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var isVisible = false
 
     var body: some View {
-        if reduceMotion {
-            bars(phase: 0)
-        } else {
-            TimelineView(.animation(minimumInterval: 1 / 12)) { context in
-                bars(phase: context.date.timeIntervalSinceReferenceDate)
-            }
-        }
-    }
-
-    private func bars(phase: TimeInterval) -> some View {
         HStack(alignment: .center, spacing: 2) {
             ForEach(0..<4, id: \.self) { index in
                 Capsule()
-                    .frame(
-                        width: 3,
-                        height: barHeight(index: index, phase: phase)
+                    .frame(width: 3, height: 21)
+                    // Interpolate a transform without scheduling view updates
+                    // or changing the row's layout on every animation frame.
+                    .scaleEffect(x: 1, y: barScale(index: index))
+                    .animation(
+                        isAnimating
+                            ? .easeInOut(duration: 1.05 - Double(index) * 0.11)
+                                .repeatForever(autoreverses: true)
+                            : nil,
+                        value: isAnimating
                     )
             }
         }
         .frame(width: 24, height: 24)
         .accessibilityHidden(true)
+        .onAppear { isVisible = true }
+        .onDisappear { isVisible = false }
     }
 
-    private func barHeight(index: Int, phase: TimeInterval) -> CGFloat {
-        guard !reduceMotion else {
-            return [9, 17, 13, 20][index]
+    private var isAnimating: Bool {
+        isVisible && scenePhase == .active && !reduceMotion
+    }
+
+    private func barScale(index: Int) -> CGFloat {
+        if reduceMotion {
+            return [9, 17, 13, 20][index] / 21.0
         }
-        let speed = 3.0 + (Double(index) * 0.45)
-        let wave = (sin((phase * speed) + (Double(index) * 1.35)) + 1) / 2
-        return 7 + (CGFloat(wave) * 14)
+        let isExpanded = isAnimating == index.isMultiple(of: 2)
+        return isExpanded ? 1 : 1 / 3
     }
 }

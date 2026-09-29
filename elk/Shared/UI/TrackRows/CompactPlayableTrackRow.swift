@@ -10,6 +10,7 @@ struct CompactPlayableTrackRow<AddControl: View, ActionsControl: View>: View {
     let subtitle: String
     let isCurrent: Bool
     let isPlaying: Bool
+    let isPlaybackActive: Bool
     let isHovering: Bool
     let isInteractionFocused: Bool
     let showsBottomSeparator: Bool
@@ -28,6 +29,7 @@ struct CompactPlayableTrackRow<AddControl: View, ActionsControl: View>: View {
         subtitle: String,
         isCurrent: Bool,
         isPlaying: Bool,
+        isPlaybackActive: Bool,
         isHovering: Bool,
         isInteractionFocused: Bool,
         showsBottomSeparator: Bool = false,
@@ -42,6 +44,7 @@ struct CompactPlayableTrackRow<AddControl: View, ActionsControl: View>: View {
         self.subtitle = subtitle
         self.isCurrent = isCurrent
         self.isPlaying = isPlaying
+        self.isPlaybackActive = isPlaybackActive
         self.isHovering = isHovering
         self.isInteractionFocused = isInteractionFocused
         self.showsBottomSeparator = showsBottomSeparator
@@ -121,7 +124,7 @@ struct CompactPlayableTrackRow<AddControl: View, ActionsControl: View>: View {
         .frame(width: 52, height: 52)
         .overlay {
             ZStack {
-                if isCurrent && isPlaying && !showsPlaybackButton {
+                if isCurrent && isPlaybackActive && !showsPlaybackButton {
                     Color.black.opacity(0.18)
                     AnimatedNowPlayingWaveform()
                         .foregroundStyle(.white)

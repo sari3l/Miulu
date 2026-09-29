@@ -31,7 +31,7 @@ nonisolated struct SearchBrowseService: Sendable {
                     guard item["usable"] as? Int == 1,
                           let id = item["categoryId"] as? Int,
                           let title = item["categoryName"] as? String else { return nil }
-                    return SearchBrowseCategory(source: source, providerID: String(id), title: title,
+                    return SearchBrowseCategory(source: source, providerID: String(id), title: Self.displayTitle(title),
                                                 group: group["categoryGroupName"] as? String ?? "音乐")
                 }
             }
@@ -40,18 +40,19 @@ nonisolated struct SearchBrowseService: Sendable {
         }
     }
 
-    func playlists(category: SearchBrowseCategory, page: Int) async throws -> [MusicPlaylistSnapshot] {
+    func playlists(category: SearchBrowseCategory, page: Int, limit: Int = 30) async throws -> [MusicPlaylistSnapshot] {
+        let limit = min(30, max(1, limit))
         let source = category.source
         let body: [String: Any]
         let items: [[String: Any]]
         if source == .netease {
             body = try await request("https://music.163.com/api/playlist/list", source: source,
-                                     parameters: ["cat": category.providerID, "order": "hot", "limit": "30", "offset": String(page * 30)])
+                                     parameters: ["cat": category.providerID, "order": "hot", "limit": String(limit), "offset": String(page * limit)])
             guard let list = body["playlists"] as? [[String: Any]] else { throw MusicServiceError.invalidResponse }
             items = list
         } else if source == .qq {
             body = try await request("https://c.y.qq.com/splcloud/fcgi-bin/fcg_get_diss_by_tag.fcg", source: source,
-                                     parameters: ["categoryId": category.providerID, "sortId": "5", "sin": String(page * 30), "ein": String(page * 30 + 29)])
+                                     parameters: ["categoryId": category.providerID, "sortId": "5", "sin": String(page * limit), "ein": String(page * limit + limit - 1)])
             guard let data = body["data"] as? [String: Any], let list = data["list"] as? [[String: Any]] else { throw MusicServiceError.invalidResponse }
             items = list
         } else { throw MusicServiceError.sourceUnavailable }
@@ -66,6 +67,11 @@ nonisolated struct SearchBrowseService: Sendable {
                 trackCount: item["trackCount"] as? Int ?? 0,
                 ownerAccountID: (creator["userId"] as? NSNumber)?.stringValue ?? "", isEditable: false)
         }
+    }
+
+    private static func displayTitle(_ title: String) -> String {
+        title.replacingOccurrences(of: "&#38;", with: "&")
+            .replacingOccurrences(of: "&amp;", with: "&")
     }
 
     private func request(_ endpoint: String, source: CatalogSource, parameters: [String: String] = [:]) async throws -> [String: Any] {

@@ -173,6 +173,7 @@ struct CatalogAlbumTrackRow: View {
             layout: layout,
             isCurrent: isCurrent,
             isPlaying: isCurrent && player.isPlaying,
+            isPlaybackActive: isCurrent && player.isPlaybackActive,
             isHovering: isHovering,
             play: play,
             togglePlayback: togglePlayback,

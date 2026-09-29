@@ -11,6 +11,7 @@ struct CategoryCard: View {
     let title: String
     let seed: String
     let colors: [ColorHex]
+    var artworkURL: String? = nil
 
     init(genre: Genre) {
         title = genre.name
@@ -18,15 +19,23 @@ struct CategoryCard: View {
         colors = genre.colors
     }
 
-    init(title: String, seed: String, colors: [ColorHex]) {
+    init(title: String, seed: String, colors: [ColorHex], artworkURL: String? = nil) {
         self.title = title
         self.seed = seed
         self.colors = colors
+        self.artworkURL = artworkURL
     }
 
     var body: some View {
-        ArtworkView(seed: seed, hexColors: colors, cornerRadius: 14, showsNote: false)
+        ArtworkView(seed: seed, url: artworkURL, hexColors: colors, cornerRadius: 14, showsNote: false, targetSize: 600)
             .aspectRatio(1.7, contentMode: .fit)
+            .overlay {
+                if artworkURL != nil {
+                    LinearGradient(colors: [.black.opacity(0.05), .black.opacity(0.7)],
+                                   startPoint: .top, endPoint: .bottom)
+                        .clipShape(.rect(cornerRadius: 14))
+                }
+            }
             .overlay(alignment: .bottomLeading) {
                 Text(MusicDisplayText.simplified(title))
                     .font(.title3.weight(.semibold))

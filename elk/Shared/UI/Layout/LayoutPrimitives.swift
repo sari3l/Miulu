@@ -46,8 +46,10 @@ struct Shelf<Item: Identifiable, Card: View>: View {
     var body: some View {
         if !items.isEmpty {
             VStack(alignment: .leading, spacing: 12) {
-                sectionTitle
-                    .padding(.horizontal, ShelfMetrics.horizontalInset)
+                if !title.isEmpty {
+                    sectionTitle
+                        .padding(.horizontal, ShelfMetrics.horizontalInset)
+                }
 
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(alignment: .top, spacing: spacing) {

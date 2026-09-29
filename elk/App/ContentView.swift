@@ -29,6 +29,7 @@ struct ContentView: View {
     @State private var collectionErrorMessage = ""
     @State private var isShowingCollectionError = false
     @State private var trackRowHoverState = TrackRowHoverState()
+    @State private var radioContent = RadioContentStore()
 #if os(iOS)
     @State private var widgetPlaybackTask: Task<Void, Never>?
     @State private var widgetPlaybackError: String?
@@ -55,6 +56,7 @@ struct ContentView: View {
 #endif
         }
         .environment(trackRowHoverState)
+        .environment(radioContent)
         .task {
             do {
 #if os(iOS)
