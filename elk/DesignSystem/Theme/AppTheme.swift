@@ -91,11 +91,17 @@ enum AppTheme: String, CaseIterable, Identifiable, Sendable {
             green: 97.0 / 255.0,
             blue: 115.0 / 255.0
         )
+        static let destructive = Color(
+            red: 198.0 / 255.0,
+            green: 42.0 / 255.0,
+            blue: 44.0 / 255.0
+        )
     }
 }
 
 extension EnvironmentValues {
     @Entry var appTheme: AppTheme = .northern
+    @Entry var systemAppColorScheme: ColorScheme? = nil
 }
 
 /// Reads the system appearance before applying the selected theme to its
@@ -104,6 +110,7 @@ extension EnvironmentValues {
 /// when switching back to the native theme.
 struct AppThemeContainer<Content: View>: View {
     @Environment(\.colorScheme) private var systemColorScheme
+    @Environment(\.systemAppColorScheme) private var inheritedSystemColorScheme
     @AppStorage(AppTheme.storageKey) private var theme: AppTheme = .northern
 
     private let drawsBackground: Bool
@@ -118,6 +125,7 @@ struct AppThemeContainer<Content: View>: View {
     }
 
     var body: some View {
+        let nativeColorScheme = inheritedSystemColorScheme ?? systemColorScheme
         content
             .background {
                 if drawsBackground, theme == .northern {
@@ -125,9 +133,10 @@ struct AppThemeContainer<Content: View>: View {
                 }
             }
             .tint(theme.tint)
+            .environment(\.systemAppColorScheme, nativeColorScheme)
             .environment(
                 \.colorScheme,
-                theme == .northern ? .dark : systemColorScheme
+                theme == .northern ? .dark : nativeColorScheme
             )
             .environment(\.appTheme, theme)
     }

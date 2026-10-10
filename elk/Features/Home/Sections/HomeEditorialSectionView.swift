@@ -31,7 +31,7 @@ struct HomeEditorialSectionView: View {
                             ForEach(0..<4, id: \.self) { _ in
                                 VStack(alignment: .leading, spacing: 7) {
                                     SkeletonBlock(cornerRadius: section.slot.isFeatured ? 18 : 10)
-                                        .aspectRatio(section.slot.isFeatured ? 0.88 : 1, contentMode: .fit)
+                                        .aspectRatio(section.slot.isFeatured && dynamicTypeSize.isAccessibilitySize ? 0.88 : 1, contentMode: .fit)
                                     if !section.slot.isFeatured {
                                         SkeletonBlock(cornerRadius: 4, isAnimated: false).frame(height: 34)
                                         SkeletonBlock(cornerRadius: 3, isAnimated: false).frame(width: 70, height: 12)
@@ -73,10 +73,10 @@ struct HomeEditorialSectionView: View {
 
     private func cardWidth(_ width: CGFloat) -> CGFloat {
 #if os(macOS)
-        section.slot.isFeatured ? min(340, max(240, (width - 28) / 3)) : min(210, max(160, (width - 42) / 4))
+        section.slot.isFeatured ? min(260, max(200, (width - 42) / 4 * 1.25)) : min(210, max(160, (width - 42) / 4))
 #else
         if dynamicTypeSize.isAccessibilitySize { return max(240, width - 40) }
-        return section.slot.isFeatured ? min(340, width * 0.78) : min(210, max(152, width * 0.43))
+        return section.slot.isFeatured ? min(260, width * 0.6) : min(210, max(152, width * 0.43))
 #endif
     }
 }
@@ -84,6 +84,7 @@ struct HomeEditorialSectionView: View {
 private struct HomeEditorialPlaylistCard: View {
     let playlist: MusicPlaylistSnapshot
     var featured = false
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         MusicArtworkNavigationLink(value: Route.searchPlaylist(playlist), matchesArtworkOnly: true) {
@@ -92,15 +93,15 @@ private struct HomeEditorialPlaylistCard: View {
                     ArtworkView(seed: playlist.id, url: playlist.artworkURL, cornerRadius: 18,
                                 showsNote: false, targetSize: max(geometry.size.width, geometry.size.height))
                 }
-                    .aspectRatio(0.88, contentMode: .fit)
+                    .aspectRatio(dynamicTypeSize.isAccessibilitySize ? 0.88 : 1, contentMode: .fit)
                     .musicArtworkSource()
                     .overlay(alignment: .bottomLeading) {
                         VStack(alignment: .leading, spacing: 7) {
                             Text(playlist.source.displayName).font(.caption.weight(.medium))
-                            Text(MusicDisplayText.simplified(playlist.title)).font(.title3.bold()).lineLimit(3)
+                            Text(MusicDisplayText.simplified(playlist.title)).font(.headline).lineLimit(3)
                         }
                         .foregroundStyle(.white)
-                        .padding(18)
+                        .padding(14)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.top, 36)
                         .background {

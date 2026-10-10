@@ -1,6 +1,9 @@
 import SwiftUI
 
 struct MusicAccountsPopover: View {
+    var onLogin: ((CatalogSource) -> Void)? = nil
+    var onAccount: ((CatalogSource) -> Void)? = nil
+    var onSettings: (() -> Void)? = nil
     @Environment(MusicAccountStore.self) private var accounts
     @Environment(\.dismiss) private var dismiss
 
@@ -8,38 +11,85 @@ struct MusicAccountsPopover: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("音乐账号")
-                .font(.headline)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
-
-            Divider()
-
             ForEach(Array(sources.enumerated()), id: \.element) { index, source in
                 accountRow(for: source)
 
                 if index < sources.count - 1 {
                     Divider()
-                        .padding(.leading, 64)
+                        .padding(.leading, 60)
                 }
             }
+
+            if let onSettings {
+                Rectangle()
+                    .fill(.primary.opacity(0.22))
+                    .frame(height: 1)
+                    .accessibilityHidden(true)
+                Button(action: onSettings) {
+                    HStack(spacing: 12) {
+                        Image(systemName: "gearshape").frame(width: 36)
+                        Text("设置")
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 16)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(MusicAccountPopoverButtonStyle())
+                .accessibilityIdentifier("music-accounts-settings")
+            }
         }
-        .frame(width: 320)
+        .frame(width: 250)
     }
 
     @ViewBuilder
     private func accountRow(for source: CatalogSource) -> some View {
         let account = accounts.account(for: source)
 
+        if account == nil {
+            Button {
+                if let onLogin {
+                    onLogin(source)
+                } else {
+                    dismiss()
+                    accounts.requestLogin(for: source)
+                }
+            } label: {
+                accountIdentity(for: source, account: nil)
+            }
+            .buttonStyle(MusicAccountPopoverButtonStyle())
+            .disabled(accounts.isBootstrapping)
+            .accessibilityLabel("\(source.displayName)，\(accounts.isBootstrapping ? "正在检测登录状态" : "未登录，点击登录")")
+            .accessibilityIdentifier("music-accounts-login-\(source.rawValue)")
+        } else if let onAccount {
+            Button {
+                onAccount(source)
+            } label: {
+                accountIdentity(for: source, account: account)
+            }
+            .buttonStyle(MusicAccountPopoverButtonStyle())
+            .accessibilityHint("查看用户信息")
+            .accessibilityIdentifier("music-accounts-profile-\(source.rawValue)")
+        } else {
+            accountIdentity(for: source, account: account)
+        }
+    }
+
+    private func accountIdentity(for source: CatalogSource, account: MusicSourceAccount?) -> some View {
         HStack(spacing: 12) {
-            AccountAvatar(source: source, account: account)
+            MusicSourceLogo(source: source, isLoggedIn: account != nil)
+                .frame(width: 28, height: 28)
                 .frame(width: 36, height: 36)
 
             VStack(alignment: .leading, spacing: 3) {
                 Text(source.displayName)
                     .font(.subheadline.weight(.semibold))
 
-                Text(account.map { "\($0.nickname) · 已登录" } ?? "未登录")
+                Text(account.map { "\($0.nickname) · 已登录" }
+                     ?? (accounts.isBootstrapping ? "正在检测登录状态…" : "未登录，点击登录"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -47,20 +97,26 @@ struct MusicAccountsPopover: View {
 
             Spacer(minLength: 8)
 
-            if account == nil {
-                Button("登录") {
-                    accounts.requestLogin(for: source)
-                    dismiss()
-                }
-                .accessibilityLabel("登录\(source.displayName)账号")
+            if account == nil || onAccount != nil {
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.tertiary)
             } else {
                 MusicAccountLogoutMenu(source: source)
             }
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, 12)
         .padding(.vertical, 12)
+        .contentShape(Rectangle())
     }
 
+}
+
+private struct MusicAccountPopoverButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background(.primary.opacity(configuration.isPressed ? 0.08 : 0))
+    }
 }
 
 struct MusicAccountsSettingsView: View {
@@ -71,9 +127,7 @@ struct MusicAccountsSettingsView: View {
         accountRows
             .frame(minWidth: 390, idealWidth: 415, minHeight: 430)
 #else
-        ScrollView {
-            accountRows
-        }
+        MobileMusicAccountsSettingsView()
 #endif
     }
 
@@ -116,7 +170,7 @@ private struct MusicAccountSettingsRow: View {
     @State private var isRefreshing = false
     @State private var isRestoring = false
     @State private var cloudMessage: String?
-    @State private var isShowingLogin = false
+    @State private var loginSource: CatalogSource?
     @State private var errorMessage = ""
     @State private var isShowingError = false
 
@@ -153,7 +207,7 @@ private struct MusicAccountSettingsRow: View {
             }
         }
         .padding(.vertical, 14)
-        .sheet(isPresented: $isShowingLogin) {
+        .musicAccountPresentation(item: $loginSource) { source in
             MusicLoginSheet(source: source)
         }
         .alert("账号操作失败", isPresented: $isShowingError) {
@@ -173,7 +227,7 @@ private struct MusicAccountSettingsRow: View {
 
     private var accountIdentity: some View {
         HStack(spacing: 14) {
-            AccountAvatar(source: source, account: account)
+            AccountAvatar(source: source, account: account, size: 42)
                 .frame(width: 42, height: 42)
 
             VStack(alignment: .leading, spacing: 3) {
@@ -192,7 +246,7 @@ private struct MusicAccountSettingsRow: View {
     private var accountActions: some View {
         if account == nil {
             Button("扫码登录") {
-                isShowingLogin = true
+                loginSource = source
             }
             .accessibilityLabel("登录\(source.displayName)账号")
             Button(isRestoring ? "正在恢复…" : "从 iCloud 恢复") {
@@ -261,6 +315,116 @@ private struct MusicAccountSettingsRow: View {
     }
 }
 
+#if os(iOS)
+struct MusicAccountDetailSheet: View {
+    let source: CatalogSource
+
+    @Environment(MusicAccountStore.self) private var accounts
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.appTheme) private var appTheme
+    @Environment(\.systemAppColorScheme) private var systemColorScheme
+    @State private var isLoggingOut = false
+    @State private var logoutError: String?
+
+    private var account: MusicSourceAccount? { accounts.account(for: source) }
+
+    private var secondaryForeground: Color {
+        appTheme == .northern ? AppTheme.Palette.ice : .secondary
+    }
+
+    var body: some View {
+        accountContent
+            .fixedMusicAccountSheet(height: 400)
+            .onChange(of: account?.id, initial: true) { _, accountID in
+                if accountID == nil { dismiss() }
+            }
+    }
+
+    private var accountContent: some View {
+        NavigationStack {
+            ScrollView {
+                if let account {
+                    VStack(spacing: 12) {
+                        AccountAvatar(source: source, account: account, size: 72)
+
+                        Text(account.nickname)
+                            .font(.title2.weight(.semibold))
+                            .multilineTextAlignment(.center)
+
+                        Text("用户 ID：\(account.userID)")
+                            .font(.footnote)
+                            .foregroundStyle(secondaryForeground)
+                            .textSelection(.enabled)
+
+                        Text("已登录")
+                            .font(.caption)
+                            .foregroundStyle(secondaryForeground)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(24)
+                }
+            }
+            .defaultScrollAnchor(.center, for: .alignment)
+            .scrollBounceBehavior(.basedOnSize)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                VStack(spacing: 10) {
+                    if let logoutError {
+                        Text(logoutError)
+                            .font(.footnote)
+                            .foregroundStyle(secondaryForeground)
+                            .multilineTextAlignment(.center)
+                    }
+
+                    Button(role: .destructive, action: logout) {
+                        Text(isLoggingOut ? "正在退出…" : "退出登录")
+                            .font(.headline)
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity, minHeight: 32)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(AppTheme.Palette.destructive)
+                    .controlSize(.large)
+                    .disabled(isLoggingOut || account == nil)
+                    .accessibilityIdentifier("music-account-profile-logout")
+                }
+                .padding(.horizontal, 24)
+                .padding(.bottom, 16)
+            }
+            .background(appTheme.background)
+            .navigationTitle(source.displayName)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭", systemImage: "xmark") { dismiss() }
+                        .labelStyle(.iconOnly)
+                        .disabled(isLoggingOut)
+                        .accessibilityIdentifier("music-account-profile-close")
+                }
+            }
+        }
+        .preferredColorScheme(appTheme == .northern ? .dark : systemColorScheme)
+        .tint(appTheme.accentForeground)
+    }
+
+    private func logout() {
+        guard !isLoggingOut, account != nil else { return }
+        isLoggingOut = true
+        logoutError = nil
+        Task { @MainActor in
+            defer { isLoggingOut = false }
+            do {
+                try await accounts.logout(source, scope: .thisDevice)
+                dismiss()
+            } catch is CancellationError {
+                return
+            } catch {
+                logoutError = "暂时无法退出，请稍后重试。"
+            }
+        }
+    }
+}
+#endif
+
 struct MusicLoginSheet: View {
     let source: CatalogSource
 
@@ -272,34 +436,36 @@ struct MusicLoginSheet: View {
     @State private var qrCodeImage: CGImage?
     @State private var errorMessage: String?
     @State private var loginTask: Task<Void, Never>?
-    @State private var cloudRestoreTask: Task<Void, Never>?
-    @State private var isRestoringCloud = false
-    @State private var cloudRestoreMessage: String?
+    @State private var isCheckingAccount = true
 
     var body: some View {
         Group {
 #if os(iOS)
             NavigationStack {
-                loginContent
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(appTheme.background)
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button("关闭", systemImage: "xmark") {
-                                cancelAndDismiss()
-                            }
-                            .labelStyle(.iconOnly)
-                            .keyboardShortcut(.cancelAction)
-                            .accessibilityIdentifier("music-login-close")
+                ScrollView {
+                    loginContent.frame(maxWidth: .infinity)
+                }
+                .defaultScrollAnchor(.top, for: .alignment)
+                .scrollBounceBehavior(.basedOnSize)
+                .background(appTheme.background)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("关闭", systemImage: "xmark") {
+                            cancelAndDismiss()
                         }
+                        .labelStyle(.iconOnly)
+                        .keyboardShortcut(.cancelAction)
+                        .accessibilityIdentifier("music-login-close")
                     }
+                }
             }
+            .fixedMusicAccountSheet(height: 500)
 #else
             loginContent
+                .accountSheetSurface(for: appTheme)
 #endif
         }
-        .loginSheetSurface(for: appTheme)
         .onAppear(perform: startLogin)
         .onChange(of: selectedLoginMethod) { _, _ in
             startLogin()
@@ -323,41 +489,39 @@ struct MusicLoginSheet: View {
             }
 
             Group {
-                if let qrCodeImage {
+                if let errorMessage {
+                    VStack(spacing: 12) {
+                        Image(systemName: "exclamationmark.circle")
+                            .font(.system(size: 32, weight: .regular))
+                            .foregroundStyle(.secondary)
+                        Text("暂时无法登录").font(.headline)
+                        Text(errorMessage)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                    }
+                    .padding(20)
+                    .frame(maxWidth: .infinity, minHeight: 200)
+                    .background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 18))
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("music-login-error")
+                } else if let qrCodeImage {
                     Image(qrCodeImage, scale: 1, orientation: .up, label: Text("登录二维码"))
                         .interpolation(.none)
                         .resizable()
                         .scaledToFit()
                         .padding(16)
                         .background(.white, in: RoundedRectangle(cornerRadius: 10))
-                } else if errorMessage == nil {
-                    ProgressView("正在获取二维码…")
-                        .controlSize(.small)
+                        .frame(width: 200, height: 200)
                 } else {
-                    Image(systemName: "qrcode")
-                        .font(.system(size: 48, weight: .light))
-                        .foregroundStyle(.tertiary)
+                    ProgressView(isCheckingAccount ? "正在检查登录状态…" : "正在获取二维码…")
+                        .controlSize(.small)
+                        .frame(width: 200, height: 200)
                 }
             }
-            .frame(width: 200, height: 200)
 
             statusContent
                 .frame(maxWidth: .infinity, minHeight: 24)
-
-            Button {
-                restoreFromICloud()
-            } label: {
-                Label(isRestoringCloud ? "正在恢复…" : "从 iCloud 恢复登录", systemImage: "icloud.and.arrow.down")
-            }
-            .font(.subheadline)
-            .disabled(isRestoringCloud)
-
-            if let cloudRestoreMessage {
-                Text(cloudRestoreMessage)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-            }
 
 #if os(iOS)
             if shouldOfferRefresh {
@@ -383,10 +547,13 @@ struct MusicLoginSheet: View {
     }
 
     private var refreshButton: some View {
-        Button("刷新二维码") {
+        Button("重试") {
             startLogin()
         }
+        .buttonStyle(.borderedProminent)
+        .controlSize(.large)
         .keyboardShortcut(.defaultAction)
+        .accessibilityIdentifier("music-login-retry")
     }
 
     private var header: some View {
@@ -407,16 +574,13 @@ struct MusicLoginSheet: View {
 
     @ViewBuilder
     private var statusContent: some View {
-        if let errorMessage {
-            Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
-                .font(.subheadline)
-                .foregroundStyle(.red)
-                .multilineTextAlignment(.center)
-        } else {
+        if errorMessage == nil && !isCheckingAccount {
             switch loginState {
             case .waiting:
-                Label("等待扫码", systemImage: "viewfinder")
-                    .foregroundStyle(.secondary)
+                if qrCodeImage != nil {
+                    Label("等待扫码", systemImage: "viewfinder")
+                        .foregroundStyle(.secondary)
+                }
 
             case .scanned(let nickname):
                 VStack(spacing: 5) {
@@ -434,16 +598,14 @@ struct MusicLoginSheet: View {
                     .foregroundStyle(.green)
 
             case .expired:
-                Label("二维码已过期，请刷新", systemImage: "clock.badge.exclamationmark")
+                Label("二维码已过期，正在自动刷新…", systemImage: "arrow.clockwise")
                     .foregroundStyle(.secondary)
             }
         }
     }
 
     private var shouldOfferRefresh: Bool {
-        if errorMessage != nil { return true }
-        if case .expired = loginState { return true }
-        return false
+        errorMessage != nil
     }
 
     private func startLogin() {
@@ -451,57 +613,38 @@ struct MusicLoginSheet: View {
         loginState = .waiting
         qrCodeImage = nil
         errorMessage = nil
+        isCheckingAccount = true
         let requestedMethod = loginMethod
 
         loginTask = Task { @MainActor in
             do {
-                let newTicket = try await accounts.beginQRCodeLogin(
-                    for: source,
-                    method: requestedMethod
+                if try await accounts.prepareForLogin(for: source) != nil {
+                    dismiss()
+                    return
+                }
+                isCheckingAccount = false
+                try await MusicQRCodeLoginFlow.authenticate(
+                    begin: { try await accounts.beginQRCodeLogin(for: source, method: requestedMethod) },
+                    poll: { try await accounts.pollQRCodeLogin($0) },
+                    showTicket: { ticket in
+                        qrCodeImage = nil
+                        guard let ticket else { return }
+                        let rendered = await QRCodeRenderer.shared.image(for: ticket.qrCode)
+                        try Task.checkCancellation()
+                        guard let rendered else { throw MusicServiceError.invalidResponse }
+                        qrCodeImage = rendered.image
+                    },
+                    showState: { loginState = $0 }
                 )
-                try Task.checkCancellation()
-
-                let rendered = await QRCodeRenderer.shared.image(for: newTicket.qrCode)
-                try Task.checkCancellation()
-                guard let rendered else {
-                    throw MusicServiceError.requestFailed("无法读取登录二维码")
-                }
-
-                qrCodeImage = rendered.image
-
-                var consecutivePollingErrors = 0
-                while !Task.isCancelled {
-                    try await Task.sleep(for: .milliseconds(1_200))
-                    let newState: MusicLoginState
-                    do {
-                        newState = try await accounts.pollQRCodeLogin(newTicket)
-                        consecutivePollingErrors = 0
-                    } catch is CancellationError {
-                        throw CancellationError()
-                    } catch let error as MusicServiceError {
-                        guard case .transientNetwork = error else { throw error }
-                        consecutivePollingErrors += 1
-                        if consecutivePollingErrors >= 10 { throw error }
-                        continue
-                    }
-                    try Task.checkCancellation()
-
-                    loginState = newState
-                    switch newState {
-                    case .authenticated:
-                        dismiss()
-                        return
-                    case .expired:
-                        return
-                    case .waiting, .scanned:
-                        continue
-                    }
-                }
+                dismiss()
             } catch is CancellationError {
                 return
             } catch {
                 guard !Task.isCancelled else { return }
-                errorMessage = error.localizedDescription
+                accounts.cancelQRCodeLogin(for: source)
+                qrCodeImage = nil
+                isCheckingAccount = false
+                errorMessage = MusicLoginErrorPresentation.message(for: error)
             }
         }
     }
@@ -509,36 +652,7 @@ struct MusicLoginSheet: View {
     private func cancelLogin() {
         loginTask?.cancel()
         loginTask = nil
-        cloudRestoreTask?.cancel()
-        cloudRestoreTask = nil
-        isRestoringCloud = false
         accounts.cancelQRCodeLogin(for: source)
-    }
-
-    private func restoreFromICloud() {
-        cancelLogin()
-        isRestoringCloud = true
-        cloudRestoreMessage = nil
-        cloudRestoreTask = Task { @MainActor in
-            defer { isRestoringCloud = false }
-            do {
-                let restored = try await accounts.restoreFromICloud(for: source)
-                try Task.checkCancellation()
-                if restored {
-                    dismiss()
-                } else {
-                    cloudRestoreMessage = "尚未找到有效登录信息。请确认另一台设备已登录并开启 iCloud 钥匙串，或继续扫码登录。"
-                    startLogin()
-                }
-            } catch is CancellationError {
-                if !Task.isCancelled { startLogin() }
-                return
-            } catch {
-                guard !Task.isCancelled else { return }
-                cloudRestoreMessage = "暂时无法恢复：\(error.localizedDescription)"
-                startLogin()
-            }
-        }
     }
 
     private func cancelAndDismiss() {
@@ -549,9 +663,10 @@ struct MusicLoginSheet: View {
 
 private extension View {
     @ViewBuilder
-    func loginSheetSurface(for theme: AppTheme) -> some View {
+    func accountSheetSurface(for theme: AppTheme) -> some View {
         if theme == .northern {
             background(theme.background)
+                .preferredColorScheme(.dark)
                 .tint(theme.accentForeground)
                 .presentationBackground(theme.background)
         } else {
@@ -560,31 +675,33 @@ private extension View {
     }
 }
 
-private struct AccountAvatar: View {
+struct AccountAvatar: View {
     let source: CatalogSource
     let account: MusicSourceAccount?
+    var size: CGFloat = 36
 
     var body: some View {
         Group {
             if let avatarURL = account?.avatarURL,
                let url = URL(string: avatarURL) {
-                CachedRemoteImage(url: url, targetSize: 36) {
+                CachedRemoteImage(url: url, targetSize: size) {
                     fallback
                 }
             } else {
                 fallback
             }
         }
+        .frame(width: size, height: size)
         .clipShape(Circle())
+        .accessibilityHidden(true)
     }
 
     private var fallback: some View {
         ZStack {
             Circle()
-                .fill(source.accountTint.opacity(0.14))
-            Image(systemName: source.accountSystemImage)
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(source.accountTint)
+                .fill(Color.secondary.opacity(0.12))
+            MusicSourceLogo(source: source, isLoggedIn: account != nil)
+                .padding(size * 0.24)
         }
     }
 }
@@ -605,25 +722,4 @@ private extension CatalogSource {
         }
     }
 
-    var accountSystemImage: String {
-        switch self {
-        case .netease: "waveform.circle.fill"
-        case .qq: "music.note.tv.fill"
-        case .joox: "music.note.list"
-        case .mock: "music.note.house.fill"
-        case .spotify: "dot.radiowaves.left.and.right"
-        default: "music.note"
-        }
-    }
-
-    var accountTint: Color {
-        switch self {
-        case .netease: .red
-        case .qq: .green
-        case .joox: .orange
-        case .mock: .secondary
-        case .spotify: .green
-        default: .secondary
-        }
-    }
 }

@@ -5,7 +5,7 @@ extension View {
 #if os(iOS)
         modifier(IOSMusicDetailStyle(artwork: artwork))
 #else
-        navigationTitle(MusicDisplayText.simplified(title))
+        collectionDetailNavigationTitle(title)
 #endif
     }
 }
@@ -23,13 +23,15 @@ private struct IOSMusicDetailStyle: ViewModifier {
         content
             .scrollContentBackground(.hidden)
             .contentMargins(.top, 0, for: .scrollContent)
+            // The system reserves the current expanded/inline accessory height.
+            // Add only the breathing room between the final row and that safe area.
+            .safeAreaPadding(.bottom, 24)
             .background(surface.ignoresSafeArea())
             .environment(\.musicDetailSurface, surface)
             .environment(\.colorScheme, .dark)
             .foregroundStyle(.white)
             .tint(.white)
-            .navigationTitle("")
-            .navigationBarTitleDisplayMode(.inline)
+            .collectionDetailNavigationTitle("")
             .toolbarBackgroundVisibility(.hidden, for: .navigationBar)
             .ignoresSafeArea(.container, edges: .top)
             .task(id: artwork) {

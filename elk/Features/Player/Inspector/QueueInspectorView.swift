@@ -485,6 +485,7 @@ private struct InspectorQueueRow: View {
     @Environment(\.modelContext) private var modelContext
     @State private var errorMessage = ""
     @State private var isShowingError = false
+    @State private var playlistCreation: PlaylistCreationRequest?
 
     var body: some View {
         HStack(spacing: 12) {
@@ -539,6 +540,7 @@ private struct InspectorQueueRow: View {
             Text(errorMessage)
         }
         .accessibilityElement(children: .contain)
+        .playlistCreationSheet(item: $playlistCreation)
     }
 
     @ViewBuilder
@@ -554,21 +556,13 @@ private struct InspectorQueueRow: View {
         Button(action: toggleFavorite) {
             Label(
                 track.isFavorite ? "取消喜欢" : "喜欢",
-                systemImage: track.isFavorite ? "heart.slash" : "heart"
+                systemImage: track.isFavorite ? "star.slash" : "star"
             )
         }
 
         Menu {
-            if addDestinations.isEmpty {
-                Text("没有可添加的歌单")
-                    .disabled(true)
-            } else {
-                ForEach(addDestinations) { playlist in
-                    Button(playlist.name) {
-                        add(to: playlist)
-                    }
-                }
-            }
+            PlaylistDestinationMenuContent(destinations: addDestinations,
+                onCreate: { playlistCreation = PlaylistCreationRequest(track: track) }, onAdd: add)
         } label: {
             Label("添加到", systemImage: "text.badge.plus")
         }

@@ -2,11 +2,51 @@ import Observation
 import SwiftUI
 
 struct StorageSettingsView: View {
+    @Environment(\.appTheme) private var appTheme
     @State private var model = StorageSettingsModel()
 
     var body: some View {
         @Bindable var model = model
 
+        Group {
+#if os(iOS)
+        Form {
+            Section {
+                LabeledContent("封面与临时文件") {
+                    if model.isCalculatingSize {
+                        ProgressView()
+                    } else {
+                        Text(model.formattedCacheSize)
+                            .monospacedDigit()
+                    }
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("缓存容量")
+                .accessibilityValue(model.cacheSizeAccessibilityValue)
+
+                Button(role: .destructive) {
+                    model.clearCache()
+                } label: {
+                    HStack {
+                        Text(model.isClearing ? "正在清理…" : "清理缓存")
+                        Spacer()
+                        if model.isClearing { ProgressView() }
+                    }
+                }
+                .foregroundStyle(.red)
+                .disabled(!model.canClearCache)
+                .accessibilityIdentifier("settings-clear-cache")
+            } header: {
+                Text("缓存")
+            } footer: {
+                Text("清理可重新下载的封面与临时文件，不影响账号、资料库、收藏和设置。")
+            }
+        }
+        .formStyle(.grouped)
+        .scrollContentBackground(appTheme == .northern ? .hidden : .visible)
+        .background(appTheme.background)
+        .navigationBarTitleDisplayMode(.inline)
+#else
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 Text("缓存")
@@ -22,6 +62,8 @@ struct StorageSettingsView: View {
 #if os(macOS)
         .frame(minWidth: 390, idealWidth: 415, minHeight: 430)
 #endif
+#endif
+        }
         .task {
             model.refreshCacheSize()
         }

@@ -47,6 +47,7 @@ source_files=(
     "$project_root/elk/Features/Search/Results/CatalogLibraryMetadataPresentation.swift"
     "$project_root/elk/Features/Search/Results/SearchTextRelevance.swift"
     "$project_root/script/check_account_playlists.swift"
+    "$project_root/script/check_local_playlist_creation.swift"
 )
 for source_file in "${source_files[@]}"; do
     cp "$source_file" "$probe_dir/$(basename "$source_file")"

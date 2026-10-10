@@ -1195,6 +1195,12 @@ nonisolated final class PlaylistWorkerGate: @unchecked Sendable {
     }
 
     @MainActor static func main() async throws {
+        if CommandLine.arguments.contains("--local-create") {
+            try await scenario("localPlaylistCreation") { try await localPlaylistCreation() }
+            try await scenario("multiplePlaylistMembership") { try await multiplePlaylistMembership() }
+            try await scenario("destinationMembership") { try await destinationMembership() }
+            return
+        }
         if CommandLine.arguments.contains("--progress") {
             try await scenario("progressStages") {try await progressStages()}
             try await scenario("sharedPlaylistRefresh") {try await sharedPlaylistRefresh()}
@@ -1216,6 +1222,8 @@ nonisolated final class PlaylistWorkerGate: @unchecked Sendable {
             try await scenario("refreshSessionBoundaries") {try await refreshSessionBoundaries()}
             return
         }
+        try await scenario("localPlaylistCreation") {try await localPlaylistCreation()}
+        try await scenario("multiplePlaylistMembership") {try await multiplePlaylistMembership()}
         try await scenario("destinationMembership") {try await destinationMembership()}
         try await scenario("modernLibraryStartup") {try await modernLibraryStartup()}
         try await scenario("sharedPlaylistRefresh") {try await sharedPlaylistRefresh()}

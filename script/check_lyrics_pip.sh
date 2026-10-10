@@ -21,6 +21,7 @@ xcrun --sdk iphonesimulator swiftc \
   "$repo_root/elk/Lyrics/LyricsModels.swift" \
   "$repo_root/elk/Lyrics/LiveLyricsSnapshot.swift" \
   "$repo_root/elk/Lyrics/LyricsPictureInPictureRenderer.swift" \
+  "$repo_root/elk/Lyrics/LyricsPictureInPicturePlaybackCommands.swift" \
   "$repo_root/script/check_lyrics_pip.swift" \
   -o "$probe_dir/check-lyrics-pip"
 if [[ "${PIP_PROBE_COMPILE_ONLY:-0}" == "1" ]]; then

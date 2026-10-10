@@ -651,6 +651,7 @@ private struct TimedLyricsView: View {
             TimedLyricsLineButton(
                 line: line,
                 isActive: line.id == activeLineID,
+                isNextLine: activeLineID != nil && activeIndex.map { index == $0 + 1 } == true,
                 distanceFromActive: activeIndex.map { abs(index - $0) },
                 presentation: presentation,
                 nowPlayingViewportHeight: nowPlayingViewportHeight,
@@ -889,6 +890,7 @@ private struct TimedLyricsLineButton: View {
 
     let line: LyricsLine
     let isActive: Bool
+    let isNextLine: Bool
     let distanceFromActive: Int?
     let presentation: LyricsPresentation
     let nowPlayingViewportHeight: CGFloat?
@@ -913,7 +915,8 @@ private struct TimedLyricsLineButton: View {
                 fallbackOpacity: visualOpacity,
                 nowPlayingViewportHeight: nowPlayingViewportHeight,
                 isHoverHighlighted: isHoverHighlighted,
-                isActive: isActive
+                isActive: isActive,
+                isNextLine: isNextLine
             )
         )
         .scaleEffect(
@@ -1034,6 +1037,7 @@ private struct LyricsVisualFocusModifier: ViewModifier {
     let nowPlayingViewportHeight: CGFloat?
     let isHoverHighlighted: Bool
     let isActive: Bool
+    let isNextLine: Bool
 
     @ViewBuilder
     func body(content: Content) -> some View {
@@ -1049,9 +1053,17 @@ private struct LyricsVisualFocusModifier: ViewModifier {
                 let focusY = viewportHeight * 0.30
                 let distanceFromFocus = max(0, abs(lineFrame.midY - focusY) - 28)
                 let baseBlur = min(9.5, distanceFromFocus / 70 * 3)
-                let blur = isActive || isHoverHighlighted ? 0 : baseBlur
+#if os(iOS)
+                // Preview the upcoming line with only a slight blur. Its
+                // secondary foreground keeps the current line emphasized.
+                let previewsNextLine = isNextLine
+#else
+                let previewsNextLine = false
+#endif
+                let isHighlighted = isActive || isHoverHighlighted
+                let blur = isHighlighted ? 0 : (previewsNextLine ? 0.6 : baseBlur)
                 let baseOpacity = max(0.38, 1 - Double(distanceFromFocus / 430))
-                let opacity = isActive || isHoverHighlighted ? 1 : baseOpacity
+                let opacity = isHighlighted || previewsNextLine ? 1 : baseOpacity
 
                 return effect
                     .opacity(opacity)

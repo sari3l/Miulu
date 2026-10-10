@@ -52,6 +52,10 @@ AVKit 的源图层是启停动画的回收目标，固定为页面右下角的 1
 
 系统浮窗的播放／暂停控制转发给原播放器；关闭浮窗不主动暂停音乐，返回应用按钮重新打开播放页。播放失败或内容清空时结束画中画。启动失败有提示，取消或超时后的迟到启动会立即停止。不支持画中画的设备显示禁用按钮及无障碍说明。
 
+2026-10-10 关闭回调修复：只有已启动且未处于启停过渡中的 PiP 才能转发播放指令。暂停请求延后 150ms，并在应用主动关闭、系统 willStop／didStop、返回应用及外部播放状态变化时取消，避免关闭附带的暂停回调打断音乐；执行前再次检查系统活动状态。不会在关闭后强制恢复播放，因此原本暂停的歌曲仍保持暂停。`check_lyrics_pip.sh` 增加先暂停后关闭、先关闭后暂停、暂停状态关闭、正常播放／暂停、快速重开和外部指令取消的回归，全部通过。iOS 与 macOS Debug 构建通过。iPhone 17 / iOS 27 模拟器的 `isPictureInPictureSupported()` 返回 false，本次未将真机浮窗关闭后的音频行为计为已验证。
+
+2026-10-10 多语排版修复：移除测量换行后又切换为单行尾部省略的绘制设置。原文和译文分别最多两行，先按首选字号换行，超出才逐步缩小字号，仍超长才省略最后一行。两行的高度按字号与行距计算；居中多行文字收窄到保持原行数的合适宽度，避免第二行只剩孤立单词。短句与无译文仍按实际内容高度生成视频帧。`check_lyrics_pip.sh` 直接检查绘制像素中的文字行数、英文两行宽度、译文间距和极长文本边界；旧实现会在英文两行断言处失败。渲染样例在 `.build/ios-pip-qa/{bilingual-wrapped,translation-wrapped,monolingual-wrapped,overflow-wrapped}.png`，是生产渲染器输出，不是系统 PiP 窗口截图。
+
 2026-10-07 验证：iOS 模拟器与 macOS 构建通过；播放页的四个按钮、透明列表及大小封面往返在 iPhone 17 Pro / iOS 27 模拟器中检查。最终录屏 `.build/ios-pip-qa/artwork-transition-final.mp4` 的中间帧确认封面移动、缩放时没有双影，队列截图在 `.build/ios-pip-qa/queue-final.png`。`script/check_ios_player_chrome.sh`、`script/check_live_lyrics.sh`、`script/check_artwork_transition_cache.sh` 通过。新增 `script/check_lyrics_pip.sh <simulator UUID>` 验证视频帧、时间戳、中英文文字、暂停、跳转和长 Unicode 歌词，预览图在 `.build/ios-pip-qa/lyric-frame.png`。当前模拟器报告不支持画中画；跨应用浮窗、后台更新和关闭后的音频行为仍需真机验证。
 
 ## 验证记录（2026-09-24）

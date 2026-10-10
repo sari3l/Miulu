@@ -192,7 +192,7 @@ private struct HomeRecommendationTrackList: View {
         }
         .listStyle(.plain)
         .contentMargins(.horizontal, 0, for: .scrollContent)
-        .navigationTitle(title)
+        .collectionDetailNavigationTitle(title)
         .catalogLibraryMetadata()
 #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
@@ -258,31 +258,14 @@ private struct HomeRecommendationHeroHeader: View {
     var body: some View {
         Group {
 #if os(iOS)
-            VStack(spacing: 18) {
+            IOSPlaylistDetailHeader(
+                title: title, subtitle: subtitle, trackCount: tracks.count,
+                hasTracks: !tracks.isEmpty,
+                play: { play(tracks) }, shuffle: { play(tracks.shuffled()) }
+            ) {
                 ArtworkView(seed: artworkSeed, url: artworkURL, cornerRadius: 12,
                             showsNote: false, targetSize: 600)
-                    .aspectRatio(1, contentMode: .fit)
-                    .frame(maxWidth: 280)
-                VStack(spacing: 6) {
-                    Text(MusicDisplayText.simplified(title))
-                        .font(.title2.bold())
-                    if !subtitle.isEmpty {
-                        Text(MusicDisplayText.simplified(subtitle))
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    }
-                    if !tracks.isEmpty {
-                        Text("\(tracks.count) 首")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                .multilineTextAlignment(.center)
-                PlayShuffleButtons(play: { play(tracks) }, shuffle: { play(tracks.shuffled()) })
-                    .disabled(tracks.isEmpty)
             }
-            .frame(maxWidth: .infinity)
-            .padding(20)
 #else
         CollectionDetailHeader(
             hasTracks: !tracks.isEmpty,

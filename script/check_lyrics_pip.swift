@@ -84,15 +84,163 @@ struct LyricsPictureInPictureChecks {
         precondition(CVPixelBufferGetHeight(CMSampleBufferGetImageBuffer(wrapped)!) > height,
                      "Wrapped lyrics must grow the canvas instead of clipping the current line")
         _ = await render(content(at: 0), at: 0)
+        let bilingual = LiveLyricsContent(trackID: "bilingual", title: "The Telephone Call",
+            artist: "Kraftwerk", lineID: "1",
+            line: "Trying to get a connection on the telephone",
+            secondaryLine: "只为在电话线两端 架起心与心的桥梁", isPlaying: true, isPreparing: false)
+        let bilingualFrame = await render(bilingual, at: 5)
+        let primaryBands = textBands(in: bilingualFrame, minimumBrightness: 210)
+        precondition(primaryBands.count == 2,
+                     "Long English must actually draw two lines, not reserve space then ellipsize one")
+        let primaryWidths = primaryBands.map { textWidth(in: bilingualFrame, rows: $0, minimumBrightness: 210) }
+        precondition(Double(primaryWidths.min()!) / Double(primaryWidths.max()!) > 0.55,
+                     "Centered English must balance its lines instead of leaving one orphan word")
+        let bilingualBands = textBands(in: bilingualFrame, minimumBrightness: 80)
+        precondition(bilingualBands.count == 4, "Metadata, two original lines and translation must all be drawn")
+        precondition(bilingualBands[3].lowerBound - bilingualBands[2].upperBound <= 20,
+                     "Translation must follow the wrapped original without a reserved blank line")
+
+        let longTranslation = LiveLyricsContent(trackID: "translation", title: "多语排版验证",
+            artist: "示例", lineID: "2", line: "A quiet evening",
+            secondaryLine: "夜色慢慢落在城市的窗前，我们沿着河岸走过一座桥，看见远处亮起的灯光",
+            isPlaying: true, isPreparing: false)
+        let translatedFrame = await render(longTranslation, at: 10)
+        precondition(textBands(in: translatedFrame, minimumBrightness: 80).count == 4,
+                     "A long translation must wrap onto two visible lines too")
+        let monolingual = LiveLyricsContent(trackID: "mono", title: "多语排版验证",
+            artist: "示例", lineID: "3", line: bilingual.line, secondaryLine: "",
+            isPlaying: true, isPreparing: false)
+        let monolingualFrame = await render(monolingual, at: 15)
+        precondition(textBands(in: monolingualFrame, minimumBrightness: 80).count == 3,
+                     "No translation must leave only metadata and the two original lines")
+        precondition(CVPixelBufferGetHeight(CMSampleBufferGetImageBuffer(monolingualFrame)!)
+                     < CVPixelBufferGetHeight(CMSampleBufferGetImageBuffer(bilingualFrame)!),
+                     "An absent translation must not reserve empty height")
+        let overflow = LiveLyricsContent(trackID: "overflow", title: "超长文本验证",
+            artist: "示例", lineID: "4", line: String(repeating: "A quiet evening in the city ", count: 20),
+            secondaryLine: String(repeating: "沿着河岸走过一座桥，看见远处亮起的灯光。", count: 20),
+            isPlaying: true, isPreparing: false)
+        let overflowFrame = await render(overflow, at: 20)
+        precondition(textBands(in: overflowFrame, minimumBrightness: 80).count == 5,
+                     "Overlong original and translation must each retain two complete visible lines")
+        precondition(CVPixelBufferGetHeight(CMSampleBufferGetImageBuffer(overflowFrame)!) <= 220,
+                     "Overlong text must stay within a compact bounded floating window")
         if CommandLine.arguments.count > 1 {
             let ciImage = CIImage(cvPixelBuffer: image)
             let context = CIContext()
             let cgImage = context.createCGImage(ciImage, from: ciImage.extent)!
             try UIImage(cgImage: cgImage).pngData()!.write(to: URL(fileURLWithPath: CommandLine.arguments[1]))
+            let directory = URL(fileURLWithPath: CommandLine.arguments[1]).deletingLastPathComponent()
+            for (name, sample) in [("bilingual-wrapped", bilingualFrame),
+                                   ("translation-wrapped", translatedFrame),
+                                   ("monolingual-wrapped", monolingualFrame),
+                                   ("overflow-wrapped", overflowFrame)] {
+                let image = CIImage(cvPixelBuffer: CMSampleBufferGetImageBuffer(sample)!)
+                let cgImage = context.createCGImage(image, from: image.extent)!
+                try UIImage(cgImage: cgImage).pngData()!.write(to: directory.appendingPathComponent("\(name).png"))
+            }
         }
         try await verifyRenderScheduling(content: shortContent, sample: RenderedLyricsFrame(sampleBuffer: first))
+        print("PASS: visible two-line English, two-line translation, no empty translation block and bounded multilingual overflow")
         verifyWorkerDoesNotNeedMainActor(content: shortContent)
+        try await verifyPlaybackCommands()
         print("PASS: compact PiP frames, close lyric spacing, timestamps, visible Chinese/translation/metadata, pause, seek, line replacement and long Unicode lyrics")
+    }
+
+    private static func textBands(in sample: CMSampleBuffer, minimumBrightness: UInt8) -> [ClosedRange<Int>] {
+        let image = CMSampleBufferGetImageBuffer(sample)!
+        CVPixelBufferLockBaseAddress(image, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(image, .readOnly) }
+        let bytes = CVPixelBufferGetBaseAddress(image)!.assumingMemoryBound(to: UInt8.self)
+        let stride = CVPixelBufferGetBytesPerRow(image)
+        var bands: [ClosedRange<Int>] = []
+        for row in 0..<CVPixelBufferGetHeight(image) {
+            let visible = (28..<612).filter { bytes[row * stride + $0 * 4] > minimumBrightness }.count
+            guard visible > 3 else { continue }
+            if let last = bands.last, row <= last.upperBound + 2 {
+                bands[bands.count - 1] = last.lowerBound...row
+            } else {
+                bands.append(row...row)
+            }
+        }
+        return bands
+    }
+
+    private static func textWidth(in sample: CMSampleBuffer, rows: ClosedRange<Int>, minimumBrightness: UInt8) -> Int {
+        let image = CMSampleBufferGetImageBuffer(sample)!
+        CVPixelBufferLockBaseAddress(image, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(image, .readOnly) }
+        let bytes = CVPixelBufferGetBaseAddress(image)!.assumingMemoryBound(to: UInt8.self)
+        let stride = CVPixelBufferGetBytesPerRow(image)
+        let columns = (28..<612).filter { column in
+            rows.contains { bytes[$0 * stride + column * 4] > minimumBrightness }
+        }
+        return (columns.last ?? 0) - (columns.first ?? 0) + 1
+    }
+
+    private static func verifyPlaybackCommands() async throws {
+        let commands = LyricsPictureInPicturePlaybackCommands(pauseDelay: .milliseconds(20))
+        var active = true
+        var playing = true
+        var applied: [Bool] = []
+        func request(_ value: Bool) {
+            commands.setPlaying(value, whileActive: { active }) { value in
+                playing = value
+                applied.append(value)
+            }
+        }
+        func settle() async throws { try await Task.sleep(for: .milliseconds(60)) }
+
+        // System close: pause can arrive before willStop.
+        request(false)
+        active = false
+        commands.cancelPendingCommand()
+        try await settle()
+        precondition(playing && applied.isEmpty, "Closing PiP must never interrupt music")
+
+        // App close: stop precedes late AVKit transport callbacks.
+        request(false)
+        request(true)
+        try await settle()
+        precondition(playing && applied.isEmpty, "Late close callbacks cannot control playback")
+
+        active = true
+        request(false)
+        try await settle()
+        precondition(!playing && applied == [false], "The PiP pause button must still work")
+        active = false
+        commands.cancelPendingCommand()
+        request(true)
+        try await settle()
+        precondition(!playing && applied == [false], "Closing paused lyrics must not resume music")
+
+        active = true
+        request(true)
+        precondition(playing && applied == [false, true], "The PiP play button resumes immediately")
+        request(false)
+        request(true)
+        try await settle()
+        precondition(playing && applied == [false, true, true], "Play invalidates a pending pause")
+
+        applied.removeAll()
+        request(false)
+        active = false
+        commands.cancelPendingCommand()
+        active = true
+        try await settle()
+        precondition(playing && applied.isEmpty, "Reopening cannot revive the previous session's pause")
+
+        request(false)
+        active = false
+        try await settle()
+        precondition(playing && applied.isEmpty, "Check actual PiP activity again before pausing")
+
+        active = true
+        request(false)
+        commands.cancelPendingCommand() // An external playback command takes precedence.
+        try await settle()
+        precondition(playing && applied.isEmpty, "A stale PiP pause cannot override another playback action")
+        print("PASS: PiP close-before-pause, pause-before-close, paused close, play/pause, reopening and external transport cancellation")
     }
 
     private static func verifyWorkerDoesNotNeedMainActor(content: LiveLyricsContent) {

@@ -118,6 +118,7 @@ struct CurrentTrackActionsMenu: View {
     private var playlists: [LibraryPlaylistValue] { libraryRead.playlistsByName }
     @State private var errorMessage = ""
     @State private var isShowingError = false
+    @State private var playlistCreation: PlaylistCreationRequest?
 
     let track: Track
     var onPresentationChange: (Bool) -> Void = { _ in }
@@ -134,7 +135,7 @@ struct CurrentTrackActionsMenu: View {
                 UIAction(title: player.isPlaying ? "暂停" : "播放", image: UIImage(systemName: player.isPlaying ? "pause.fill" : "play.fill")) { _ in
                     player.toggle()
                 },
-                UIAction(title: track.isFavorite ? "取消喜欢" : "喜欢", image: UIImage(systemName: track.isFavorite ? "heart.slash" : "heart")) { _ in
+                UIAction(title: track.isFavorite ? "取消喜欢" : "喜欢", image: UIImage(systemName: track.isFavorite ? "star.slash" : "star")) { _ in
                     toggleFavorite()
                 },
                 UIMenu(title: "添加到", image: UIImage(systemName: "text.badge.plus"), children: destinationActions),
@@ -166,21 +167,13 @@ struct CurrentTrackActionsMenu: View {
             Button(action: toggleFavorite) {
                 Label(
                     track.isFavorite ? "取消喜欢" : "喜欢",
-                    systemImage: track.isFavorite ? "heart.slash" : "heart"
+                    systemImage: track.isFavorite ? "star.slash" : "star"
                 )
             }
 
             Menu {
-                if addDestinations.isEmpty {
-                    Text("没有可添加的歌单")
-                        .disabled(true)
-                } else {
-                    ForEach(addDestinations) { playlist in
-                        Button(playlist.name) {
-                            add(to: playlist)
-                        }
-                    }
-                }
+                PlaylistDestinationMenuContent(destinations: addDestinations,
+                    onCreate: createPlaylist, onAdd: add)
             } label: {
                 Label("添加到", systemImage: "text.badge.plus")
             }
@@ -208,16 +201,13 @@ struct CurrentTrackActionsMenu: View {
         } message: {
             Text(errorMessage)
         }
+        .playlistCreationSheet(item: $playlistCreation)
     }
 
 #if os(iOS)
     private var destinationActions: [UIMenuElement] {
-        if addDestinations.isEmpty {
-            return [UIAction(title: "没有可添加的歌单", attributes: .disabled) { _ in }]
-        }
-        return addDestinations.map { playlist in
-            UIAction(title: playlist.name) { _ in add(to: playlist) }
-        }
+        PlaylistDestinationMenuContent.uiElements(destinations: addDestinations,
+            onCreate: createPlaylist, onAdd: add)
     }
 #endif
 
@@ -235,6 +225,10 @@ struct CurrentTrackActionsMenu: View {
                 present(error)
             }
         }
+    }
+
+    private func createPlaylist() {
+        playlistCreation = PlaylistCreationRequest(track: track)
     }
 
     private func add(to playlist: LibraryPlaylistValue) {

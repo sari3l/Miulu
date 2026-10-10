@@ -1,5 +1,16 @@
 import SwiftUI
 
+extension View {
+    func collectionDetailNavigationTitle(_ title: String) -> some View {
+#if os(iOS)
+        navigationTitle("")
+            .navigationBarTitleDisplayMode(.inline)
+#else
+        navigationTitle(MusicDisplayText.simplified(title))
+#endif
+    }
+}
+
 struct PlayShuffleButtons: View {
     @Environment(\.appTheme) private var appTheme
 
@@ -10,6 +21,12 @@ struct PlayShuffleButtons: View {
         HStack(spacing: 12) {
             Button(action: play) {
                 Label("播放", systemImage: "play.fill")
+#if os(iOS)
+                    .labelStyle(.titleAndIcon)
+                    .font(.headline)
+                    .foregroundStyle(.white)
+                    .frame(minHeight: 24)
+#endif
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
@@ -18,6 +35,12 @@ struct PlayShuffleButtons: View {
 
             Button(action: shuffle) {
                 Label("随机播放", systemImage: "shuffle")
+#if os(iOS)
+                    .labelStyle(.titleAndIcon)
+                    .font(.headline)
+                    .foregroundStyle(appTheme.accentForeground)
+                    .frame(minHeight: 24)
+#endif
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.bordered)
@@ -53,6 +76,22 @@ struct CollectionDetailHeader<Artwork: View, Metadata: View>: View {
     }
 
     var body: some View {
+        Group {
+#if os(iOS)
+        VStack(spacing: 18) {
+            artwork
+                .frame(width: artworkSize, height: artworkSize)
+
+            metadata
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
+
+            PlayShuffleButtons(play: play, shuffle: shuffle)
+                .frame(maxWidth: 440)
+                .disabled(!hasTracks)
+        }
+        .frame(maxWidth: .infinity)
+#else
         HStack(alignment: .bottom, spacing: 28) {
             artwork
                 .frame(width: artworkSize, height: artworkSize)
@@ -72,9 +111,11 @@ struct CollectionDetailHeader<Artwork: View, Metadata: View>: View {
             .frame(maxWidth: .infinity, alignment: .bottomLeading)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+#endif
+        }
         .padding(.horizontal, 20)
         .padding(.top, 20)
-        .padding(.bottom, 16)
+        .padding(.bottom, bottomPadding)
         .onGeometryChange(for: CGFloat.self) { proxy in
             proxy.size.width
         } action: { newWidth in
@@ -84,11 +125,66 @@ struct CollectionDetailHeader<Artwork: View, Metadata: View>: View {
     }
 
     private var artworkSize: CGFloat {
+#if os(iOS)
+        guard availableWidth > 0 else { return 280 }
+        return min(280, max(0, availableWidth - 40))
+#else
         guard availableWidth > 0 else { return 220 }
         let contentWidth = max(220, availableWidth - 40)
         return min(380, max(220, contentWidth * 0.3))
+#endif
+    }
+
+    private var bottomPadding: CGFloat {
+#if os(iOS)
+        20
+#else
+        16
+#endif
     }
 }
+
+#if os(iOS)
+/// Public, account and app-owned playlists share the same mobile header.
+struct IOSPlaylistDetailHeader<Artwork: View>: View {
+    let title: String
+    let subtitle: String
+    let trackCount: Int
+    let hasTracks: Bool
+    var isFavoriteCollection = false
+    let play: () -> Void
+    let shuffle: () -> Void
+    @ViewBuilder let artwork: Artwork
+    @Environment(\.appTheme) private var appTheme
+
+    var body: some View {
+        CollectionDetailHeader(hasTracks: hasTracks, play: play, shuffle: shuffle) {
+            artwork
+        } metadata: {
+            VStack(spacing: 6) {
+                HStack(spacing: 8) {
+                    Text(MusicDisplayText.simplified(title))
+                        .font(.title2.bold())
+                        .accessibilityAddTraits(.isHeader)
+                    if isFavoriteCollection {
+                        Image(systemName: "star.fill")
+                            .foregroundStyle(appTheme.accentForeground)
+                            .accessibilityHidden(true)
+                    }
+                }
+                if !subtitle.isEmpty {
+                    Text(MusicDisplayText.simplified(subtitle))
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                Text("\(trackCount) 首")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+#endif
 
 struct LibraryLinkRow: View {
     @Environment(\.appTheme) private var appTheme

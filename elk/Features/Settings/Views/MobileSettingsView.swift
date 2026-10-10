@@ -6,6 +6,8 @@ struct MobileSettingsView: View {
     @Environment(PlayerController.self) private var player
     @Environment(SearchState.self) private var search
     @Environment(\.appTheme) private var appTheme
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.systemAppColorScheme) private var systemColorScheme
 
     var body: some View {
         NavigationStack {
@@ -15,25 +17,25 @@ struct MobileSettingsView: View {
                         MusicAccountsSettingsView()
                             .navigationTitle("音乐账号")
                     } label: {
-                        Label("音乐账号", systemImage: "person.crop.circle")
+                        SettingsNavigationLabel("音乐账号", systemImage: "person.crop.circle.fill")
                     }
                     NavigationLink {
                         ThemeSettingsView()
                             .navigationTitle("外观与播放")
                     } label: {
-                        Label("外观与播放", systemImage: "paintpalette")
+                        SettingsNavigationLabel("外观与播放", systemImage: "paintpalette.fill")
                     }
                     NavigationLink {
                         StorageSettingsView()
                             .navigationTitle("存储管理")
                     } label: {
-                        Label("存储管理", systemImage: "internaldrive")
+                        SettingsNavigationLabel("存储管理", systemImage: "internaldrive.fill")
                     }
                     NavigationLink {
                         UnlockSettingsView()
                             .navigationTitle("备用音源")
                     } label: {
-                        Label("备用音源", systemImage: "antenna.radiowaves.left.and.right")
+                        SettingsNavigationLabel("备用音源", systemImage: "antenna.radiowaves.left.and.right")
                     }
                     .accessibilityIdentifier("unlock-settings")
                 }
@@ -47,6 +49,8 @@ struct MobileSettingsView: View {
                             Text(quality.displayName).tag(quality)
                         }
                     }
+                } header: {
+                    Text("播放")
                 } footer: {
                     Text("实际音质取决于歌曲和音源的可用版本。")
                 }
@@ -57,6 +61,7 @@ struct MobileSettingsView: View {
                         set: { player.setLiveLyricsEnabled($0) }
                     ))
                     .accessibilityIdentifier("live-lyrics-enabled")
+                    .tint(appTheme.tint)
                     if player.liveLyrics.isEnabled, !player.liveLyrics.isAuthorized {
                         Text("请在系统设置中允许 Miulu 使用实时活动。")
                             .font(.footnote).foregroundStyle(.secondary)
@@ -67,7 +72,7 @@ struct MobileSettingsView: View {
                 } header: {
                     Text("实时歌词")
                 } footer: {
-                    Text("播放时在实时活动中显示当前歌词，长按灵动岛可展开。关闭后仍可使用系统播放器；歌词刷新与灵动岛展示由系统调度。")
+                    Text("在锁屏和灵动岛显示当前歌词，长按灵动岛可展开。")
                 }
 
                 Section {
@@ -82,6 +87,7 @@ struct MobileSettingsView: View {
                                 }
                             }
                         ))
+                        .tint(appTheme.tint)
                     }
                 } header: {
                     Text("搜索音源")
@@ -93,6 +99,9 @@ struct MobileSettingsView: View {
                     LabeledContent("Miulu", value: versionDescription)
                 }
             }
+            .listStyle(.insetGrouped)
+            .scrollContentBackground(appTheme == .northern ? .hidden : .visible)
+            .background(appTheme.background)
             .navigationTitle("设置")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -101,13 +110,38 @@ struct MobileSettingsView: View {
                 }
             }
         }
-        .tint(appTheme.accentForeground)
+        .preferredColorScheme(appTheme == .northern ? .dark : systemColorScheme)
+        .tint(appTheme.accentText(in: colorScheme))
     }
 
     private var versionDescription: String {
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—"
         let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—"
         return "\(version)（\(build)）"
+    }
+}
+
+private struct SettingsNavigationLabel: View {
+    @Environment(\.appTheme) private var appTheme
+    let title: String
+    let systemImage: String
+
+    init(_ title: String, systemImage: String) {
+        self.title = title
+        self.systemImage = systemImage
+    }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: systemImage)
+                .font(.system(size: 17, weight: .medium))
+                .foregroundStyle(.white)
+                .frame(width: 29, height: 29)
+                .background(appTheme.tint, in: .rect(cornerRadius: 7))
+                .accessibilityHidden(true)
+            Text(title)
+        }
+        .padding(.vertical, 2)
     }
 }
 #endif

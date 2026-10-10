@@ -165,6 +165,7 @@ struct FullAlbumLink: View {
                     .background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
                 }
                 .buttonStyle(.plain)
+                .navigationLinkIndicatorVisibility(.hidden)
                 .foregroundStyle(.tint)
             }
     }

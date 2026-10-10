@@ -25,6 +25,7 @@ struct RemoteTrackRow: View {
     private var playlists: [LibraryPlaylistValue] { libraryRead.playlistsByName }
     @State private var isShowingError = false
     @State private var errorMessage = ""
+    @State private var playlistCreation: PlaylistCreationRequest?
     @FocusState private var isAddFocused: Bool
     @FocusState private var isActionsFocused: Bool
 
@@ -113,6 +114,7 @@ struct RemoteTrackRow: View {
         } message: {
             Text(errorMessage)
         }
+        .playlistCreationSheet(item: $playlistCreation)
     }
 
 #if os(iOS)
@@ -135,10 +137,10 @@ struct RemoteTrackRow: View {
                             .frame(width: 24)
                     }
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(MusicDisplayText.simplified(result.title))
+                        FavoriteTrackTitle(title: MusicDisplayText.simplified(result.title),
+                                           isFavorite: metadata.isFavorite(.track(result)))
                             .font(.body)
                             .foregroundStyle(.primary)
-                            .lineLimit(1)
                         if albumTrackNumber == nil {
                             Text("歌曲 · \(MusicDisplayText.simplified(result.artistName))")
                                 .font(.subheadline)
@@ -152,7 +154,7 @@ struct RemoteTrackRow: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("\(isCurrent && player.isPlaying ? "暂停" : "播放")\(result.title)")
-            .accessibilityValue(result.artistName)
+            .accessibilityValue(metadata.isFavorite(.track(result)) ? "\(result.artistName)，已喜欢" : result.artistName)
 
             actionsMenuButton
         }
@@ -198,14 +200,12 @@ struct RemoteTrackRow: View {
     private func makeActionsMenu() -> UIMenu {
         let playing = isCurrent && player.isPlaying
         let favorite = metadata.isFavorite(.track(result))
-        let destinations = addDestinations
-        let destinationActions: [UIMenuElement] = destinations.isEmpty
-            ? [UIAction(title: "没有可添加的歌单", attributes: .disabled) { _ in }]
-            : destinations.map { playlist in UIAction(title: playlist.name) { _ in add(to: playlist) } }
+        let destinationActions = PlaylistDestinationMenuContent.uiElements(destinations: addDestinations,
+            onCreate: createPlaylist, onAdd: add)
         return UIMenu(children: [
             UIAction(title: playing ? "暂停" : "播放", image: UIImage(systemName: playing ? "pause.fill" : "play.fill")) { _ in togglePlayback() },
             UIAction(title: "下一首播放", image: UIImage(systemName: "text.line.first.and.arrowtriangle.forward")) { _ in playNext() },
-            UIAction(title: favorite ? "取消喜欢" : "喜欢", image: UIImage(systemName: favorite ? "heart.slash" : "heart")) { _ in toggleFavorite() },
+            UIAction(title: favorite ? "取消喜欢" : "喜欢", image: UIImage(systemName: favorite ? "star.slash" : "star")) { _ in toggleFavorite() },
             UIMenu(title: "添加到", image: UIImage(systemName: "text.badge.plus"), children: destinationActions),
         ])
     }
@@ -274,7 +274,7 @@ struct RemoteTrackRow: View {
         Button(action: toggleFavorite) {
             Label(
                 metadata.isFavorite(.track(result)) ? "取消喜欢" : "喜欢",
-                systemImage: metadata.isFavorite(.track(result)) ? "heart.slash" : "heart"
+                systemImage: metadata.isFavorite(.track(result)) ? "star.slash" : "star"
             )
         }
 
@@ -287,16 +287,12 @@ struct RemoteTrackRow: View {
 
     @ViewBuilder
     private var addDestinationMenuContent: some View {
-        if addDestinations.isEmpty {
-            Text("没有可添加的歌单")
-                .disabled(true)
-        } else {
-            ForEach(addDestinations) { playlist in
-                Button(playlist.name) {
-                    add(to: playlist)
-                }
-            }
-        }
+        PlaylistDestinationMenuContent(destinations: addDestinations,
+            onCreate: createPlaylist, onAdd: add)
+    }
+
+    private func createPlaylist() {
+        playlistCreation = PlaylistCreationRequest(track: CatalogSearchImporter.transientTrack(from: result))
     }
 
     private var isCurrent: Bool {

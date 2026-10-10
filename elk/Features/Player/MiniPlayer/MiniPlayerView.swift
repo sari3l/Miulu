@@ -28,10 +28,12 @@ struct MiniPlayerView: View {
                     artwork(size: isInline ? 28 : 40)
                         .musicArtworkSource(id: artworkSourceID)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(MusicDisplayText.simplified(player.currentTrack?.name ?? "未在播放"))
+                        FavoriteTrackTitle(
+                            title: MusicDisplayText.simplified(player.currentTrack?.name ?? "未在播放"),
+                            isFavorite: player.currentTrack?.isFavorite == true
+                        )
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.primary)
-                            .lineLimit(1)
                         if !isInline, let track = player.currentTrack {
                             Text(player.isResolving ? "正在准备播放…" : MusicDisplayText.simplified(track.artistName))
                                 .font(.caption)
