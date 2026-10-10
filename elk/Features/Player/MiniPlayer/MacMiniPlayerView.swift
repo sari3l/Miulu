@@ -138,7 +138,7 @@ struct MacMiniPlayerView: View {
                 .frame(width: 44, height: 32)
                 .foregroundStyle(.secondary.opacity(0.85))
                 .frame(maxWidth: .infinity, minHeight: 48)
-                .accessibilityLabel("elk，未在播放")
+                .accessibilityLabel("Miulu，未在播放")
         }
     }
 
