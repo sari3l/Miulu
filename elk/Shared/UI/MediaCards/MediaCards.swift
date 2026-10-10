@@ -27,7 +27,10 @@ struct CategoryCard: View {
     }
 
     var body: some View {
-        ArtworkView(seed: seed, url: artworkURL, hexColors: colors, cornerRadius: 14, showsNote: false, targetSize: 600)
+        GeometryReader { geometry in
+            ArtworkView(seed: seed, url: artworkURL, hexColors: colors, cornerRadius: 14, showsNote: false,
+                        targetSize: max(geometry.size.width, geometry.size.height))
+        }
             .aspectRatio(1.7, contentMode: .fit)
             .overlay {
                 if artworkURL != nil {
@@ -58,14 +61,18 @@ struct MediaCard: View, Equatable {
 
     var body: some View {
         VStack(alignment: .leading, spacing: MediaCardMetrics.spacing) {
-            ArtworkView(
-                seed: seed,
-                url: url,
-                cornerRadius: MediaCardMetrics.artworkCornerRadius,
-                targetSize: artworkTargetSize
-            )
+            GeometryReader { geometry in
+                ArtworkView(
+                    seed: seed,
+                    url: url,
+                    cornerRadius: MediaCardMetrics.artworkCornerRadius,
+                    targetSize: min(artworkTargetSize, max(geometry.size.width, geometry.size.height)),
+                    placeholderTargetSize: artworkTargetSize
+                )
+            }
             .aspectRatio(1, contentMode: .fit)
             .frame(maxWidth: .infinity)
+            .musicArtworkSource()
             .shadow(color: .black.opacity(0.18), radius: 10, y: 6)
 
             if showsMetadata {
@@ -108,12 +115,13 @@ struct PlayableMediaCard<NavigationValue: Hashable>: View {
     var url: String? = nil
     var artworkTargetSize: CGFloat = 512
     var reservesFavoriteSpace = false
-    var favorite: Binding<Bool>? = nil
+    var favorite: (target: CatalogFavoriteStore.LocalTarget, value: Bool)? = nil
     var showsMetadata = true
     let navigationValue: NavigationValue?
     let playbackState: MediaCardPlaybackState
     let playbackAction: () -> Void
     var navigationAccessibilityLabel: String? = nil
+    var opensPlayerOnArtworkTap = false
 
     @State private var isHovering = false
     @FocusState private var isPlaybackFocused: Bool
@@ -128,7 +136,7 @@ struct PlayableMediaCard<NavigationValue: Hashable>: View {
         }
         .overlay(alignment: .bottomLeading) {
             if let favorite, showsMetadata {
-                MediaCardFavoriteMetadata(title: title, subtitle: subtitle, isFavorite: favorite, isHovering: isHovering)
+                MediaCardFavoriteMetadata(title: title, subtitle: subtitle, target: favorite.target, isFavorite: favorite.value, isHovering: isHovering)
                     .frame(height: MediaCardMetrics.metadataHeight, alignment: .topLeading)
             }
         }
@@ -139,22 +147,44 @@ struct PlayableMediaCard<NavigationValue: Hashable>: View {
     @ViewBuilder
     private var primaryControl: some View {
         if let navigationValue {
-            NavigationLink(value: navigationValue) {
-                card
-            }
+            navigationLink(navigationValue)
             .buttonStyle(.plain)
             .accessibilityLabel(navigationAccessibilityLabel ?? "查看\(title)")
             .accessibilityHint("打开详情")
         } else {
-            Button(action: playbackAction) {
-                card
+#if os(iOS)
+            if opensPlayerOnArtworkTap {
+                IOSNowPlayingArtworkButton(
+                    title: title,
+                    isCurrent: playbackState != .idle,
+                    play: playbackAction,
+                    matchesArtworkOnly: true
+                ) { card }
+            } else {
+                playbackPrimaryControl
             }
+#else
+            playbackPrimaryControl
+#endif
+        }
+    }
+
+    @ViewBuilder
+    private func navigationLink(_ value: NavigationValue) -> some View {
+        if let route = value as? Route {
+            MusicArtworkNavigationLink(value: route, matchesArtworkOnly: true) { card }
+        } else {
+            NavigationLink(value: value) { card }
+        }
+    }
+
+    private var playbackPrimaryControl: some View {
+        Button(action: playbackAction) { card }
             .buttonStyle(.plain)
             .accessibilityLabel(playbackAccessibilityLabel)
             .accessibilityValue(playbackAccessibilityValue)
             .accessibilityHint(playbackAccessibilityHint)
             .disabled(playbackState.isLoading)
-        }
     }
 
     private var card: some View {
@@ -247,6 +277,7 @@ struct PlayableMediaCard<NavigationValue: Hashable>: View {
 struct LibraryPlayableAlbumCard: View {
     let album: Album
     let subtitle: String
+    var playbackQueue: [Track]? = nil
 
     @Environment(PlayerController.self) private var player
     @Environment(\.modelContext) private var modelContext
@@ -257,8 +288,8 @@ struct LibraryPlayableAlbumCard: View {
             subtitle: subtitle,
             seed: albumArtworkSeed(album),
             url: album.pictureID,
-            favorite: album.identityRecord.map { record in
-                Binding(get: { record.isFavorite }, set: { record.isFavorite = $0 })
+            favorite: album.displayValue.map { record in
+                (target: .album(record.localID), value: record.isFavorite)
             },
             navigationValue: Route.album(album.localID),
             playbackState: playbackState,
@@ -287,7 +318,7 @@ struct LibraryPlayableAlbumCard: View {
             return
         }
 
-        let queue = album.orderedTracks
+        let queue = playbackQueue ?? album.orderedTracks
         guard let first = queue.first else { return }
         player.play(
             first,
@@ -315,7 +346,8 @@ struct LibraryPlayableTrackCard: View {
             url: track.coverURL,
             navigationValue: nil,
             playbackState: playbackState,
-            playbackAction: playbackAction
+            playbackAction: playbackAction,
+            opensPlayerOnArtworkTap: true
         )
     }
 

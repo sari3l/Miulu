@@ -8,6 +8,8 @@ sed -n '/^nonisolated struct CatalogPlaybackRequest:/,/^nonisolated struct Catal
 { echo 'import Foundation'; cat "$probe_dir/RequestBody.swift"; } > "$probe_dir/Requests.swift"
 xcrun swiftc -parse-as-library \
     "$project_root/elk/Models/MusicModels.swift" \
+    "$project_root/elk/Library/LibraryReadSnapshot.swift" \
+    "$project_root/elk/Models/LibraryIdentityAlias.swift" \
     "$project_root/elk/Models/MusicDisplayText.swift" \
     "$project_root/elk/Models/LocalLibraryRecords.swift" \
     "$probe_dir/Snapshots.swift" "$probe_dir/Requests.swift" \

@@ -44,13 +44,13 @@ actor RemoteArtworkCache {
     private static let maximumDiskFileCount = 1_200
 
     private let session: URLSession
-    private let cacheDirectory: URL
-    private let diskLocation: ElkCacheDisk.Location
+    private let disk: ArtworkDiskStore
     private let requestGate: ArtworkRequestGate
     private let memory = NSCache<NSURL, NSData>()
     private var inFlight: [URL: RemoteArtworkInFlight] = [:]
     private var failedUntil: [URL: Date] = [:]
-    private var generation = UUID()
+    private var generation: UUID
+    private var persistence: Task<Void, Never>?
 
     init(
         session: URLSession? = nil,
@@ -58,13 +58,16 @@ actor RemoteArtworkCache {
         maximumConcurrentRequests: Int = 4
     ) {
         self.session = session ?? Self.makeSession()
-        if let cacheDirectory {
-            self.cacheDirectory = cacheDirectory
-            self.diskLocation = .custom(cacheDirectory)
-        } else {
-            self.cacheDirectory = Self.defaultCacheDirectory()
-            self.diskLocation = .standard(.remoteArtwork)
-        }
+        let generation = UUID()
+        self.generation = generation
+        let directory = cacheDirectory ?? Self.defaultCacheDirectory()
+        self.disk = ArtworkDiskStore(
+            directory: directory,
+            location: cacheDirectory.map { .custom($0) } ?? .standard(.remoteArtwork),
+            maximumSize: Self.maximumDiskSize,
+            maximumCount: Self.maximumDiskFileCount,
+            generation: generation
+        )
         self.requestGate = ArtworkRequestGate(limit: maximumConcurrentRequests)
         memory.countLimit = 160
         memory.totalCostLimit = 160 * 1_024 * 1_024
@@ -84,12 +87,6 @@ actor RemoteArtworkCache {
         }
 
         let key = Self.cacheKey(for: url)
-        if let cached = loadDiskData(forKey: key) {
-            memory.setObject(cached as NSData, forKey: url as NSURL, cost: cached.count)
-            failedUntil[url] = nil
-            return cached
-        }
-
         if retryFailedRequest {
             failedUntil[url] = nil
         }
@@ -100,37 +97,44 @@ actor RemoteArtworkCache {
             failedUntil[url] = nil
         }
 
+        let consumerID = UUID()
         let pending: RemoteArtworkInFlight
-        if let existing = inFlight[url] {
+        if var existing = inFlight[url] {
+            existing.consumers.insert(consumerID)
+            inFlight[url] = existing
             pending = existing
         } else {
             let session = session
             let gate = requestGate
+            let disk = disk
+            let generation = generation
             let task = Task {
-                await gate.acquire()
-                do {
+                if let cached = await disk.data(
+                    forKey: key, generation: generation,
+                    validate: { Self.isValidImageData($0) }
+                ) {
                     try Task.checkCancellation()
-                    let downloaded = try await Self.downloadAndValidate(
-                        from: url,
-                        session: session
-                    )
-                    await gate.release()
-                    return downloaded
-                } catch {
-                    await gate.release()
-                    throw error
+                    return ArtworkDataResult(data: cached, needsPersistence: false)
                 }
+                let downloaded = try await gate.withPermit {
+                    try Task.checkCancellation()
+                    return try await Self.downloadAndValidate(from: url, session: session)
+                }
+                return ArtworkDataResult(data: downloaded, needsPersistence: true)
             }
             pending = RemoteArtworkInFlight(
-                id: UUID(),
-                generation: generation,
-                task: task
+                id: UUID(), generation: generation, task: task, consumers: [consumerID]
             )
             inFlight[url] = pending
         }
 
         do {
-            let downloaded = try await pending.task.value
+            let result = try await withTaskCancellationHandler {
+                try await pending.task.value
+            } onCancel: {
+                Task { await self.cancelConsumer(consumerID, pendingID: pending.id, for: url) }
+            }
+            let downloaded = result.data
             guard generation == pending.generation else {
                 throw CancellationError()
             }
@@ -142,14 +146,19 @@ actor RemoteArtworkCache {
                     forKey: url as NSURL,
                     cost: downloaded.count
                 )
-                persist(downloaded, forKey: key)
+                if result.needsPersistence {
+                    let disk = disk
+                    let previous = persistence
+                    persistence = Task(priority: .utility) {
+                        await previous?.value
+                        await disk.store(downloaded, forKey: key, generation: pending.generation)
+                    }
+                }
             }
             try Task.checkCancellation()
             return downloaded
         } catch is CancellationError {
-            if isCurrent(pending, for: url) {
-                inFlight[url] = nil
-            }
+            cancelConsumer(consumerID, pendingID: pending.id, for: url)
             throw CancellationError()
         } catch {
             if isCurrent(pending, for: url) {
@@ -160,20 +169,31 @@ actor RemoteArtworkCache {
         }
     }
 
-    func diskUsage() throws -> Int64 {
-        try ElkCacheDisk.usage(at: diskLocation)
+    private func cancelConsumer(_ consumerID: UUID, pendingID: UUID, for url: URL) {
+        guard var pending = inFlight[url], pending.id == pendingID else { return }
+        pending.consumers.remove(consumerID)
+        if pending.consumers.isEmpty {
+            inFlight[url] = nil
+            pending.task.cancel()
+        } else {
+            inFlight[url] = pending
+        }
     }
 
-    func clear() throws {
+    func diskUsage() async throws -> Int64 {
+        await persistence?.value
+        return try await disk.usage()
+    }
+
+    func clear() async throws {
         generation = UUID()
         let pending = Array(inFlight.values)
         inFlight.removeAll(keepingCapacity: false)
         failedUntil.removeAll(keepingCapacity: false)
         memory.removeAllObjects()
-        for request in pending {
-            request.task.cancel()
-        }
-        try ElkCacheDisk.removeContents(at: diskLocation)
+        persistence = nil
+        for request in pending { request.task.cancel() }
+        try await disk.clear(generation: generation)
     }
 
     func prefetch(_ urls: [URL], maxConcurrent: Int = 3) async {
@@ -207,83 +227,8 @@ actor RemoteArtworkCache {
         }
     }
 
-    private func loadDiskData(forKey key: String) -> Data? {
-        let fileURL = fileURL(forKey: key)
-        guard let data = try? Data(contentsOf: fileURL, options: .mappedIfSafe) else {
-            return nil
-        }
-        guard Self.isValidImageData(data) else {
-            try? FileManager.default.removeItem(at: fileURL)
-            return nil
-        }
-        try? FileManager.default.setAttributes(
-            [.modificationDate: Date.now],
-            ofItemAtPath: fileURL.path
-        )
-        return data
-    }
-
     private func isCurrent(_ pending: RemoteArtworkInFlight, for url: URL) -> Bool {
         generation == pending.generation && inFlight[url]?.id == pending.id
-    }
-
-    private func persist(_ data: Data, forKey key: String) {
-        do {
-            try FileManager.default.createDirectory(
-                at: cacheDirectory,
-                withIntermediateDirectories: true
-            )
-            try data.write(to: fileURL(forKey: key), options: .atomic)
-            pruneDiskCacheIfNeeded()
-        } catch {
-            // A valid cover still remains in memory when disk storage fails.
-        }
-    }
-
-    private func pruneDiskCacheIfNeeded() {
-        let resourceKeys: Set<URLResourceKey> = [
-            .isRegularFileKey,
-            .fileSizeKey,
-            .contentModificationDateKey,
-        ]
-        guard let urls = try? FileManager.default.contentsOfDirectory(
-            at: cacheDirectory,
-            includingPropertiesForKeys: Array(resourceKeys),
-            options: [.skipsHiddenFiles]
-        ) else { return }
-
-        let entries = urls.compactMap { url -> RemoteArtworkDiskEntry? in
-            guard let values = try? url.resourceValues(forKeys: resourceKeys),
-                  values.isRegularFile == true
-            else { return nil }
-            return RemoteArtworkDiskEntry(
-                url: url,
-                size: max(values.fileSize ?? 0, 0),
-                lastAccessedAt: values.contentModificationDate ?? .distantPast
-            )
-        }
-        var remainingSize = entries.reduce(0) { $0 + $1.size }
-        var remainingCount = entries.count
-        guard remainingSize > Self.maximumDiskSize
-                || remainingCount > Self.maximumDiskFileCount
-        else { return }
-
-        for entry in entries.sorted(by: { $0.lastAccessedAt < $1.lastAccessedAt }) {
-            guard remainingSize > Self.maximumDiskSize
-                    || remainingCount > Self.maximumDiskFileCount
-            else { break }
-            do {
-                try FileManager.default.removeItem(at: entry.url)
-                remainingSize -= entry.size
-                remainingCount -= 1
-            } catch {
-                continue
-            }
-        }
-    }
-
-    private func fileURL(forKey key: String) -> URL {
-        cacheDirectory.appendingPathComponent(key, isDirectory: false)
     }
 
     private static func downloadAndValidate(
@@ -296,10 +241,15 @@ actor RemoteArtworkCache {
         request.setValue("Elk/1.0", forHTTPHeaderField: "User-Agent")
 
         let data: Data
-        let response: URLResponse
         do {
-            (data, response) = try await session.data(for: request)
+            data = try await ArtworkDataLoader.data(for: request, session: session, maximumBytes: maximumDataSize) { http in
+                http.url.map(Self.isAllowed) == true && (200..<300).contains(http.statusCode)
+            }
             try Task.checkCancellation()
+        } catch ArtworkDataLoaderError.invalidResponse {
+            throw RemoteArtworkCacheError.invalidResponse
+        } catch ArtworkDataLoaderError.imageTooLarge {
+            throw RemoteArtworkCacheError.imageTooLarge
         } catch is CancellationError {
             throw CancellationError()
         } catch let error as URLError where error.code == .cancelled {
@@ -308,16 +258,6 @@ actor RemoteArtworkCache {
             throw RemoteArtworkCacheError.downloadFailed
         }
 
-        guard let http = response as? HTTPURLResponse,
-              let responseURL = http.url,
-              isAllowed(responseURL),
-              (200..<300).contains(http.statusCode)
-        else {
-            throw RemoteArtworkCacheError.invalidResponse
-        }
-        if response.expectedContentLength > Int64(maximumDataSize) {
-            throw RemoteArtworkCacheError.imageTooLarge
-        }
         guard !data.isEmpty else {
             throw RemoteArtworkCacheError.invalidImage
         }
@@ -330,14 +270,14 @@ actor RemoteArtworkCache {
         return data
     }
 
-    private static func isAllowed(_ url: URL) -> Bool {
+    nonisolated private static func isAllowed(_ url: URL) -> Bool {
         url.scheme?.lowercased() == "https"
             && url.host != nil
             && url.user == nil
             && url.password == nil
     }
 
-    private static func isValidImageData(_ data: Data) -> Bool {
+    nonisolated private static func isValidImageData(_ data: Data) -> Bool {
         guard !data.isEmpty,
               data.count <= maximumDataSize,
               let source = CGImageSourceCreateWithData(data as CFData, nil),
@@ -360,7 +300,7 @@ actor RemoteArtworkCache {
         return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) != nil
     }
 
-    private static func positiveInteger(_ value: Any?) -> Int? {
+    nonisolated private static func positiveInteger(_ value: Any?) -> Int? {
         if let number = value as? NSNumber {
             let result = number.intValue
             return result > 0 ? result : nil
@@ -395,42 +335,9 @@ actor RemoteArtworkCache {
     }
 }
 
-private actor ArtworkRequestGate {
-    private let limit: Int
-    private var activeCount = 0
-    private var waiters: [CheckedContinuation<Void, Never>] = []
-
-    init(limit: Int) {
-        self.limit = max(1, limit)
-    }
-
-    func acquire() async {
-        if activeCount < limit {
-            activeCount += 1
-            return
-        }
-        await withCheckedContinuation { continuation in
-            waiters.append(continuation)
-        }
-    }
-
-    func release() {
-        if waiters.isEmpty {
-            activeCount = max(0, activeCount - 1)
-        } else {
-            waiters.removeFirst().resume()
-        }
-    }
-}
-
-nonisolated private struct RemoteArtworkDiskEntry {
-    let url: URL
-    let size: Int
-    let lastAccessedAt: Date
-}
-
 nonisolated private struct RemoteArtworkInFlight: Sendable {
     let id: UUID
     let generation: UUID
-    let task: Task<Data, Error>
+    let task: Task<ArtworkDataResult, Error>
+    var consumers: Set<UUID>
 }

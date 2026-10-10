@@ -27,7 +27,10 @@ nonisolated struct ElkWidgetItem: Codable, Equatable, Identifiable, Sendable {
 
 nonisolated enum ElkWidgetPlayback: Codable, Equatable, Sendable {
     /// Encoded MusicTrackSnapshot values; decoded only by the containing app.
-    case tracks(Data, localIDs: [UUID])
+    /// nil array identifies older snapshots. In a new snapshot, a nil element
+    /// is an explicitly transient catalog result; a UUID is a durable identity
+    /// and must resolve through the library's persisted aliases.
+    case tracks(Data, localIDs: [UUID], durableIDs: [UUID?]? = nil)
     case localPlaylist(UUID)
     case localAlbum(UUID)
     case remotePlaylist(source: String, providerID: String)
@@ -136,6 +139,7 @@ nonisolated enum ElkWidgetKind {
 /// fallback that appears to work only in one process.
 nonisolated struct ElkWidgetSnapshotStore: Sendable {
     static let appGroup = "group.app.eonsen.elk"
+    static let maximumSnapshotBytes = 2_000_000
     let directory: URL?
 
     init(directory: URL? = FileManager.default.containerURL(
@@ -146,7 +150,12 @@ nonisolated struct ElkWidgetSnapshotStore: Sendable {
 
     func read() -> ElkWidgetSnapshot {
         guard let url = directory?.appendingPathComponent("snapshot.json"),
-              let data = try? Data(contentsOf: url), data.count <= 2_000_000,
+              let file = try? FileHandle(forReadingFrom: url) else { return ElkWidgetSnapshot() }
+        defer { try? file.close() }
+        // Bound the read itself: an old/corrupt huge file must not first be
+        // allocated in full before its size can be rejected.
+        guard let data = try? file.read(upToCount: Self.maximumSnapshotBytes + 1),
+              data.count <= Self.maximumSnapshotBytes,
               let snapshot = try? JSONDecoder().decode(ElkWidgetSnapshot.self, from: data),
               snapshot.version == ElkWidgetSnapshot.currentVersion else { return ElkWidgetSnapshot() }
         return snapshot
@@ -156,7 +165,7 @@ nonisolated struct ElkWidgetSnapshotStore: Sendable {
         guard let directory else { throw CocoaError(.fileNoSuchFile) }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let data = try JSONEncoder().encode(snapshot)
-        guard data.count <= 2_000_000 else { throw CocoaError(.fileWriteOutOfSpace) }
+        guard data.count <= Self.maximumSnapshotBytes else { throw CocoaError(.fileWriteOutOfSpace) }
         let url = directory.appendingPathComponent("snapshot.json")
         try data.write(to: url, options: .atomic)
         #if os(iOS)

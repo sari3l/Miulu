@@ -4,6 +4,7 @@ import SwiftUI
 struct IOSNowPlayingView: View {
     let contentInsets: EdgeInsets
     let onNavigate: (Route) -> Void
+    let onClose: () -> Void
     let onDismissDragChanged: (CGSize) -> Void
     let onDismissDragEnded: (CGSize) -> Void
     @Environment(PlayerController.self) private var player
@@ -42,6 +43,8 @@ struct IOSNowPlayingView: View {
         .onDisappear { chrome.stop() }
         .accessibilityAction(named: "显示播放控制") { chrome.wake() }
         .accessibilityAction(.escape, close)
+        .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(.isModal)
     }
 
     private var playerContent: some View {
@@ -61,6 +64,23 @@ struct IOSNowPlayingView: View {
             .onChange(of: geometry.size) { _, _ in chrome.wake() }
         }
         .contentShape(Rectangle())
+        .overlayPreferenceValue(IOSPlayerArtworkAnchorKey.self) { anchors in
+            GeometryReader { geometry in
+                let compact = panel != nil && !usesLandscapeLayout(in: geometry.size)
+                let frame = anchors[compact ? .header : .full].map { geometry[$0] } ?? .zero
+                // One image remains mounted as the layout switches between
+                // cover and queue/lyrics. Only its destination geometry changes.
+                playerArtwork
+                    .frame(width: frame.width, height: frame.height)
+                    .shadow(color: .black.opacity(compact ? 0 : 0.25), radius: compact ? 0 : 18, y: compact ? 0 : 10)
+                    .position(x: frame.midX, y: frame.midY)
+                    // Animate panel changes only. Anchor coordinates can update
+                    // during a page drag and must not lag behind the finger.
+                    .animation(reduceMotion ? nil : .spring(duration: 0.4, bounce: 0), value: panel)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
         .clipped()
     }
 
@@ -69,20 +89,29 @@ struct IOSNowPlayingView: View {
             Capsule()
                 .fill(.white.opacity(0.4))
                 .frame(width: 48, height: 5)
-                .frame(width: 76, height: 36)
+                .frame(maxWidth: .infinity)
+                .frame(height: 44)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel("收起播放器")
         .accessibilityHint("也可以向下拖动收起")
-        .frame(maxWidth: .infinity)
+        .accessibilityIdentifier("nowPlayingDismissHandle")
         .highPriorityGesture(
-            // The player moves during the gesture. Measuring in its local space
-            // feeds that movement back into translation and makes the view jitter.
             DragGesture(minimumDistance: 3, coordinateSpace: .global)
-                .onChanged { value in onDismissDragChanged(value.translation) }
-                .onEnded { value in onDismissDragEnded(value.predictedEndTranslation) }
+                .onChanged { value in
+                    chrome.setInteracting(.touch, active: true, revealsControls: false)
+                    onDismissDragChanged(value.translation)
+                }
+                .onEnded { value in
+                    chrome.setInteracting(.touch, active: false, revealsControls: false)
+                    onDismissDragEnded(value.predictedEndTranslation)
+                }
         )
+    }
+
+    private func usesLandscapeLayout(in size: CGSize) -> Bool {
+        size.width > size.height && !dynamicTypeSize.isAccessibilitySize
     }
 
     @ViewBuilder
@@ -110,19 +139,20 @@ struct IOSNowPlayingView: View {
                 }
             }
         } else {
-            ViewThatFits(in: .vertical) {
-                VStack(spacing: 20) {
-                    artwork
-                        .frame(minHeight: 160, maxHeight: .infinity)
-                    trackHeader(showsArtwork: false)
-                    fullControls
-                }
+            if dynamicTypeSize.isAccessibilitySize || availableHeight < 600 {
                 ScrollView {
                     VStack(spacing: 20) {
                         artwork.frame(height: max(200, availableHeight * 0.38))
                         trackHeader(showsArtwork: false)
                         fullControls
                     }
+                }
+            } else {
+                VStack(spacing: 20) {
+                    artwork
+                        .frame(minHeight: 160, maxHeight: .infinity)
+                    trackHeader(showsArtwork: false)
+                    fullControls
                 }
             }
         }
@@ -172,18 +202,11 @@ struct IOSNowPlayingView: View {
     private var artwork: some View {
         GeometryReader { geometry in
             let side = max(0, min(geometry.size.width, geometry.size.height, 460))
-            ArtworkView(
-                seed: player.currentTrack?.coverSeed ?? "elk",
-                url: player.currentTrack?.coverURL,
-                cornerRadius: 12,
-                showsNote: player.currentTrack == nil,
-                targetSize: side
-            )
-            .frame(width: side, height: side)
-            .scaleEffect(player.isPlaying || panel != nil ? 1 : 0.9)
-            .shadow(color: .black.opacity(0.25), radius: 18, y: 10)
-            .animation(reduceMotion ? nil : .spring(duration: 0.4), value: player.isPlaying)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            Color.clear
+                .frame(width: side, height: side)
+                .scaleEffect(player.isPlaying || panel != nil ? 1 : 0.9)
+                .anchorPreference(key: IOSPlayerArtworkAnchorKey.self, value: .bounds) { [.full: $0] }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .accessibilityHidden(true)
     }
@@ -191,14 +214,10 @@ struct IOSNowPlayingView: View {
     private func trackHeader(showsArtwork: Bool) -> some View {
         HStack(spacing: 14) {
             if showsArtwork {
-                ArtworkView(
-                    seed: player.currentTrack?.coverSeed ?? "elk",
-                    url: player.currentTrack?.coverURL,
-                    cornerRadius: 8,
-                    targetSize: 64
-                )
-                .frame(width: 64, height: 64)
-                .accessibilityHidden(true)
+                Color.clear
+                    .frame(width: 64, height: 64)
+                    .anchorPreference(key: IOSPlayerArtworkAnchorKey.self, value: .bounds) { [.header: $0] }
+                    .accessibilityHidden(true)
             }
             VStack(alignment: .leading, spacing: 3) {
                 Text(MusicDisplayText.simplified(player.currentTrack?.name ?? "未在播放"))
@@ -222,6 +241,12 @@ struct IOSNowPlayingView: View {
         }
     }
 
+    private var playerArtwork: some View {
+        ArtworkView(seed: player.currentTrack?.coverSeed ?? "elk",
+                    url: player.currentTrack?.coverURL, cornerRadius: 12,
+                    showsNote: player.currentTrack == nil, targetSize: 460)
+    }
+
     private var fullControls: some View {
         VStack(spacing: 12) {
             IOSPlaybackProgressControls(onEditingChanged: editingChanged)
@@ -232,24 +257,22 @@ struct IOSNowPlayingView: View {
     }
 
     private var panelControls: some View {
-        HStack {
+        HStack(spacing: 0) {
             panelButton(.lyrics, title: "歌词", symbol: "quote.bubble")
-            Spacer()
             AirPlayRoutePicker { presented in
                 chrome.setInteracting(.routePicker, active: presented)
             }
-            .frame(width: 44, height: 44)
+            .frame(maxWidth: .infinity)
+            .frame(height: 52)
             .accessibilityLabel("音频输出与 AirPlay")
-            Spacer()
             panelButton(.queue, title: "播放队列", symbol: "list.bullet")
         }
-        .padding(.horizontal, 24)
     }
 
     private func panelButton(_ selection: PlayerInspector, title: String, symbol: String) -> some View {
         Button {
             chrome.wake()
-            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
+            withAnimation(reduceMotion ? nil : .spring(duration: 0.4, bounce: 0)) {
                 if selection == .lyrics { player.toggleNowPlayingLyrics() }
                 else { player.toggleNowPlayingQueue() }
             }
@@ -258,6 +281,9 @@ struct IOSNowPlayingView: View {
                 .font(.title3)
                 .frame(width: 44, height: 44)
                 .background(panel == selection ? .white.opacity(0.18) : .clear, in: .circle)
+                .frame(maxWidth: .infinity)
+                .frame(height: 52)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(panel == selection ? "显示专辑封面" : "显示\(title)")
@@ -278,7 +304,21 @@ struct IOSNowPlayingView: View {
 
     private func close() {
         chrome.stop()
-        player.dismissNowPlaying()
+        onClose()
+    }
+}
+
+private enum IOSPlayerArtworkPlacement: Hashable {
+    case full
+    case header
+}
+
+private struct IOSPlayerArtworkAnchorKey: PreferenceKey {
+    static var defaultValue: [IOSPlayerArtworkPlacement: Anchor<CGRect>] { [:] }
+
+    static func reduce(value: inout [IOSPlayerArtworkPlacement: Anchor<CGRect>],
+                       nextValue: () -> [IOSPlayerArtworkPlacement: Anchor<CGRect>]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, next in next })
     }
 }
 #endif

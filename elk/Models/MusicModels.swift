@@ -87,12 +87,12 @@ nonisolated enum PlaylistKind: String, Codable, CaseIterable, Sendable {
     case recentlyPlayed
 }
 
-enum PlaylistOwnership: String, Codable, CaseIterable, Sendable {
+nonisolated enum PlaylistOwnership: String, Codable, CaseIterable, Sendable {
     case local
     case account
 }
 
-enum ElkSchema {
+nonisolated enum ElkSchema {
     static let models: [any PersistentModel.Type] = [
         Artist.self,
         Album.self,
@@ -103,13 +103,17 @@ enum ElkSchema {
         LocalTrackRecord.self,
         LocalAlbumRecord.self,
         LocalArtistRecord.self,
+        LibraryIdentityAlias.self,
     ]
 }
 
 @Model
-final class Artist {
+nonisolated final class Artist {
+    /// Read-store projections contain values only; they never retain a database entity.
+    @Transient var displayValue: LibraryArtistValue?
     @Transient var entityRecord: LocalArtistRecord?
-    var identityRecord: LocalArtistRecord? { entityRecord ?? localRecord }
+    var identityRecord: LocalArtistRecord? { displayValue == nil ? entityRecord ?? localRecord : nil }
+    var canonicalID: UUID? { displayValue?.localID ?? identityRecord?.localID }
     var localRecord: LocalArtistRecord?
     @Attribute(.unique) var localID: UUID
     var sourceRaw: String
@@ -134,7 +138,8 @@ final class Artist {
     /// Resolves artwork for older QQ Music artists that were persisted before
     /// singer artwork URLs were included in catalog snapshots.
     var artworkURL: String? {
-        if let artworkURL = identityRecord?.artworkURL { return artworkURL }
+        if let artworkURL = displayValue?.artworkURL { return artworkURL }
+        if displayValue == nil, let artworkURL = identityRecord?.artworkURL { return artworkURL }
         if let pictureID = pictureID?.trimmingCharacters(in: .whitespacesAndNewlines),
            !pictureID.isEmpty {
             return pictureID
@@ -177,9 +182,12 @@ final class Artist {
 }
 
 @Model
-final class Album {
+nonisolated final class Album {
+    /// Read-store projections contain values only; they never retain a database entity.
+    @Transient var displayValue: LibraryAlbumValue?
     @Transient var entityRecord: LocalAlbumRecord?
-    var identityRecord: LocalAlbumRecord? { entityRecord ?? localRecord }
+    var identityRecord: LocalAlbumRecord? { displayValue == nil ? entityRecord ?? localRecord : nil }
+    var canonicalID: UUID? { displayValue?.localID ?? identityRecord?.localID }
     var localRecord: LocalAlbumRecord?
     @Attribute(.unique) var localID: UUID
     var sourceRaw: String
@@ -240,9 +248,12 @@ final class Album {
 }
 
 @Model
-final class Track {
+nonisolated final class Track {
+    /// Read-store projections contain values only; they never retain a database entity.
+    @Transient var displayValue: LibraryTrackValue?
     @Transient var entityRecord: LocalTrackRecord?
-    var identityRecord: LocalTrackRecord? { entityRecord ?? localRecord }
+    var identityRecord: LocalTrackRecord? { displayValue == nil ? entityRecord ?? localRecord : nil }
+    var canonicalID: UUID? { displayValue?.localID ?? identityRecord?.localID }
     /// Delta marker makes interrupted or repeated legacy migration idempotent.
     var migratedPlayCount: Int = 0
     /// Session-only catalogue metadata for unplayed queue entries. Never stored
@@ -289,6 +300,7 @@ final class Track {
     /// original provider payload or the playback route.
     var displayDuration: TimeInterval {
         if duration.isFinite && duration > 0 { return duration }
+        if let displayValue { return displayValue.providerReferences.first { $0.duration.isFinite && $0.duration > 0 }?.duration ?? 0 }
         if let known = identityRecord?.variants.first(where: { $0.duration.isFinite && $0.duration > 0 }) {
             return known.duration
         }
@@ -299,6 +311,9 @@ final class Track {
     }
 
     var recordingSources: [CatalogSource] {
+        if let displayValue {
+            return CatalogSourcePriority.ordered(Array(Set(displayValue.providerReferences.map { $0.id.source })).sorted { $0.rawValue < $1.rawValue }, by: { $0 })
+        }
         if let record = entityRecord {
             return CatalogSourcePriority.ordered(Array(Set(record.providerReferences.map { $0.id.source })).sorted { $0.rawValue < $1.rawValue }, by: { $0 })
         }
@@ -311,6 +326,7 @@ final class Track {
     }
 
     var isFavorite: Bool {
+        if let displayValue { return displayValue.isFavorite }
         if let record = entityRecord { return record.isFavorite }
         return (localRecord?.variants ?? [self]).contains { variant in
             variant.playlistEntries.contains {
@@ -327,7 +343,10 @@ final class Track {
     }
 
     var coverSeed: String { album?.name ?? name }
-    var coverURL: String? { identityRecord?.artworkURL ?? pictureID ?? album?.identityRecord?.artworkURL ?? album?.pictureID }
+    var coverURL: String? {
+        if let displayValue { return displayValue.artworkURL ?? pictureID ?? album?.displayValue?.artworkURL ?? album?.pictureID }
+        return identityRecord?.artworkURL ?? pictureID ?? album?.identityRecord?.artworkURL ?? album?.pictureID
+    }
 
     init(
         localID: UUID = UUID(),
@@ -383,7 +402,7 @@ final class Track {
 }
 
 @Model
-final class Playlist {
+nonisolated final class Playlist {
     @Attribute(.unique) var localID: UUID
     var sourceRaw: String
     var providerID: String
@@ -480,7 +499,7 @@ final class Playlist {
 }
 
 @Model
-final class PlaylistEntry {
+nonisolated final class PlaylistEntry {
     var record: LocalTrackRecord?
     /// Remote playlist mutations retain the exact provider endpoint, separately
     /// from the entity used for membership and playback.
@@ -518,9 +537,43 @@ final class PlaylistEntry {
     }
 
     var resolvedTrack: Track? {
+        resolvedTrack(isInLibrary: nil)
+    }
+
+    /// Membership checks must not instantiate a track/album/artist graph.
+    var resolvedLibraryIdentity: String? {
+        if let record, !record.title.isEmpty || track == nil { return record.localID.uuidString }
+        return track?.identityRecord?.localID.uuidString ?? track?.sourceIdentity
+    }
+
+    var resolvedProviderReference: CatalogTrackReference? {
+        if let record, !record.title.isEmpty || track == nil {
+            return providerReferenceData.flatMap { try? JSONDecoder().decode(CatalogTrackReference.self, from: $0) }
+                ?? record.providerReferences.first
+        }
+        return track?.providerReference
+    }
+
+    var resolvedSourceIdentity: String? {
+        if let reference = resolvedProviderReference { return "\(reference.id.source.rawValue):\(reference.playbackID)" }
+        if let record, !record.title.isEmpty || track == nil { return "mock:" }
+        return track?.sourceIdentity
+    }
+
+    /// Cover-only surfaces must not materialize the complete track/artist graph.
+    var resolvedArtworkURL: String? {
+        if let record, !record.title.isEmpty || track == nil {
+            return record.artworkURL ?? record.album?.artworkURL
+        }
+        return track?.coverURL
+    }
+
+    /// Callers already scoped to saved library membership can avoid observing
+    /// all of the record's entries, including unrelated recent-playback events.
+    func resolvedTrack(isInLibrary: Bool?) -> Track? {
         guard let record, !record.title.isEmpty || track == nil else { return track }
         let reference = providerReferenceData.flatMap { try? JSONDecoder().decode(CatalogTrackReference.self, from: $0) }
-        return record.projection(reference: reference)
+        return record.projection(reference: reference, isInLibrary: isInLibrary)
     }
 
     func bind(_ value: Track) {
@@ -531,7 +584,7 @@ final class PlaylistEntry {
 }
 
 @Model
-final class Genre {
+nonisolated final class Genre {
     @Attribute(.unique) var localID: UUID
     var name: String
     var artworkSeed: String
@@ -557,7 +610,7 @@ final class Genre {
     }
 }
 
-struct ColorHex: Hashable {
+nonisolated struct ColorHex: Hashable, Sendable {
     var hex: String
     init(_ hex: String) { self.hex = hex.trimmingCharacters(in: .whitespacesAndNewlines) }
 }

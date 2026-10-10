@@ -1,17 +1,16 @@
-nonisolated enum PlaybackPreferences {
-    static let autoAdvanceAfterUnlockFailureStorageKey =
-        "elk.playback.autoAdvanceAfterUnlockFailure.v1"
-    static let autoAdvanceAfterUnlockFailureDefault = false
-}
+/// A recording is exhausted only after every available playback route fails.
+/// Device audio failures and an explicit pause must keep the current selection.
+nonisolated enum PlaybackFailurePolicy {
+    enum Reason: Sendable {
+        case sourcesExhausted
+        case audioSession
+    }
 
-/// Pure policy for deciding whether an unlock playback failure should advance
-/// within the current queue.
-nonisolated enum UnlockFailurePlaybackPolicy {
     static func shouldAutoAdvance(
-        isEnabled: Bool,
-        failedRoute: PlaybackRoute?
+        isPlaying: Bool,
+        reason: Reason
     ) -> Bool {
-        isEnabled && failedRoute == .unlock
+        isPlaying && reason == .sourcesExhausted
     }
 
     /// Returns only the following queue index. Reaching the end never wraps.

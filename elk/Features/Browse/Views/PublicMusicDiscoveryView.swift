@@ -14,32 +14,52 @@ struct PublicMusicDiscoveryView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 30) {
-            ForEach(sections, id: \.self) { kind in
-                if !discovery.sources(for: kind).isEmpty {
-                    VStack(alignment: .leading, spacing: 14) {
-                        Text(kind == .playlists ? playlistTitle : kind.title)
-                            .font(.title2.bold())
-                            .padding(.horizontal, 20)
-                        feedStatus(for: kind)
-                        switch kind {
-                        case .playlists:
-                            playlistShelf
-                        case .newReleases:
-                            let tracks = interleaved(discovery.sources.map {
-                                discovery.state(for: MusicDiscoveryRequest(source: $0, kind: kind)).feed.tracks
-                            })
-                            if !tracks.isEmpty { DiscoveryTrackShelf(tracks: tracks) }
-                        case .newAlbums:
-                            albumShelf
-                        }
-                    }
+        shelves
+            .catalogLibraryMetadata()
+            .task(id: requests) {
+                await withTaskGroup(of: Void.self) { group in
+                    for request in requests { group.addTask { await discovery.load(request) } }
                 }
             }
+    }
+
+    private var shelves: some View {
+        VStack(alignment: .leading, spacing: 30) { feedSections }
+    }
+
+    private var feedSections: some View {
+        ForEach(sections, id: \.self) { kind in
+            if !discovery.sources(for: kind).isEmpty {
+                DiscoveryFeedSection(kind: kind, playlistTitle: playlistTitle, playlistLimit: playlistLimit)
+            }
         }
-        .task(id: requests) {
-            await withTaskGroup(of: Void.self) { group in
-                for request in requests { group.addTask { await discovery.load(request) } }
+    }
+}
+
+/// Each shelf observes its own feed, so a different source/theme finishing
+/// does not rebuild this screen's parent or unrelated shelves.
+private struct DiscoveryFeedSection: View {
+    let kind: MusicDiscoveryFeedKind
+    let playlistTitle: String
+    let playlistLimit: Int
+    @Environment(MusicDiscoveryStore.self) private var discovery
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(kind == .playlists ? playlistTitle : kind.title)
+                .font(.title2.bold())
+                .padding(.horizontal, 20)
+            feedStatus(for: kind)
+            switch kind {
+            case .playlists:
+                playlistShelf
+            case .newReleases:
+                let tracks = interleaved(discovery.sources.map {
+                    discovery.state(for: MusicDiscoveryRequest(source: $0, kind: kind)).feed.tracks
+                })
+                if !tracks.isEmpty { DiscoveryTrackShelf(tracks: tracks) }
+            case .newAlbums:
+                albumShelf
             }
         }
     }
@@ -51,11 +71,14 @@ struct PublicMusicDiscoveryView: View {
         return ScrollView(.horizontal, showsIndicators: false) {
             LazyHStack(alignment: .top, spacing: 16) {
                 ForEach(playlists) { playlist in
-                    NavigationLink(value: Route.searchPlaylist(playlist)) {
+                    MusicArtworkNavigationLink(value: Route.searchPlaylist(playlist), matchesArtworkOnly: true) {
                         VStack(alignment: .leading, spacing: 8) {
-                            ArtworkView(seed: playlist.id, url: playlist.artworkURL, cornerRadius: 14,
-                                        showsNote: false, targetSize: 680)
+                            GeometryReader { geometry in
+                                ArtworkView(seed: playlist.id, url: playlist.artworkURL, cornerRadius: 14,
+                                            showsNote: false, targetSize: max(geometry.size.width, geometry.size.height))
+                            }
                                 .aspectRatio(1, contentMode: .fit)
+                                .musicArtworkSource()
                             Text(MusicDisplayText.simplified(playlist.title))
                                 .font(.headline).lineLimit(2, reservesSpace: true)
                             Text(playlist.source.displayName)
@@ -81,11 +104,14 @@ struct PublicMusicDiscoveryView: View {
         return ScrollView(.horizontal, showsIndicators: false) {
             LazyHStack(alignment: .top, spacing: 16) {
                 ForEach(albums) { album in
-                    NavigationLink(value: Route.catalogAlbum(album)) {
+                    MusicArtworkNavigationLink(value: Route.catalogAlbum(album), matchesArtworkOnly: true) {
                         VStack(alignment: .leading, spacing: 6) {
-                            ArtworkView(seed: album.providerID, url: album.artworkURL, cornerRadius: 10,
-                                        showsNote: false, targetSize: 440)
+                            GeometryReader { geometry in
+                                ArtworkView(seed: album.providerID, url: album.artworkURL, cornerRadius: 10,
+                                            showsNote: false, targetSize: max(geometry.size.width, geometry.size.height))
+                            }
                                 .aspectRatio(1, contentMode: .fit)
+                                .musicArtworkSource()
                             Text(MusicDisplayText.simplified(album.title)).font(.headline).lineLimit(1)
                             Text(MusicDisplayText.simplified(album.artistNames.joined(separator: " / ")))
                                 .font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
@@ -105,28 +131,34 @@ struct PublicMusicDiscoveryView: View {
 
     @ViewBuilder
     private func feedStatus(for kind: MusicDiscoveryFeedKind) -> some View {
-        ForEach(discovery.sources(for: kind), id: \.self) { source in
-            let request = MusicDiscoveryRequest(source: source, kind: kind)
-            let state = discovery.state(for: request)
-            if state.isLoading && state.feed.isEmpty {
-                ProgressView("正在加载\(source.displayName)…")
-                    .font(.subheadline).padding(.horizontal, 20).padding(.vertical, 16)
-            } else if let error = state.errorMessage {
-                HStack(alignment: .top, spacing: 12) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("\(source.displayName)加载失败").font(.subheadline.weight(.medium))
-                        Text(error).font(.caption).foregroundStyle(.secondary)
+        switch discovery.sectionStatus(for: kind) {
+        case .content:
+            EmptyView()
+        case .loading:
+            ProgressView("正在加载…")
+                .font(.subheadline).padding(.horizontal, 20).padding(.vertical, 16)
+        case .unavailable:
+            HStack(alignment: .top, spacing: 12) {
+                Text("暂时无法加载，请稍后重试")
+                    .font(.subheadline).foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+                Button("重试") {
+                    Task {
+                        await withTaskGroup(of: Void.self) { group in
+                            for source in discovery.sources(for: kind) {
+                                group.addTask {
+                                    await discovery.load(.init(source: source, kind: kind), forceRefresh: true)
+                                }
+                            }
+                        }
                     }
-                    Spacer(minLength: 0)
-                    Button("重试") { Task { await discovery.load(request, forceRefresh: true) } }
-                        .disabled(state.isLoading)
-                        .accessibilityLabel("重试\(source.displayName)\(kind.title)")
                 }
-                .padding(.horizontal, 20)
-            } else if state.loadedAt != nil && state.feed.isEmpty {
-                Text("\(source.displayName)暂未提供内容")
-                    .font(.subheadline).foregroundStyle(.secondary).padding(.horizontal, 20)
+                .accessibilityLabel("重试\(kind.title)")
             }
+            .padding(.horizontal, 20)
+        case .empty:
+            Text("暂未提供内容")
+                .font(.subheadline).foregroundStyle(.secondary).padding(.horizontal, 20)
         }
     }
 

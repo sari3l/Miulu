@@ -66,13 +66,14 @@ struct CatalogPlayableAlbumCard: View {
             return
         }
 
-        Task { await playAlbum() }
+        guard !isLoadingPlayback else { return }
+        isLoadingPlayback = true
+        let intent = player.beginPlaybackIntent()
+        Task { await playAlbum(intent: intent) }
     }
 
     @MainActor
-    private func playAlbum() async {
-        guard !isLoadingPlayback else { return }
-        isLoadingPlayback = true
+    private func playAlbum(intent: PlaybackIntent) async {
         defer { isLoadingPlayback = false }
 
         let snapshots: [MusicTrackSnapshot]
@@ -85,10 +86,12 @@ struct CatalogPlayableAlbumCard: View {
         } catch is CancellationError {
             return
         } catch {
+            guard player.isCurrentPlaybackIntent(intent), !Task.isCancelled else { return }
             present(error)
             return
         }
 
+        guard player.isCurrentPlaybackIntent(intent), !Task.isCancelled else { return }
         guard !snapshots.isEmpty else {
             errorMessage = "当前音乐服务没有返回这张专辑的歌曲。"
             isShowingError = true
@@ -96,7 +99,7 @@ struct CatalogPlayableAlbumCard: View {
         }
 
         player.playCatalog(snapshots[0], in: snapshots, context: modelContext,
-                           originCatalogAlbumID: album.id, originTitle: album.title)
+                           originCatalogAlbumID: album.id, originTitle: album.title, playbackIntent: intent)
     }
 
     private func present(_ error: Error) {

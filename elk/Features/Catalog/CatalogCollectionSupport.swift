@@ -1,6 +1,6 @@
 import Foundation
 
-enum CatalogCollectionSupport {
+nonisolated enum CatalogCollectionSupport {
     static func normalized(_ value: String) -> String {
         MusicDisplayText.normalized(value)
     }

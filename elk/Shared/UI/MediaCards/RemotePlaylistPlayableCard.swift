@@ -8,7 +8,7 @@ private enum RemotePlaylistPlaybackPhase: Equatable {
 
 struct RemotePlaylistPlayableCard: View {
     let playlist: MusicPlaylistSnapshot
-    let playPlaylist: (MusicPlaylistSnapshot) async throws -> Void
+    let playPlaylist: (MusicPlaylistSnapshot, PlaybackIntent) async throws -> Void
 
     @Environment(PlayerController.self) private var player
     @State private var phase: RemotePlaylistPlaybackPhase = .idle
@@ -65,13 +65,18 @@ struct RemotePlaylistPlayableCard: View {
         }
 
         phase = .loading
+        let intent = player.beginPlaybackIntent()
         Task {
             do {
-                try await playPlaylist(playlist)
+                try await playPlaylist(playlist, intent)
                 phase = .idle
             } catch is CancellationError {
                 phase = .idle
             } catch {
+                guard player.isCurrentPlaybackIntent(intent), !Task.isCancelled else {
+                    phase = .idle
+                    return
+                }
                 phase = .failed(error.localizedDescription)
             }
         }

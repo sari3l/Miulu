@@ -11,9 +11,11 @@ struct CatalogFavoriteButton: View {
     @Environment(\.appTheme) private var appTheme
     @Environment(\.modelContext) private var context
     @Environment(\.catalogLibraryMetadata) private var metadata
-    @Query private var artists: [LocalArtistRecord]
-    @Query private var albums: [LocalAlbumRecord]
+    @LibraryRead private var libraryRead: LibraryReadSnapshot
+    private var artists: [LibraryArtistValue] { libraryRead.artists }
+    private var albums: [LibraryAlbumValue] { libraryRead.albums }
     @State private var errorMessage: String?
+    @State private var operationID: UUID?
 
     init(target: Target, tracks: [MusicTrackSnapshot] = []) {
         self.target = target
@@ -25,16 +27,17 @@ struct CatalogFavoriteButton: View {
             switch target {
             case .artist(let snapshot):
                 if let record = artists.first(where: { !Set($0.providerIDs).isDisjoint(with: snapshot.providerIDs) }) {
-                    @Bindable var record = record
-                    LibraryFavoriteButton(isFavorite: $record.isFavorite, name: MusicDisplayText.simplified(snapshot.name), usesToolbarStyle: true)
+                    LibraryFavoriteButton(target: .artist(record.localID), isFavorite: record.isFavorite, name: MusicDisplayText.simplified(snapshot.name), usesToolbarStyle: true)
                 } else { pendingButton }
             case .album(let snapshot):
                 if let record = albums.first(where: { !Set($0.providerIDs).isDisjoint(with: snapshot.providerIDs) }) {
-                    @Bindable var record = record
-                    LibraryFavoriteButton(isFavorite: $record.isFavorite, name: MusicDisplayText.simplified(snapshot.title), usesToolbarStyle: true)
+                    LibraryFavoriteButton(target: .album(record.localID), isFavorite: record.isFavorite, name: MusicDisplayText.simplified(snapshot.title), usesToolbarStyle: true)
                 } else { pendingButton }
             }
         }
+        .onChange(of: target) { retirePresentation() }
+        .onChange(of: ObjectIdentifier(context)) { retirePresentation() }
+        .onDisappear { retirePresentation() }
         .alert("收藏状态加载失败", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
             Button("重试", action: prepare)
             Button("取消", role: .cancel) { errorMessage = nil }
@@ -47,6 +50,7 @@ struct CatalogFavoriteButton: View {
                 .labelStyle(.iconOnly)
                 .foregroundStyle(isFavorite ? appTheme.accentForeground : Color.primary)
         }
+        .disabled(operationID != nil)
     }
 
     private var isFavorite: Bool {
@@ -57,13 +61,31 @@ struct CatalogFavoriteButton: View {
     }
 
     private func prepare() {
-        do {
-            switch target {
-            case .artist(let artist): try CatalogFavoriteStore.artist(artist, in: context).identityRecord?.isFavorite.toggle()
-            case .album(let album): try CatalogFavoriteStore.album(album, in: context).identityRecord?.isFavorite.toggle()
+        guard operationID == nil else { return }
+        let id = UUID()
+        let requestedTarget = target
+        let requestedContext = context
+        let desired = !isFavorite
+        operationID = id
+        // Keep the accepted write alive if this pending button is replaced by
+        // its canonical row or the user navigates away while the permit is busy.
+        Task { @MainActor in
+            defer { if operationID == id { operationID = nil } }
+            do {
+                switch requestedTarget {
+                case .artist(let artist): try await CatalogFavoriteStore.setFavorite(desired, for: artist, in: requestedContext)
+                case .album(let album): try await CatalogFavoriteStore.setFavorite(desired, for: album, in: requestedContext)
+                }
+            } catch is CancellationError { return }
+            catch {
+                guard operationID == id, !Task.isCancelled else { return }
+                errorMessage = error.localizedDescription
             }
-            try context.save()
-        } catch { errorMessage = error.localizedDescription }
+        }
     }
 
+    private func retirePresentation() {
+        operationID = nil
+        errorMessage = nil
+    }
 }

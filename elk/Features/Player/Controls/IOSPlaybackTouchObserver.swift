@@ -41,7 +41,7 @@ struct IOSPlaybackTouchObserver: UIViewRepresentable {
         }
     }
 
-    final class TouchObserver: UIGestureRecognizer {
+    final class TouchObserver: UIGestureRecognizer, UIGestureRecognizerDelegate {
         var onTouchChanged: (Bool) -> Void = { _ in }
         var onSwipeDown: () -> Void = {}
         weak var region: UIView?
@@ -55,6 +55,15 @@ struct IOSPlaybackTouchObserver: UIViewRepresentable {
             cancelsTouchesInView = false
             delaysTouchesBegan = false
             delaysTouchesEnded = false
+            delegate = self
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            guard let region else { return false }
+            let bounds = region.bounds.inset(by: UIEdgeInsets(top: 0, left: 0, bottom: excludedBottomHeight, right: 0))
+            // Reject the header and controls before entering the recognition
+            // arena, so the sheet's interactive dismissal can start immediately.
+            return bounds.contains(touch.location(in: region))
         }
 
         override func canPrevent(_ preventedGestureRecognizer: UIGestureRecognizer) -> Bool { false }

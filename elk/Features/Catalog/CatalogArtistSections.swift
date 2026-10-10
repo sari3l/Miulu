@@ -187,11 +187,12 @@ struct ArtistLatestReleaseSection: View {
 #if os(iOS)
             VStack(alignment: .leading, spacing: 26) {
                 if let album = latestAlbum {
-                    NavigationLink(value: Route.catalogAlbum(album)) {
+                    MusicArtworkNavigationLink(value: Route.catalogAlbum(album), matchesArtworkOnly: true) {
                         HStack(spacing: 14) {
                             ArtworkView(seed: album.providerID, url: album.artworkURL,
                                         cornerRadius: 8, showsNote: false, targetSize: 200)
                                 .frame(width: 88, height: 88)
+                                .musicArtworkSource()
                             VStack(alignment: .leading, spacing: 5) {
                                 Text(album.releaseDate?.formatted(.dateTime.year().month().day().locale(Locale(identifier: "zh_Hans_CN"))) ?? "近期专辑")
                                     .font(.caption).foregroundStyle(.secondary)

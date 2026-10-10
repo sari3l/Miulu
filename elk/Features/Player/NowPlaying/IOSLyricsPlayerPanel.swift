@@ -22,6 +22,14 @@ struct IOSLyricsPlayerPanel<Controls: View>: View {
             .overlay(alignment: .bottom) {
                 controls
                     .fixedSize(horizontal: false, vertical: true)
+                    .background {
+                        // Buttons and sliders retain their own gestures; this
+                        // sibling catches only the gaps between controls.
+                        Color.clear
+                            .contentShape(Rectangle())
+                            .onTapGesture {}
+                            .accessibilityHidden(true)
+                    }
                     .onGeometryChange(for: CGFloat.self) { geometry in
                         geometry.size.height
                     } action: { height in

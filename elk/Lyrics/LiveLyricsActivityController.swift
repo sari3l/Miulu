@@ -144,12 +144,10 @@ final class LiveLyricsActivityController {
         guard reference != requestedArtworkReference else { return }
         artworkTask?.cancel()
         requestedArtworkReference = reference
-        let store = ElkWidgetSnapshotStore()
         // Clear the outgoing cover immediately, even while the next is loading.
-        artworkFileName = ElkWidgetArtworkCache.cachedFileName(reference: reference, store: store)
-        guard artworkFileName == nil else { return }
+        artworkFileName = nil
         artworkTask = Task { [weak self] in
-            let name = await ElkWidgetArtworkCache.prepare(reference: reference, store: store)
+            let name = await ElkWidgetArtworkCache.prepare(reference: reference)
             guard !Task.isCancelled, let self,
                   self.requestedArtworkReference == reference else { return }
             self.artworkTask = nil

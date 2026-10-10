@@ -240,12 +240,15 @@ struct MacNowPlayingView: View {
     }
 
     private func toggleFavorite(_ track: Track) {
-        do {
-            try library.toggleFavorite(track, in: modelContext)
-        } catch {
-            modelContext.rollback()
-            favoriteErrorMessage = error.localizedDescription
-            isShowingFavoriteError = true
+        Task { @MainActor in
+            do {
+                try await library.toggleFavorite(track, in: modelContext)
+            } catch is CancellationError {
+                return
+            } catch {
+                favoriteErrorMessage = error.localizedDescription
+                isShowingFavoriteError = true
+            }
         }
     }
 

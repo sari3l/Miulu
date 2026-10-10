@@ -24,14 +24,15 @@ extension View {
 }
 
 private struct LibraryPlaylistLoadingModifier: ViewModifier {
-    @Query private var playlists: [Playlist]
+    @LibraryRead private var libraryRead: LibraryReadSnapshot
+    private var playlists: [LibraryPlaylistValue] { libraryRead.playlists }
     @Environment(LibraryCollectionStore.self) private var library
     @Environment(\.modelContext) private var context
     @State private var isLoading = false
     @State private var errorMessage: String?
     @State private var revision = 0
 
-    private var pending: [Playlist] {
+    private var pending: [LibraryPlaylistValue] {
         playlists.filter { $0.ownership == .account && $0.kind != .recentlyPlayed && $0.lastSyncedAt == nil }
     }
 
@@ -41,7 +42,8 @@ private struct LibraryPlaylistLoadingModifier: ViewModifier {
                 isLoading = true
                 errorMessage = nil
                 defer { isLoading = false }
-                do { try library.prepareLibrary(in: context) }
+                do { try await library.prepareLibrary(in: context) }
+                catch is CancellationError { return }
                 catch { errorMessage = error.localizedDescription }
                 for playlist in pending {
                     guard !Task.isCancelled else { return }

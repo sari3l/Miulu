@@ -2,10 +2,10 @@ import SwiftUI
 
 struct HomeFeaturedItemLink: View {
     let item: HomeFeaturedRecommendation
-    let playPlaylist: (Playlist) -> Void
+    let playPlaylist: (LibraryPlaylistValue) -> Void
     let playTrack: (Track) -> Void
     let playAlbum: (Album) -> Void
-    let playRemotePlaylist: (MusicPlaylistSnapshot) async throws -> Void
+    let playRemotePlaylist: (MusicPlaylistSnapshot, PlaybackIntent) async throws -> Void
     let playTrackQueue: (CatalogSource, [Track]) -> Void
 
     @Environment(PlayerController.self) private var player
@@ -117,13 +117,18 @@ struct HomeFeaturedItemLink: View {
         }
 
         remotePlaybackPhase = .loading
+        let intent = player.beginPlaybackIntent()
         Task {
             do {
-                try await playRemotePlaylist(playlist)
+                try await playRemotePlaylist(playlist, intent)
                 remotePlaybackPhase = .idle
             } catch is CancellationError {
                 remotePlaybackPhase = .idle
             } catch {
+                guard player.isCurrentPlaybackIntent(intent), !Task.isCancelled else {
+                    remotePlaybackPhase = .idle
+                    return
+                }
                 remotePlaybackPhase = .failed(error.localizedDescription)
             }
         }
@@ -170,20 +175,27 @@ private struct HomeFeaturedPrimaryControl: View {
     var body: some View {
         Group {
             if let route {
-                NavigationLink(value: route) {
+                MusicArtworkNavigationLink(value: route, matchesArtworkOnly: true) {
                     card.equatable()
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(accessibilityLabel)
                 .accessibilityHint("查看详情")
             } else {
-                Button(action: action) {
-                    card.equatable()
-                }
+#if os(iOS)
+                IOSNowPlayingArtworkButton(
+                    title: card.title,
+                    isCurrent: homeFeaturedItemIsCurrent(playbackIdentity, player: player),
+                    play: action,
+                    matchesArtworkOnly: true
+                ) { card.equatable() }
+#else
+                Button(action: action) { card.equatable() }
                 .buttonStyle(.plain)
                 .disabled(playbackState.isLoading)
                 .accessibilityLabel(accessibilityLabel)
                 .accessibilityHint(primaryAccessibilityHint)
+#endif
             }
         }
         .help(helpText)
@@ -260,6 +272,7 @@ private struct HomeFeaturedCard: View, Equatable {
             targetSize: 900
         )
         .aspectRatio(0.78, contentMode: .fit)
+        .musicArtworkSource()
         .overlay {
             LinearGradient(
                 colors: [.clear, .black.opacity(0.08), .black.opacity(0.78)],
@@ -326,7 +339,8 @@ private struct HomePlayableMediaCardPlaybackAdapter: View {
             navigationValue: route,
             playbackState: playbackState,
             playbackAction: playbackAction,
-            navigationAccessibilityLabel: accessibilityLabel
+            navigationAccessibilityLabel: accessibilityLabel,
+            opensPlayerOnArtworkTap: route == nil
         )
     }
 

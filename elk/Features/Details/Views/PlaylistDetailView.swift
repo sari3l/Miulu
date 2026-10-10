@@ -1,17 +1,7 @@
 import SwiftUI
 import SwiftData
 
-private enum PlaylistSortField: String, LibrarySortOption, Identifiable {
-    case playlistOrder
-    case title
-    case genre
-    case year
-    case artist
-    case album
-    case duration
-
-    var id: Self { self }
-
+extension PlaylistTrackSortField: LibrarySortOption {
     var title: String {
         switch self {
         case .playlistOrder: "播放列表顺序"
@@ -29,7 +19,10 @@ struct PlaylistDetailView: View {
     let localID: UUID
     let onPlaylistDeleted: (() -> Void)?
 
-    @Query private var playlists: [Playlist]
+    @LibraryRead private var libraryRead: LibraryReadSnapshot
+    private var playlists: [LibraryPlaylistValue] {
+        libraryRead.resolve(.playlist, id: localID).flatMap { libraryRead.playlistsByID[$0] }.map { [$0] } ?? []
+    }
     @Environment(PlayerController.self) private var player
     @Environment(LibraryCollectionStore.self) private var library
     @Environment(\.modelContext) private var modelContext
@@ -37,13 +30,15 @@ struct PlaylistDetailView: View {
     @State private var isRefreshing = false
     @State private var playlistSearchText = ""
     @State private var favoritesOnly = false
-    @State private var sortField: PlaylistSortField = .playlistOrder
+    @State private var sortField: PlaylistTrackSortField = .playlistOrder
     @State private var sortDirection: LibrarySortDirection = .ascending
-    @State private var isEditingPlaylist = false
+    @State private var editingPlaylist: LibraryPlaylistValue?
     @State private var alertTitle = "操作失败"
     @State private var errorMessage = ""
     @State private var isShowingError = false
     @State private var detailHeaderHeight: CGFloat = 0
+    @State private var presentation = PlaylistTrackPresentation()
+    @State private var deletionTask: Task<Void, Never>?
 
     init(
         localID: UUID,
@@ -51,15 +46,18 @@ struct PlaylistDetailView: View {
     ) {
         self.localID = localID
         self.onPlaylistDeleted = onPlaylistDeleted
-        let id = localID
-        _playlists = Query(filter: #Predicate<Playlist> { $0.localID == id })
     }
 
     var body: some View {
+        Group {
         if let playlist = playlists.first {
-            let tracks = playlist.orderedTracks
-            let visibleEntries = displayedEntries(in: playlist)
-            let visibleTracks = visibleEntries.compactMap(\.resolvedTrack)
+            let sourceKey = presentation.sourceKey(playlistID: playlist.localID, context: modelContext)
+            let isPreparing = !presentation.isCurrentSource(playlistID: playlist.localID, context: modelContext)
+            let tracks = isPreparing ? [] : presentation.tracks
+            let orderRequest = presentation.orderKey(query: playlistSearchText, favoritesOnly: favoritesOnly,
+                field: sortField, descending: sortDirection == .descending)
+            let visibleRows = isPreparing ? [] : presentation.visibleRows
+            let visibleTracks = isPreparing ? [] : presentation.visibleTracks
             let layout = PlaylistTrackLayout(playlist: playlist)
             List {
                 PlaylistDetailHeader(
@@ -79,21 +77,27 @@ struct PlaylistDetailView: View {
                     .listRowSeparator(.hidden)
                     .listRowBackground(Color.clear)
 
-                if !visibleTracks.isEmpty || (tracks.isEmpty && isRefreshing) {
+                if playlist.ownership == .account {
+                    PlaylistSyncProgressEntry(playlistID: playlist.localID)
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
+                }
+
+                if !visibleTracks.isEmpty || (tracks.isEmpty && (isRefreshing || isPreparing)) {
                     PlaylistTrackColumnHeader(layout: layout)
                     .listRowInsets(EdgeInsets())
                     .listRowSeparator(.hidden)
                     .listRowBackground(Color.clear)
                 }
 
-                ForEach(Array(visibleEntries.enumerated()), id: \.element.localID) { index, entry in
-                    if let track = entry.resolvedTrack {
+                ForEach(visibleRows) { row in
+                    Group {
                         TrackRow(
-                            track: track,
-                            index: index + 1,
+                            track: row.track,
+                            index: row.number,
                             playbackQueue: visibleTracks,
                             currentPlaylist: playlist,
-                            playlistEntry: entry,
+                            playlistEntry: row.entry,
                             playlistLayout: layout
                         )
                         .listRowInsets(EdgeInsets())
@@ -109,7 +113,7 @@ struct PlaylistDetailView: View {
                     }
                 }
 
-                if tracks.isEmpty, isRefreshing {
+                if tracks.isEmpty, isRefreshing || isPreparing {
                     PlaylistTrackListSkeleton(layout: layout)
                         .listRowInsets(EdgeInsets())
                         .listRowBackground(Color.clear)
@@ -119,9 +123,7 @@ struct PlaylistDetailView: View {
                 if !tracks.isEmpty {
                     TrackCollectionSummary(
                         trackCount: tracks.count,
-                        totalDuration: tracks.reduce(0) {
-                            $0 + max(0, $1.displayDuration)
-                        }
+                        totalDuration: presentation.totalDuration
                     )
                     .listRowInsets(EdgeInsets())
                     .listRowSeparator(.hidden)
@@ -129,7 +131,7 @@ struct PlaylistDetailView: View {
                 }
 
                 RelatedArtistsSection(
-                    artists: RelatedArtistItem.localArtists(in: tracks)
+                    artists: isPreparing ? [] : presentation.relatedArtists
                 )
                 .listRowInsets(EdgeInsets())
                 .listRowSeparator(.hidden)
@@ -138,7 +140,7 @@ struct PlaylistDetailView: View {
             .listStyle(.plain)
             .contentMargins(.horizontal, 0, for: .scrollContent)
             .overlay {
-                if tracks.isEmpty, !isRefreshing {
+                if tracks.isEmpty, !isRefreshing, !isPreparing {
                     CenteredContentState(topInset: detailHeaderHeight) {
                         ContentUnavailableView {
                             Label("播放列表为空", systemImage: "music.note.list")
@@ -171,20 +173,25 @@ struct PlaylistDetailView: View {
                     }
                 }
             }
+            .task(id: sourceKey) { await presentation.load(playlistID: playlist.localID, context: modelContext) }
+            .task(id: orderRequest) { await presentation.order(orderRequest) }
             .task(id: playlist.localID) {
                 guard playlist.ownership == .account,
                       playlist.lastSyncedAt == nil
                 else { return }
                 await refreshAccountPlaylist(playlist, forceRefresh: false)
             }
+            .onDisappear {
+                // Deleting this playlist also removes this List. Let its own
+                // completed delete deliver the navigation callback.
+                if playlists.contains(where: { $0.localID == localID }) { deletionTask?.cancel() }
+            }
             .onChange(of: localID) {
+                deletionTask?.cancel()
                 playlistSearchText = ""
                 favoritesOnly = false
                 sortField = .playlistOrder
                 sortDirection = .ascending
-            }
-            .sheet(isPresented: $isEditingPlaylist) {
-                EditLocalPlaylistSheet(playlist: playlist)
             }
             .alert(alertTitle, isPresented: $isShowingError) {
                 Button("好", role: .cancel) {}
@@ -197,9 +204,13 @@ struct PlaylistDetailView: View {
         } else {
             ContentUnavailableView("找不到播放列表", systemImage: "music.note.list")
         }
+        }
+        .sheet(item: $editingPlaylist) { draftTarget in
+            EditLocalPlaylistSheet(playlist: draftTarget)
+        }
     }
 
-    private func play(_ tracks: [Track], from playlist: Playlist) {
+    private func play(_ tracks: [Track], from playlist: LibraryPlaylistValue) {
         guard let first = tracks.first else { return }
         player.play(
             first,
@@ -209,7 +220,7 @@ struct PlaylistDetailView: View {
         )
     }
 
-    private func playNext(_ tracks: [Track], from playlist: Playlist) {
+    private func playNext(_ tracks: [Track], from playlist: LibraryPlaylistValue) {
         guard !tracks.isEmpty else { return }
         guard player.currentTrack != nil else {
             play(tracks, from: playlist)
@@ -221,92 +232,15 @@ struct PlaylistDetailView: View {
         }
     }
 
-    private func displayedEntries(in playlist: Playlist) -> [PlaylistEntry] {
-        let query = playlistSearchText.trimmingCharacters(
-            in: .whitespacesAndNewlines
-        )
-        let filtered = playlist.orderedEntries.filter { entry in
-            guard let track = entry.resolvedTrack, !favoritesOnly || track.isFavorite else { return false }
-            guard !query.isEmpty else { return true }
-            return [
-                track.name,
-                track.artistName,
-                track.albumName,
-                track.genreName,
-                track.source.displayName,
-            ].contains { value in
-                value.localizedCaseInsensitiveContains(query)
-            }
-        }
-
-        return filtered.sorted { lhs, rhs in
-            let comparison = compare(lhs, rhs)
-            if comparison == .orderedSame {
-                return lhs.position < rhs.position
-            }
-            switch sortDirection {
-            case .ascending:
-                return comparison == .orderedAscending
-            case .descending:
-                return comparison == .orderedDescending
-            }
-        }
-    }
-
-    private func compare(
-        _ lhs: PlaylistEntry,
-        _ rhs: PlaylistEntry
-    ) -> ComparisonResult {
-        guard let left = lhs.resolvedTrack, let right = rhs.resolvedTrack else {
-            return lhs.resolvedTrack == nil && rhs.resolvedTrack == nil
-                ? .orderedSame
-                : (lhs.resolvedTrack == nil ? .orderedDescending : .orderedAscending)
-        }
-
-        switch sortField {
-        case .playlistOrder:
-            return compare(lhs.position, rhs.position)
-        case .title:
-            return compare(left.name, right.name)
-        case .genre:
-            return compare(left.genreName, right.genreName)
-        case .year:
-            return compare(
-                left.album?.releaseDate ?? .distantPast,
-                right.album?.releaseDate ?? .distantPast
-            )
-        case .artist:
-            return compare(left.artistName, right.artistName)
-        case .album:
-            return compare(left.albumName, right.albumName)
-        case .duration:
-            return compare(left.displayDuration, right.displayDuration)
-        }
-    }
-
-    private func compare(_ lhs: String, _ rhs: String) -> ComparisonResult {
-        lhs.compare(
-            rhs,
-            options: [.caseInsensitive, .diacriticInsensitive],
-            locale: .current
-        )
-    }
-
-    private func compare<T: Comparable>(_ lhs: T, _ rhs: T) -> ComparisonResult {
-        if lhs < rhs { return .orderedAscending }
-        if lhs > rhs { return .orderedDescending }
-        return .orderedSame
-    }
-
     private func actionsMenu(
-        playlist: Playlist,
+        playlist: LibraryPlaylistValue,
         tracks: [Track],
         hasAnyTracks: Bool
     ) -> some View {
         Menu {
             if canEditMetadata(playlist) {
                 Button("编辑…", systemImage: "pencil") {
-                    isEditingPlaylist = true
+                    editingPlaylist = playlist
                 }
                 Divider()
             }
@@ -365,37 +299,46 @@ struct PlaylistDetailView: View {
         .accessibilityLabel("播放列表操作")
     }
 
-    private func canEditMetadata(_ playlist: Playlist) -> Bool {
+    private func canEditMetadata(_ playlist: LibraryPlaylistValue) -> Bool {
         playlist.ownership == .local
             && playlist.kind == .playlist
             && !playlist.isSystemCollection
             && playlist.isEditable
     }
 
-    private func canDeletePlaylist(_ playlist: Playlist) -> Bool {
+    private func canDeletePlaylist(_ playlist: LibraryPlaylistValue) -> Bool {
         canEditMetadata(playlist)
     }
 
-    private func toggleFavorite(_ playlist: Playlist) {
-        do {
-            try library.toggleFavorite(playlist, in: modelContext)
-        } catch {
-            modelContext.rollback()
-            present(error, title: "无法更新播放列表")
+    private func toggleFavorite(_ playlist: LibraryPlaylistValue) {
+        Task { @MainActor in
+            do {
+                try await library.toggleFavorite(playlist, in: modelContext)
+            } catch is CancellationError {
+                return
+            } catch {
+                present(error, title: "无法更新播放列表")
+            }
         }
     }
 
-    private func deletePlaylist(_ playlist: Playlist) {
-        do {
-            try library.deleteLocalPlaylist(playlist, in: modelContext)
-            if let onPlaylistDeleted {
-                onPlaylistDeleted()
-            } else {
-                dismiss()
+    private func deletePlaylist(_ playlist: LibraryPlaylistValue) {
+        guard deletionTask == nil else { return }
+        deletionTask = Task { @MainActor in
+            defer { deletionTask = nil }
+            do {
+                try await library.deleteLocalPlaylist(playlist, in: modelContext)
+                try Task.checkCancellation()
+                if let onPlaylistDeleted {
+                    onPlaylistDeleted()
+                } else {
+                    dismiss()
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                present(error, title: "无法删除播放列表")
             }
-        } catch {
-            modelContext.rollback()
-            present(error, title: "无法删除播放列表")
         }
     }
 
@@ -405,14 +348,14 @@ struct PlaylistDetailView: View {
         isShowingError = true
     }
 
-    private func refresh(_ playlist: Playlist) {
+    private func refresh(_ playlist: LibraryPlaylistValue) {
         Task {
             await refreshAccountPlaylist(playlist, forceRefresh: true)
         }
     }
 
     private func refreshAccountPlaylist(
-        _ playlist: Playlist,
+        _ playlist: LibraryPlaylistValue,
         forceRefresh: Bool
     ) async {
         guard !isRefreshing else { return }
@@ -425,11 +368,16 @@ struct PlaylistDetailView: View {
                 forceRefresh: forceRefresh
             )
         } catch {
+            // The activity owns the visible failure state, including while
+            // its sheet is open. Avoid a second alert over the progress sheet.
+            if let activity = library.playlistSyncProgress.activities[playlist.localID],
+               case .failed = activity.status { return }
             present(error, title: "无法载入播放列表")
         }
     }
 
     private func present(_ error: Error, title: String) {
+        guard !(error is CancellationError) else { return }
         alertTitle = title
         errorMessage = error.localizedDescription
         isShowingError = true
@@ -437,9 +385,10 @@ struct PlaylistDetailView: View {
 }
 
 private struct PlaylistDetailHeader: View {
+    @LibraryRead private var libraryRead: LibraryReadSnapshot
     @Environment(\.appTheme) private var appTheme
 
-    let playlist: Playlist
+    let playlist: LibraryPlaylistValue
     let trackCount: Int
     let hasTracks: Bool
     let play: () -> Void
@@ -493,7 +442,7 @@ private struct PlaylistDetailHeader: View {
                         .foregroundStyle(appTheme.accentForeground)
                 }
         } else if playlist.kind == .recentlyPlayed {
-            RecentlyPlayedArtwork(entries: playlist.entries)
+            RecentlyPlayedArtwork(entries: playlist.orderedEntries(in: libraryRead))
         } else {
             ArtworkView(
                 seed: playlist.coverSeed,

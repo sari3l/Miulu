@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import OSLog
 
 nonisolated enum MusicDiscoveryFeedKind: String, Sendable {
     case playlists
@@ -34,6 +35,13 @@ nonisolated struct MusicDiscoveryFeed: Sendable {
     var isEmpty: Bool { playlists.isEmpty && tracks.isEmpty && albums.isEmpty }
 }
 
+nonisolated enum MusicDiscoverySectionStatus: Sendable {
+    case content
+    case loading
+    case unavailable
+    case empty
+}
+
 nonisolated protocol MusicDiscoveryLoading: Sendable {
     var sources: [CatalogSource] { get }
     var albumSources: [CatalogSource] { get }
@@ -44,7 +52,9 @@ extension MusicDiscoveryLoading {
     nonisolated var albumSources: [CatalogSource] { [] }
 }
 
-struct MusicDiscoveryFeedState {
+@Observable
+@MainActor
+final class MusicDiscoveryFeedState {
     var feed = MusicDiscoveryFeed()
     var isLoading = false
     var errorMessage: String?
@@ -56,9 +66,10 @@ struct MusicDiscoveryFeedState {
 @Observable
 @MainActor
 final class MusicDiscoveryStore {
+    private static let logger = Logger(subsystem: "app.eonsen.elk", category: "MusicDiscovery")
     let sources: [CatalogSource]
     let albumSources: [CatalogSource]
-    private var states: [MusicDiscoveryRequest: MusicDiscoveryFeedState] = [:]
+    @ObservationIgnored private var states: [MusicDiscoveryRequest: MusicDiscoveryFeedState] = [:]
     @ObservationIgnored private let service: any MusicDiscoveryLoading
     @ObservationIgnored private let cacheLifetime: TimeInterval
     @ObservationIgnored private var requests: [MusicDiscoveryRequest: Task<Void, Never>] = [:]
@@ -71,11 +82,37 @@ final class MusicDiscoveryStore {
     }
 
     func state(for request: MusicDiscoveryRequest) -> MusicDiscoveryFeedState {
-        states[request] ?? MusicDiscoveryFeedState()
+        if let state = states[request] { return state }
+        // Keep the first empty state alive: views can observe it before a load
+        // begins without subscribing to changes in every other feed.
+        let state = MusicDiscoveryFeedState()
+        states[request] = state
+        return state
     }
 
     func sources(for kind: MusicDiscoveryFeedKind) -> [CatalogSource] {
         kind == .newAlbums ? albumSources : sources
+    }
+
+    /// A failed provider is diagnostic information while another can serve the
+    /// shelf. Both iOS and CarPlay use this aggregate, including cached content.
+    func sectionStatus(for kind: MusicDiscoveryFeedKind) -> MusicDiscoverySectionStatus {
+        var waiting = false
+        var failed = false
+        for source in sources(for: kind) {
+            let state = state(for: .init(source: source, kind: kind))
+            let hasContent: Bool
+            switch kind {
+            case .playlists: hasContent = !state.feed.playlists.isEmpty
+            case .newReleases: hasContent = !state.feed.tracks.isEmpty
+            case .newAlbums: hasContent = !state.feed.albums.isEmpty
+            }
+            if hasContent { return .content }
+            waiting = waiting || state.isLoading || (state.loadedAt == nil && state.errorMessage == nil)
+            failed = failed || state.errorMessage != nil
+        }
+        if waiting { return .loading }
+        return failed ? .unavailable : .empty
     }
 
     func load(_ request: MusicDiscoveryRequest, forceRefresh: Bool = false) async {
@@ -85,17 +122,17 @@ final class MusicDiscoveryStore {
             await running.value
             return
         }
-        let previous = state(for: request)
-        if !forceRefresh, let loadedAt = previous.loadedAt,
+        let state = state(for: request)
+        if !forceRefresh, let loadedAt = state.loadedAt,
            Date.now.timeIntervalSince(loadedAt) < cacheLifetime {
             return
         }
 
-        states[request, default: MusicDiscoveryFeedState()].isLoading = true
-        states[request]?.errorMessage = nil
+        state.isLoading = true
+        state.errorMessage = nil
         let task = Task {
             defer {
-                states[request]?.isLoading = false
+                state.isLoading = false
                 requests[request] = nil
             }
             do {
@@ -106,11 +143,14 @@ final class MusicDiscoveryStore {
                       feed.albums.allSatisfy({ $0.source == request.source }) else {
                     throw MusicServiceError.invalidResponse
                 }
-                states[request] = MusicDiscoveryFeedState(feed: feed, loadedAt: .now)
+                state.feed = feed
+                state.loadedAt = .now
             } catch is CancellationError {
                 // A cancelled fetch remains retryable rather than becoming an empty feed.
             } catch {
-                states[request]?.errorMessage = error.localizedDescription
+                let message = error.localizedDescription
+                Self.logger.error("Public feed failed source=\(request.source.rawValue, privacy: .public) kind=\(request.kind.rawValue, privacy: .public) error=\(message, privacy: .private)")
+                state.errorMessage = message
             }
         }
         requests[request] = task

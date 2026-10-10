@@ -2,9 +2,8 @@ import SwiftUI
 import SwiftData
 
 struct AlbumsView: View {
-    @Query private var entries: [PlaylistEntry]
+    @State private var presentation = LibraryBrowsePresentation()
     @Environment(LibraryCollectionStore.self) private var collectionStore
-    @Query private var albumRecords: [LocalAlbumRecord]
     @State private var errorMessage: String?
     @State private var searchText = ""
     @State private var favoritesOnly = false
@@ -13,43 +12,20 @@ struct AlbumsView: View {
     @Environment(PlayerController.self) private var player
     @Environment(\.modelContext) private var context
 
-    private var records: [String: LocalAlbumRecord] {
-        Dictionary(albumRecords.map { ($0.matchKey, $0) }, uniquingKeysWith: { first, _ in first })
-    }
-
-    private var albums: [LibraryAlbumGroup] {
-        let records = records
-        let candidates = collectionStore.snapshotCache.snapshot(entries: entries, context: context).albums.filter {
-            let record = $0.album?.identityRecord ?? records["library-group:" + $0.id]
-            return (!favoritesOnly || record?.isFavorite == true) && (
-                searchText.isEmpty || MusicDisplayText.matches($0.title, query: searchText)
-                    || MusicDisplayText.matches($0.artistName, query: searchText)
-            )
-        }
-        let rows = candidates.map {
-            (album: $0, title: $0.title, artist: $0.artistName, date: $0.album?.releaseDate ?? .distantPast)
-        }
-        return rows.sorted { lhs, rhs in
-            let comparison: ComparisonResult
-            switch sort {
-            case .title: comparison = lhs.title.localizedStandardCompare(rhs.title)
-            case .artist: comparison = lhs.artist.localizedStandardCompare(rhs.artist)
-            case .releaseDate: comparison = libraryCompare(lhs.date, rhs.date)
-            }
-            return comparison == .orderedSame ? lhs.album.id < rhs.album.id : sortDirection.includes(comparison)
-        }.map(\.album)
+    private var request: LibraryBrowseRequest {
+        LibraryBrowseRequest(kind: .albums, query: searchText, favoritesOnly: favoritesOnly,
+            field: sort.rawValue, descending: sortDirection == .descending)
     }
 
     var body: some View {
-        let albums = albums
-        let records = records
+        let albums = presentation.albums
         ScrollView {
             ResponsiveMediaGrid(items: albums) { album in
                 PlayableMediaCard(
-                    title: album.title, subtitle: album.artistName, seed: album.id,
-                    url: album.artworkURL,
-                    favorite: (album.album?.identityRecord ?? records["library-group:" + album.id]).map { record in
-                        Binding(get: { record.isFavorite }, set: { record.isFavorite = $0 })
+                    title: album.value.title, subtitle: album.value.artist, seed: album.id,
+                    url: album.value.artwork,
+                    favorite: album.record.map { record in
+                        (target: .album(record.localID), value: record.isFavorite)
                     }, navigationValue: Route.libraryAlbum(album.id),
                     playbackState: isCurrent(album) ? (player.isPlaying ? .playing : .paused) : .idle,
                     playbackAction: {
@@ -57,22 +33,37 @@ struct AlbumsView: View {
                             player.toggle()
                             return
                         }
-                        guard let first = album.tracks.first else { return }
-                        player.play(first, in: album.tracks, context: context,
-                                    originAlbum: album.album, originTitle: album.title)
-                    }, navigationAccessibilityLabel: "查看已收藏专辑\(album.title)"
+                        guard let first = album.group.tracks.first else { return }
+                        player.play(first, in: album.group.tracks, context: context,
+                                    originAlbum: album.group.album, originTitle: album.value.title)
+                    }, navigationAccessibilityLabel: "查看已收藏专辑\(album.value.title)"
                 )
+                .task(id: AlbumFavoriteRequestKey(albumID: album.id, context: ObjectIdentifier(context), snapshotID: presentation.snapshotID)) {
+                    guard album.record == nil else { return }
+                    do {
+                        _ = try await CatalogFavoriteStore.prepareAlbum(
+                            groupID: album.id, title: album.value.title, artistName: album.value.artist,
+                            artworkURL: album.value.artwork, trackIDs: album.group.tracks.compactMap(\.canonicalID),
+                            in: context
+                        )
+                    } catch is CancellationError { return }
+                    catch { errorMessage = error.localizedDescription }
+                }
 
             }
             .padding(20)
         }
         .overlay {
-            if albums.isEmpty {
+            if presentation.isLoading && albums.isEmpty { ProgressView() }
+            else if albums.isEmpty {
                 ContentUnavailableView("没有匹配的专辑", systemImage: "square.stack",
                                        description: Text("歌单中歌曲所属的专辑会显示在这里。"))
             }
         }
         .navigationTitle("专辑")
+        .task(id: presentation.key(cache: collectionStore.browseCache, context: context, request: request)) {
+            await presentation.load(cache: collectionStore.browseCache, context: context, request: request)
+        }
         .librarySearch($searchText, prompt: "在专辑中查找")
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
@@ -81,27 +72,18 @@ struct AlbumsView: View {
             }
         }
         .loadLibraryPlaylists()
-        .task(id: albums.map(\.id)) {
-            do {
-                for album in albums where album.album?.identityRecord == nil {
-                    _ = try LocalLibraryIdentityStore.albumRecord(for: album, in: context)
-                }
-            } catch { errorMessage = error.localizedDescription }
-        }
         .alert("收藏状态加载失败", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
             Button("好") { errorMessage = nil }
         } message: { Text(errorMessage ?? "") }
     }
-    private func isCurrent(_ album: LibraryAlbumGroup) -> Bool {
-        guard let current = player.currentTrack,
-              album.tracks.contains(where: { $0.libraryIdentity == current.libraryIdentity }),
-              let origin = player.queueOriginAlbumLocalID else { return false }
-        return album.tracks.contains { ($0.album?.identityRecord?.variants ?? [$0.album].compactMap { $0 }).contains { $0.localID == origin } }
+    private func isCurrent(_ album: LibraryBrowseAlbum) -> Bool {
+        guard let current = player.currentTrack, let origin = player.queueOriginAlbumLocalID else { return false }
+        return album.trackIDs.contains(current.libraryIdentity) && album.originIDs.contains(origin)
     }
 
 }
 
-private enum LibraryAlbumSort: LibrarySortOption {
+private enum LibraryAlbumSort: String, LibrarySortOption {
     case title, artist, releaseDate
     var title: String {
         switch self {

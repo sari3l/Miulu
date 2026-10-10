@@ -11,6 +11,8 @@ nonisolated struct ArtworkImageRequest: Hashable, Sendable {
     let reference: String
     let cacheKey: String
     let maximumPixelSize: Int
+    let sourcePixelLimit: Int
+    static let pixelBuckets = [32, 64, 96, 128, 256, 512, 800, 1_200]
 
     init?(reference: String, targetSize: CGFloat, displayScale: CGFloat) {
         let reference = reference.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -42,11 +44,11 @@ nonisolated struct ArtworkImageRequest: Hashable, Sendable {
         self.reference = normalizedReference
         self.cacheKey = "\(normalizedReference)#pixels=\(effectiveMaximumPixelSize)"
         self.maximumPixelSize = effectiveMaximumPixelSize
+        self.sourcePixelLimit = sourceLimit
     }
 
     private static func pixelBucket(for requestedPixels: Int) -> Int {
-        let buckets = [32, 64, 96, 128, 256, 512, 800, 1_200]
-        return buckets.first(where: { $0 >= requestedPixels }) ?? 1_200
+        return pixelBuckets.first(where: { $0 >= requestedPixels }) ?? 1_200
     }
 }
 
@@ -61,6 +63,7 @@ nonisolated final class ArtworkImagePipeline: @unchecked Sendable {
     private let images = NSCache<NSString, ArtworkImageBox>()
     private let inFlightLock = NSLock()
     private var inFlight: [String: InFlightDecode] = [:]
+    private let decodeGate = ArtworkRequestGate(limit: 2)
 
     private init() {
         let physicalMemory = ProcessInfo.processInfo.physicalMemory
@@ -79,17 +82,38 @@ nonisolated final class ArtworkImagePipeline: @unchecked Sendable {
         images.object(forKey: request.cacheKey as NSString)?.image
     }
 
+    /// A transition can need a different decode size on its very first frame.
+    /// Reuse any resident rendition of the same reference while the exact-size
+    /// decode still runs. Probe the finite buckets in the existing bounded cache
+    /// instead of retaining a second, potentially unbounded collection of images.
+    func cachedPreviewImage(for request: ArtworkImageRequest) -> CGImage? {
+        if let exact = cachedImage(for: request) { return exact }
+        for bucket in ArtworkImageRequest.pixelBuckets.reversed() {
+            let pixels = min(bucket, request.sourcePixelLimit)
+            let key = "\(request.reference)#pixels=\(pixels)"
+            if let image = images.object(forKey: key as NSString)?.image { return image }
+        }
+        return nil
+    }
+
     func image(
         data: Data,
         for request: ArtworkImageRequest
     ) async -> CGImage? {
+        guard !Task.isCancelled else { return nil }
         if let cached = cachedImage(for: request) {
             return cached
         }
 
-        let decode = decodeTask(data: data, for: request)
-        let decoded = await decode.task.value
+        let consumerID = UUID()
+        let decode = decodeTask(data: data, for: request, consumerID: consumerID)
+        let decoded = await withTaskCancellationHandler {
+            await decode.task.value
+        } onCancel: {
+            self.cancelConsumer(consumerID, decodeID: decode.id, cacheKey: request.cacheKey)
+        }
         completeDecode(decode, decoded: decoded, cacheKey: request.cacheKey)
+        guard !Task.isCancelled else { return nil }
         return decoded?.image
     }
 
@@ -107,23 +131,45 @@ nonisolated final class ArtworkImagePipeline: @unchecked Sendable {
 
     private func decodeTask(
         data: Data,
-        for request: ArtworkImageRequest
+        for request: ArtworkImageRequest,
+        consumerID: UUID
     ) -> InFlightDecode {
         inFlightLock.withLock {
-            if let existing = inFlight[request.cacheKey] {
+            if var existing = inFlight[request.cacheKey] {
+                existing.consumers.insert(consumerID)
+                inFlight[request.cacheKey] = existing
                 return existing
             }
 
             let maximumPixelSize = request.maximumPixelSize
+            let gate = decodeGate
             let decode = InFlightDecode(
                 id: UUID(),
                 task: Task.detached(priority: .utility) {
-                    Self.decode(data, maximumPixelSize: maximumPixelSize)
-                }
+                    try? await gate.withPermit {
+                        try Task.checkCancellation()
+                        return Self.decode(data, maximumPixelSize: maximumPixelSize)
+                    }
+                },
+                consumers: [consumerID]
             )
             inFlight[request.cacheKey] = decode
             return decode
         }
+    }
+
+    private func cancelConsumer(_ consumerID: UUID, decodeID: UUID, cacheKey: String) {
+        let cancelled = inFlightLock.withLock { () -> Task<SendableArtworkImage?, Never>? in
+            guard var pending = inFlight[cacheKey], pending.id == decodeID else { return nil }
+            pending.consumers.remove(consumerID)
+            if pending.consumers.isEmpty {
+                inFlight[cacheKey] = nil
+                return pending.task
+            }
+            inFlight[cacheKey] = pending
+            return nil
+        }
+        cancelled?.cancel()
     }
 
     private func completeDecode(
@@ -191,4 +237,5 @@ nonisolated private struct SendableArtworkImage: @unchecked Sendable {
 nonisolated private struct InFlightDecode: Sendable {
     let id: UUID
     let task: Task<SendableArtworkImage?, Never>
+    var consumers: Set<UUID>
 }

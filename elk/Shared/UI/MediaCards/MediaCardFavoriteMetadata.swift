@@ -4,7 +4,8 @@ import SwiftUI
 struct MediaCardFavoriteMetadata: View {
     let title: String
     let subtitle: String
-    @Binding var isFavorite: Bool
+    let target: CatalogFavoriteStore.LocalTarget
+    let isFavorite: Bool
     let isHovering: Bool
     @FocusState private var isFavoriteFocused: Bool
 
@@ -35,7 +36,7 @@ struct MediaCardFavoriteMetadata: View {
     }
 
     private var favoriteButton: some View {
-        LibraryFavoriteButton(isFavorite: $isFavorite, name: title)
+        LibraryFavoriteButton(target: target, isFavorite: isFavorite, name: title)
             .foregroundStyle(.tint)
             .frame(width: 20)
             .fixedSize(horizontal: true, vertical: false)

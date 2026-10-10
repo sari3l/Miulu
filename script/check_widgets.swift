@@ -1,8 +1,12 @@
 import Foundation
 
+private nonisolated enum LegacyWidgetPlayback: Codable, Equatable {
+    case tracks(Data, localIDs: [UUID])
+}
+
 @main
 struct WidgetChecks {
-    static func main() throws {
+    static func main() async throws {
         var count = 0
         func check(_ value: @autoclosure () -> Bool, _ message: String) {
             precondition(value(), message)
@@ -34,13 +38,27 @@ struct WidgetChecks {
         let store = ElkWidgetSnapshotStore(directory: folder)
         check(store.read() == ElkWidgetSnapshot(), "No snapshot is an honest empty state")
         let item = ElkWidgetItem(id: "track:one", title: "One", subtitle: "Artist", playback: .tracks(Data("[]".utf8), localIDs: []))
+        let durableID = UUID()
+        let legacyPayload = try JSONEncoder().encode(LegacyWidgetPlayback.tracks(Data("[]".utf8), localIDs: [durableID]))
+        let legacyPlayback = try JSONDecoder().decode(ElkWidgetPlayback.self, from: legacyPayload)
+        check(legacyPlayback == .tracks(Data("[]".utf8), localIDs: [durableID], durableIDs: nil),
+              "Old tracks payload decodes with explicit unknown durability")
+        let newPlayback = ElkWidgetPlayback.tracks(Data("[]".utf8), localIDs: [durableID, UUID()], durableIDs: [durableID, nil])
+        let newPayload = try JSONEncoder().encode(newPlayback)
+        let restoredPlayback = try JSONDecoder().decode(ElkWidgetPlayback.self, from: newPayload)
+        check(restoredPlayback == newPlayback, "Canonical UUID and explicit remote nil slot survive Codable round trip")
+        let legacyReadOfNewPayload = try JSONDecoder().decode(LegacyWidgetPlayback.self, from: newPayload)
+        if case let .tracks(_, ids) = legacyReadOfNewPayload {
+            check(ids.count == 2 && ids.first == durableID, "Older extension decoder ignores the optional durability field")
+        }
         var snapshot = ElkWidgetSnapshot()
         snapshot.recent = [item]
         snapshot.recommendations = [ElkWidgetItem(id: "playlist:p", title: "Playlist", subtitle: "Curated",
             playback: .remotePlaylist(source: "netease", providerID: "123"))]
         snapshot.lyrics = ElkWidgetLyrics(track: item, lines: ["A remembered line"])
         snapshot.updatedAt = Date(timeIntervalSince1970: 123)
-        try store.write(snapshot)
+        let writer = ElkWidgetSnapshotWriter(store: store)
+        try await writer.write(snapshot)
         check(store.read() == snapshot, "Snapshot and playback references persist atomically")
         check(snapshot.item(id: "track:one") == item, "Known item resolves")
         check(snapshot.item(id: "arbitrary-stream-url") == nil, "Unpublished IDs do not resolve")
@@ -254,6 +272,218 @@ struct WidgetChecks {
         try store.write(snapshot)
         check(store.read().lyrics?.frame == frame(5) && store.read().lyrics?.lines == excerpt,
               "A playback frame round trips alongside the legacy fallback excerpt")
-        print("Passed \(count) widget snapshot, explicit-play route, lyric excerpt and playback-frame checks")
+        count += try await checkAsyncSnapshots(folder: folder, cached: snapshot)
+        count += await checkAsyncLyrics(item: item)
+        print("Passed \(count) widget snapshot, explicit-play route, lyric excerpt, playback-frame and async recovery checks")
     }
+    @MainActor static func checkAsyncSnapshots(folder: URL, cached: ElkWidgetSnapshot) async throws -> Int {
+        var checks = 0
+        func check(_ value: Bool, _ message: String) { precondition(value, message); checks += 1 }
+        let store = ElkWidgetSnapshotStore(directory: folder)
+        try store.write(cached)
+        let gate = WidgetBlockingGate()
+        let writes = WidgetWrites()
+        let writer = ElkWidgetSnapshotWriter(store: store, read: { gate.block(); return store.read() }, write: {
+            writes.append($0)
+            try store.write($0)
+        })
+        let session = ElkWidgetSnapshotSession(writer: writer)
+        let fresh = ElkWidgetItem(id: "fresh", title: "New", subtitle: "Artist", playback: .localPlaylist(UUID()))
+        session.update(kind: ElkWidgetKind.recent) { $0.recent = [fresh]; return true }
+        session.stopLyricsPlayback()
+        await gate.waitUntilEntered()
+        check(gate.isBlocked, "The main actor progresses before the snapshot read is released")
+        check(writes.values.isEmpty, "Recovery must finish before a partial in-memory snapshot can be saved")
+        let lookup = Task { try await session.item(id: cached.recommendations[0].id) }
+        gate.release()
+        await session.flush()
+        let lookedUp = try await lookup.value
+        check(lookedUp == cached.recommendations[0], "A widget click waits for recovery and resolves cached content")
+        check(session.snapshot.recent == [fresh] && session.snapshot.recommendations == cached.recommendations,
+              "An early recent publication preserves the untouched cached recommendation kind")
+        check(session.snapshot.lyrics?.track == cached.lyrics?.track && session.snapshot.lyrics?.lines == cached.lyrics?.lines,
+              "Cold recovery preserves useful cached lyrics")
+        check(session.snapshot.lyrics?.frame?.isPlaying == false && session.snapshot.lyrics?.frame?.isPreparing == false,
+              "Old active cached lyrics become stopped")
+        check(store.read() == session.snapshot && writes.values.allSatisfy { !$0.recommendations.isEmpty && $0.lyrics != nil },
+              "The stopped frame is persisted without an intermediate empty-kind snapshot")
+
+        // No new publication: an already stopped cached frame remains byte-value identical and causes no write.
+        let stopped = session.snapshot
+        let stoppedWrites = WidgetWrites()
+        let unchanged = ElkWidgetSnapshotSession(writer: ElkWidgetSnapshotWriter(store: store, write: { stoppedWrites.append($0) }))
+        await unchanged.flush()
+        check(unchanged.snapshot == stopped && stoppedWrites.values.isEmpty, "Already stopped cached content does not trigger a rewrite")
+
+        // An explicit empty publication must clear old recent content, not be lost to an equality early return.
+        let emptyGate = WidgetBlockingGate()
+        let empty = ElkWidgetSnapshotSession(writer: ElkWidgetSnapshotWriter(store: store, read: { emptyGate.block(); return stopped }))
+        empty.update(kind: ElkWidgetKind.recent) { value in let changed = !value.recent.isEmpty; value.recent = []; return changed }
+        await emptyGate.waitUntilEntered()
+        emptyGate.release()
+        await empty.flush()
+        check(empty.snapshot.recent.isEmpty && empty.snapshot.recommendations == stopped.recommendations,
+              "An explicit empty kind during recovery supersedes old items while retaining other kinds")
+
+        let playingGate = WidgetBlockingGate()
+        let playing = ElkWidgetSnapshotSession(writer: ElkWidgetSnapshotWriter(store: store, read: { playingGate.block(); return cached }))
+        let newFrame = ElkWidgetLyricsFrame(lineID: "new:1", current: "New active lyric", next: "Next", isPlaying: true, isPreparing: false)
+        let newLyrics = ElkWidgetLyrics(track: fresh, lines: ["New active lyric"], frame: newFrame)
+        playing.update(kind: ElkWidgetKind.lyrics) { $0.lyrics = newLyrics; return true }
+        await playingGate.waitUntilEntered()
+        playingGate.release()
+        await playing.flush()
+        check(playing.snapshot.lyrics == newLyrics && store.read().lyrics == newLyrics,
+              "A new active playback frame cannot be stopped or overwritten by late cold recovery")
+        playing.stopLyricsPlayback()
+        await playing.flush()
+        check(store.read().lyrics?.track == fresh && store.read().lyrics?.frame?.isPlaying == false,
+              "Stopping the newly selected frame retains its identity and persists its stopped state")
+
+        let intentGate = WidgetBlockingGate()
+        let intent = ElkWidgetSnapshotSession(writer: ElkWidgetSnapshotWriter(store: store, read: { intentGate.block(); return cached }))
+        intent.supersedeRecovery(for: ElkWidgetKind.lyrics)
+        await intentGate.waitUntilEntered()
+        intentGate.release()
+        await intent.flush()
+        check(intent.snapshot.lyrics == nil && intent.snapshot.recent == cached.recent,
+              "A new playback intent reserves lyrics before its asynchronous render, so late cached lyrics cannot appear")
+        intent.update(kind: ElkWidgetKind.lyrics) { $0.lyrics = newLyrics; return true }
+        await intent.flush()
+        check(store.read().lyrics == newLyrics, "The reserved new playback frame persists after rendering")
+
+        let attempts = WidgetWrites()
+        let retry = ElkWidgetSnapshotSession(writer: ElkWidgetSnapshotWriter(store: store, read: { stopped }, write: { value in
+            attempts.append(value)
+            if attempts.values.count == 1 { throw CocoaError(.fileWriteUnknown) }
+            try store.write(value)
+        }))
+        await retry.waitUntilRestored()
+        retry.update(kind: ElkWidgetKind.recent) { $0.recent = []; return true }
+        await retry.flush()
+        check(attempts.values.count == 1, "A failed save is retained without an unbounded retry loop")
+        retry.update(kind: ElkWidgetKind.recent) { _ in false }
+        await retry.flush()
+        check(attempts.values.count == 2 && store.read().recent.isEmpty,
+              "A later identical publication retries a failed save instead of losing dirty kinds")
+
+        let writeGate = WidgetBlockingGate()
+        let orderedWrites = WidgetWrites()
+        let ordered = ElkWidgetSnapshotSession(writer: ElkWidgetSnapshotWriter(store: store,
+            read: { ElkWidgetSnapshot() }, write: { value in
+                orderedWrites.append(value)
+                if orderedWrites.values.count == 1 { writeGate.block() }
+                try store.write(value)
+            }))
+        await ordered.waitUntilRestored()
+        ordered.update(kind: ElkWidgetKind.recent) { $0.recent = [fresh]; return true }
+        await writeGate.waitUntilEntered()
+        ordered.update(kind: ElkWidgetKind.recent) { $0.recent = []; return true }
+        ordered.update(kind: ElkWidgetKind.recommendations) { $0.recommendations = [fresh]; return true }
+        writeGate.release()
+        await ordered.flush()
+        check(orderedWrites.values.count == 2 && store.read() == ordered.snapshot
+              && store.read().recent.isEmpty && store.read().recommendations == [fresh],
+              "One drain preserves newest snapshots across a suspended write and coalesces intermediate updates")
+        do {
+            let _: [Int] = try await writer.decode([Int].self, from: Data(repeating: 32, count: ElkWidgetSnapshotStore.maximumSnapshotBytes + 1))
+            preconditionFailure("Oversized embedded JSON must be rejected before decoding")
+        } catch { checks += 1 }
+        let file = try FileHandle(forWritingTo: folder.appendingPathComponent("snapshot.json"))
+        try file.truncate(atOffset: 128 * 1_024 * 1_024)
+        try file.close()
+        check(store.read() == ElkWidgetSnapshot(), "A sparse oversized old snapshot is rejected by the bounded file read")
+        print("PASS: slow-read main-actor progress, recovery/publication ordering, stopped lyrics, ordered writes and oversized snapshots")
+        return checks
+    }
+
+    @MainActor static func checkAsyncLyrics(item: ElkWidgetItem) async -> Int {
+        var checks = 0
+        func check(_ value: Bool, _ message: String) { precondition(value, message); checks += 1 }
+        let document = LyricsDocument.parse(original: "[00:05]First\n[00:10]Second\n[00:15]Third")
+        func request(_ id: String, revision: UInt64 = 1, document value: LyricsDocument? = document,
+                     time: Double = 5) -> ElkWidgetLyricRequest {
+            ElkWidgetLyricRequest(track: ElkWidgetItem(id: id, title: item.title, subtitle: item.subtitle, playback: item.playback),
+                artworkReference: nil, documentRevision: revision, document: value, trackTitle: "Song", artistName: "Artist",
+                time: time, isPlaying: true, isPreparing: false, isLoading: false)
+        }
+        let gate = WidgetBlockingGate()
+        let renderer = ElkWidgetLyricRenderer { document, title, artist in
+            gate.blockOnce()
+            return ElkWidgetLyricPlayback.prepare(document: document, trackTitle: title, artistName: artist)
+        }
+        let publication = ElkWidgetLyricPublication(renderer: renderer)
+        var published: [(String, ElkWidgetLyricsFrame)] = []
+        publication.onFrame = { published.append(($0.track.id, $1)) }
+        publication.submit(request("old"))
+        await gate.waitUntilEntered()
+        check(gate.isBlocked, "Main-actor work continues during full-document lyric preprocessing")
+        publication.submit(request("old", time: 10))
+        publication.submit(request("new", time: 15))
+        gate.release()
+        await publication.flush()
+        let preparedCount = await renderer.preparationCount
+        check(published.count == 1 && published[0].0 == "new" && published[0].1.current == "Third",
+              "Only the newest track/seek frame is published after a slow old render")
+        check(preparedCount == 2, "Intermediate requests do not form an unbounded preprocessing queue")
+        publication.submit(request("new", time: 10))
+        await publication.flush()
+        let cachedCount = await renderer.preparationCount
+        check(cachedCount == 2 && published.last?.1.current == "Second", "A boundary or reverse seek reuses its prepared timeline")
+        let replacement = LyricsDocument.parse(original: "[00:05]Replaced same-generation lyric")
+        publication.submit(request("new", revision: 2, document: replacement))
+        await publication.flush()
+        let replacedCount = await renderer.preparationCount
+        check(replacedCount == 3 && published.last?.1.current == "Replaced same-generation lyric",
+              "A newly assigned document revision invalidates cached content even within the same load generation")
+        let stopGate = WidgetBlockingGate()
+        let stopped = ElkWidgetLyricPublication(renderer: ElkWidgetLyricRenderer { document, title, artist in
+            stopGate.blockOnce()
+            return ElkWidgetLyricPlayback.prepare(document: document, trackTitle: title, artistName: artist)
+        })
+        var lateFrames = 0
+        stopped.onFrame = { _, _ in lateFrames += 1 }
+        stopped.submit(request("old"))
+        await stopGate.waitUntilEntered()
+        stopped.stop()
+        stopGate.release()
+        await stopped.flush()
+        check(lateFrames == 0, "Stop invalidates in-flight frames instead of reviving old active playback")
+        print("PASS: actor lyric preprocessing, cache revision, seek/track coalescing and stop invalidation")
+        return checks
+    }
+
+}
+
+
+nonisolated final class WidgetBlockingGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private let semaphore = DispatchSemaphore(value: 0)
+    private var entered = false
+    private var released = false
+    private var timedOut = false
+    var isBlocked: Bool { lock.withLock { entered && !released && !timedOut } }
+    func block() {
+        lock.withLock { entered = true }
+        if semaphore.wait(timeout: .now() + 5) == .timedOut { lock.withLock { timedOut = true } }
+    }
+    func blockOnce() {
+        guard lock.withLock({ !entered }) else { return }
+        block()
+    }
+    func release() { lock.withLock { released = true }; semaphore.signal() }
+    @MainActor func waitUntilEntered() async {
+        for _ in 0..<5_000 {
+            if lock.withLock({ entered }) { return }
+            try? await Task.sleep(for: .milliseconds(1))
+        }
+        preconditionFailure("Controlled I/O suspension was not reached")
+    }
+}
+
+nonisolated final class WidgetWrites: @unchecked Sendable {
+    private let lock = NSLock()
+    private var snapshots: [ElkWidgetSnapshot] = []
+    var values: [ElkWidgetSnapshot] { lock.withLock { snapshots } }
+    func append(_ value: ElkWidgetSnapshot) { lock.withLock { snapshots.append(value) } }
 }

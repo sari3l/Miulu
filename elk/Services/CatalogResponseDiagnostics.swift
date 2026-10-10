@@ -1,11 +1,15 @@
 import Foundation
-#if DEBUG
 import OSLog
-#endif
 
-/// Debug-only, privacy-safe catalog response summaries. This logger never
+/// Privacy-safe catalog diagnostics (response summaries are debug-only). This logger never
 /// receives raw transport payloads, request headers, cookies, or account IDs.
 nonisolated enum CatalogResponseDiagnostics {
+    static func searchFailed(source: CatalogSource, page: Int, error: Error) {
+        // Keep provider diagnostics out of the user-facing search results.
+        // Error text may contain transport details, so keep it private.
+        logger.error("search_failed source=\(source.rawValue, privacy: .public) page=\(page, privacy: .public) error=\(error.localizedDescription, privacy: .private)")
+    }
+
     static func mappedSearch(
         source: CatalogSource,
         page: Int,
@@ -25,10 +29,8 @@ nonisolated enum CatalogResponseDiagnostics {
         #endif
     }
 
-    #if DEBUG
     private static let logger = Logger(
         subsystem: Bundle.main.bundleIdentifier ?? "elk",
         category: "CatalogResponse"
     )
-    #endif
 }

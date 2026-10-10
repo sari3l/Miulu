@@ -5,6 +5,8 @@ struct CatalogAlbumDetailView: View {
     @Environment(SearchState.self) private var search
     @Environment(\.recordsCatalogSearchHistory) private var recordsSearchHistory
     @State private var tracks: [MusicTrackSnapshot] = []
+    @State private var tracksRevision = UUID()
+    @State private var derived = CatalogTrackDerivedPresentation()
     @State private var detailPageTrackIDs: Set<MusicTrackSnapshot.ID> = []
     @State private var nextPage = 1
     @State private var hasMore = true
@@ -43,7 +45,7 @@ struct CatalogAlbumDetailView: View {
             }
 #endif
 
-            ForEach(Array(tracks.enumerated()), id: \.element.id) { index, track in
+            ForEach(tracks.enumerated(), id: \.element.id) { index, track in
 #if os(iOS)
                 RemoteTrackRow(result: track, playbackQueue: tracks, playbackQueueTitle: album.title,
                                recordsSearchHistory: false, albumTrackNumber: index + 1,
@@ -97,9 +99,7 @@ struct CatalogAlbumDetailView: View {
             if !tracks.isEmpty {
                 TrackCollectionSummary(
                     trackCount: tracks.count,
-                    totalDuration: tracks.reduce(0) {
-                        $0 + max(0, $1.duration)
-                    }
+                    totalDuration: derived.loadedRevision == tracksRevision ? derived.totalDuration : 0
                 )
                 .listRowInsets(EdgeInsets())
                 .listRowSeparator(.hidden)
@@ -107,12 +107,13 @@ struct CatalogAlbumDetailView: View {
             }
 
             RelatedArtistsSection(
-                artists: RelatedArtistItem.catalogArtists(in: tracks)
+                artists: derived.loadedRevision == tracksRevision ? derived.artists : []
             )
             .listRowInsets(EdgeInsets())
             .listRowSeparator(.hidden)
             .listRowBackground(RelatedArtistsSection.backgroundColor)
         }
+        .task(id: tracksRevision) { await derived.load(tracks, revision: tracksRevision) }
         .listStyle(.plain)
         .contentMargins(.horizontal, 0, for: .scrollContent)
         .overlay {
@@ -178,6 +179,7 @@ struct CatalogAlbumDetailView: View {
         let generation = UUID()
         requestGeneration = generation
         tracks = []
+        tracksRevision = UUID()
         detailPageTrackIDs = []
         nextPage = 1
         hasMore = true
@@ -185,7 +187,7 @@ struct CatalogAlbumDetailView: View {
         isLoading = false
         errorMessage = nil
 
-        seedFromCurrentSearch()
+        await seedFromCurrentSearch(generation: generation)
         await loadRemainingPages(generation: generation)
     }
 
@@ -221,13 +223,20 @@ struct CatalogAlbumDetailView: View {
                           requestedPage == nextPage,
                           !Task.isCancelled else { return }
 
+                    // Search seeds are provisional; the native endpoint owns
+                    // the album's track order and complete membership.
+                    let existing = tracks, incoming = page.items
+                    let work = Task.detached(priority: .userInitiated) {
+                        let ordered = requestedPage == 1 ? incoming : existing + incoming
+                        return CatalogCollectionSupport.uniqued(ordered, by: \.id)
+                    }
+                    let merged = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
+                    guard generation == requestGeneration, requestedPage == nextPage, !Task.isCancelled else { return }
                     let previousTrackCount = detailPageTrackIDs.count
                     detailPageTrackIDs.formUnion(page.items.map(\.id))
                     let madeProgress = detailPageTrackIDs.count > previousTrackCount
-                    // Search seeds are provisional; the native endpoint owns
-                    // the album's track order and complete membership.
-                    let ordered = requestedPage == 1 ? page.items : tracks + page.items
-                    tracks = CatalogCollectionSupport.uniqued(ordered, by: \.id)
+                    tracks = merged
+                    tracksRevision = UUID()
                     nextPage = requestedPage + 1
                     hasMore = page.hasMore && madeProgress
                     hasLoadedInitialPage = true
@@ -262,11 +271,18 @@ struct CatalogAlbumDetailView: View {
                 return
             }
 
+            let existing = tracks, incoming = page.tracks, albumID = album.id
+            let work = Task.detached(priority: .userInitiated) {
+                let matching = incoming.filter { $0.albumSnapshot?.id == albumID }
+                return CatalogCollectionSupport.uniqued(existing + matching, by: \.id)
+            }
+            let merged = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
+            guard generation == requestGeneration, requestedPage == nextPage, !Task.isCancelled else { return }
             let previousTrackCount = detailPageTrackIDs.count
             detailPageTrackIDs.formUnion(page.tracks.map(\.id))
             let madeProgress = detailPageTrackIDs.count > previousTrackCount
-            let matching = page.tracks.filter { $0.albumSnapshot?.id == album.id }
-            tracks = CatalogCollectionSupport.uniqued(tracks + matching, by: \.id)
+            tracks = merged
+            tracksRevision = UUID()
             nextPage = requestedPage + 1
             hasMore = page.hasMore && madeProgress
             hasLoadedInitialPage = true
@@ -274,10 +290,15 @@ struct CatalogAlbumDetailView: View {
     }
 
     @MainActor
-    private func seedFromCurrentSearch() {
+    private func seedFromCurrentSearch(generation: UUID) async {
         guard let seed = search.remoteResults.first(where: { $0.source == album.source })
         else { return }
-        tracks = seed.tracks.filter { $0.albumSnapshot?.id == album.id }
+        let albumID = album.id
+        let work = Task.detached(priority: .userInitiated) { seed.tracks.filter { $0.albumSnapshot?.id == albumID } }
+        let seeded = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
+        guard generation == requestGeneration, !Task.isCancelled else { return }
+        tracks = seeded
+        tracksRevision = UUID()
         hasLoadedInitialPage = !tracks.isEmpty
     }
 }

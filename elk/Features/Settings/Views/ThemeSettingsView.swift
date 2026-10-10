@@ -2,9 +2,6 @@ import SwiftUI
 
 struct ThemeSettingsView: View {
     @AppStorage(AppTheme.storageKey) private var theme: AppTheme = .northern
-    @AppStorage(PlaybackPreferences.autoAdvanceAfterUnlockFailureStorageKey)
-    private var autoAdvanceAfterUnlockFailure =
-        PlaybackPreferences.autoAdvanceAfterUnlockFailureDefault
 #if os(macOS)
     @AppStorage(DesktopLyricsPreference.storageKey) private var desktopLyricsEnabled = false
     @AppStorage(DesktopLyricsPreference.lineModeStorageKey)
@@ -39,22 +36,20 @@ struct ThemeSettingsView: View {
                 Text("播放")
                     .font(.headline)
 
-                Toggle(isOn: $autoAdvanceAfterUnlockFailure) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("解锁异常时自动切换下一首")
-                            .font(.headline)
-                        Text("开启后，解锁失败时会自动尝试播放队列中的下一首歌曲")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    }
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("无法播放时自动跳过")
+                        .font(.headline)
+                    Text("所有音源均无法播放时，自动尝试下一首待播歌曲；没有待播歌曲时停止。")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(14)
                 .background(Color.secondary.opacity(0.06), in: .rect(cornerRadius: 12))
                 .overlay {
                     RoundedRectangle(cornerRadius: 12)
                         .stroke(Color.secondary.opacity(0.18), lineWidth: 1)
                 }
-                .accessibilityHint("开启后，解锁失败时自动尝试播放队列中的下一首歌曲")
 
 #if os(macOS)
                 Divider()

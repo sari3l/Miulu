@@ -1,11 +1,11 @@
 import Foundation
 
 enum ArtistCollaborationProbe {
-    static let a = MusicArtistSnapshot(source: .netease, providerID: "a", name: "周杰倫")
-    static let b = MusicArtistSnapshot(source: .netease, providerID: "b", name: "李玟")
-    static let c = MusicArtistSnapshot(source: .netease, providerID: "c", name: "温岚")
+    nonisolated static let a = MusicArtistSnapshot(source: .netease, providerID: "a", name: "周杰倫")
+    nonisolated static let b = MusicArtistSnapshot(source: .netease, providerID: "b", name: "李玟")
+    nonisolated static let c = MusicArtistSnapshot(source: .netease, providerID: "c", name: "温岚")
 
-    static func song(_ id: String, title: String = "共同歌曲", artists: [MusicArtistSnapshot]) -> MusicTrackSnapshot {
+    nonisolated static func song(_ id: String, title: String = "共同歌曲", artists: [MusicArtistSnapshot]) -> MusicTrackSnapshot {
         .init(source: artists[0].source, catalogID: id, playbackID: id, title: title,
               artists: artists.map(\.name), album: "专辑", pictureID: nil, lyricID: nil,
               duration: 240, artistSnapshots: artists)
@@ -63,6 +63,38 @@ enum ArtistCollaborationProbe {
         let reverse = await reopened.collaborators(of: b)
         precondition(reverse.map(\.id) == [a.id], "Reverse links must survive relaunch")
 
+        let queuedURL = directory.appending(path: "queued.json")
+        let queued = ArtistCollaborationStore(fileURL: queuedURL)
+        queued.recordInBackground([duet])
+        queued.recordInBackground([song("ab", artists: [a, b, c])])
+        let queuedEdges = await queued.collaborators(of: c)
+        precondition(queuedEdges.count == 2, "Reads must observe all evidence enqueued before them")
+        let queuedReopened = ArtistCollaborationStore(fileURL: queuedURL)
+        let persistedEdges = await queuedReopened.collaborators(of: c)
+        precondition(persistedEdges.count == 2, "Queued updates must retain ordering and persist their final graph")
+        for index in 0..<20 {
+            queued.recordInBackground([song("pending-\(index)", title: "Pending \(index)", artists: [a, c])])
+        }
+        try await queued.clear()
+        let clearedEdges = await queued.collaborators(of: a)
+        precondition(clearedEdges.isEmpty, "A queued old generation must not undo clear")
+        let clearedReopened = ArtistCollaborationStore(fileURL: queuedURL)
+        let reopenedEdges = await clearedReopened.collaborators(of: a)
+        precondition(reopenedEdges.isEmpty, "Cleared queued evidence must not reappear on disk")
+
+        let requestGeneration = queued.recordingGeneration()
+        try await queued.clear()
+        queued.recordInBackground([duet], ifGeneration: requestGeneration)
+        let rejectedLateEdges = await queued.collaborators(of: a)
+        precondition(rejectedLateEdges.isEmpty && !FileManager.default.fileExists(atPath: queuedURL.path),
+                     "A pre-clear network response cannot enqueue graph work after clear or recreate its file")
+        let freshGeneration = queued.recordingGeneration()
+        queued.recordInBackground([duet], ifGeneration: freshGeneration)
+        let freshEdges = await queued.collaborators(of: a)
+        precondition(freshEdges.map(\.id) == [b.id] && FileManager.default.fileExists(atPath: queuedURL.path),
+                     "A request started after clear can enqueue and persist fresh graph evidence")
+        print("PASS production graph conditional enqueue rejects pre-clear response and accepts post-clear response")
+
         let memory = ArtistCollaborationStore(fileURL: nil)
         let state = ArtistCollaborationsState(store: memory)
         let pages = Pages()
@@ -85,7 +117,7 @@ enum ArtistCollaborationProbe {
         }
         await Task.yield()
         request.cancel()
-        await request.value
+        _ = await request.value
         precondition(cancelledState.collaborators.isEmpty && !cancelledState.isLoading)
         let cancelledEdges = await cancelledStore.collaborators(of: a)
         precondition(cancelledEdges.isEmpty, "Cancelled requests must not insert late edges")
@@ -105,7 +137,68 @@ enum ArtistCollaborationProbe {
             .init(items: [song("ac", artists: [a, c])], page: page, pageSize: size, totalCount: 1, hasMore: false)
         }
         precondition(retryState.collaborators.count == 2 && retryState.errorMessage == nil)
+        let clearRacePassed = try await checkClearDuringFetch()
+        precondition(clearRacePassed, "Clearing the graph during a provider fetch must reject the old page and keep retry available")
         print("PASS: persistent bidirectional collaboration graph, cross-source dedup, transitive IDs, multi-artist edges, pagination, cancellation and retry")
+    }
+
+    @MainActor static func checkClearDuringFetch() async throws -> Bool {
+        let directory = URL.temporaryDirectory.appending(path: "elk-collaborations-fetch-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let fileURL = directory.appending(path: "graph.json")
+        let store = ArtistCollaborationStore(fileURL: fileURL)
+        let state = ArtistCollaborationsState(store: store)
+        await state.prepare(for: a, seeds: [], sources: [a.id])
+        let gate = SuspendedPage()
+        let request = Task {
+            await state.loadInitialBatch { _, page, size in
+                await gate.wait()
+                return .init(items: [song("late", artists: [a, b])], page: page, pageSize: size, totalCount: 1, hasMore: false)
+            }
+        }
+        for _ in 0..<400 {
+            if await gate.started { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let didStart = await gate.started
+        precondition(didStart, "Expected the production state to enter its provider request")
+        try await store.clear()
+        precondition(!FileManager.default.fileExists(atPath: fileURL.path))
+        await gate.release()
+        await request.value
+        let lateEdges = await store.collaborators(of: a)
+        let rejected = lateEdges.isEmpty && !FileManager.default.fileExists(atPath: fileURL.path)
+            && !state.isLoading && state.hasMore
+        // Unbuffered diagnostics survive the intentional precondition failure
+        // when this same probe runs against the saved before source.
+        FileHandle.standardOutput.write(Data("\(rejected ? "PASS" : "FAIL") production artist state rejects pre-clear fetched page: edges=\(lateEdges.count), fileExists=\(FileManager.default.fileExists(atPath: fileURL.path)), retryPending=\(state.hasMore)\n".utf8))
+
+        let retry = PageRequests()
+        await state.loadInitialBatch { _, page, size in
+            await retry.record(page)
+            return .init(items: [song("fresh", artists: [a, c])], page: page, pageSize: size, totalCount: 1, hasMore: false)
+        }
+        let freshEdges = await store.collaborators(of: a)
+        let pages = await retry.pages
+        let recovered = pages == [1] && freshEdges.map(\.id) == [c.id]
+            && FileManager.default.fileExists(atPath: fileURL.path) && !state.isLoading
+        FileHandle.standardOutput.write(Data("\(recovered ? "PASS" : "FAIL") production artist state retries unconsumed initial page after clear: pages=\(pages), edges=\(freshEdges.map(\.id))\n".utf8))
+        return rejected && recovered
+    }
+
+    actor SuspendedPage {
+        private(set) var started = false
+        private var continuation: CheckedContinuation<Void, Never>?
+        func wait() async {
+            started = true
+            await withCheckedContinuation { continuation = $0 }
+        }
+        func release() { continuation?.resume(); continuation = nil }
+    }
+
+    actor PageRequests {
+        private(set) var pages: [Int] = []
+        func record(_ page: Int) { pages.append(page) }
     }
 
     static func checkHeroArtwork() async {

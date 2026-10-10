@@ -6,10 +6,13 @@ nonisolated struct PyncmdArtworkRequest {
 }
 
 actor CategoryFixture {
+    let artworkDelay: Duration
     private(set) var categoriesCalls: [CatalogSource: Int] = [:]
     private(set) var artworkCalls: [String: Int] = [:]
     private(set) var peak = 0
     private var active = 0
+
+    init(artworkDelay: Duration = .milliseconds(20)) { self.artworkDelay = artworkDelay }
 
     func categories(_ source: CatalogSource) async throws -> [SearchBrowseCategory] {
         categoriesCalls[source, default: 0] += 1
@@ -22,7 +25,7 @@ actor CategoryFixture {
         active += 1
         peak = max(peak, active)
         defer { active -= 1 }
-        try await Task.sleep(for: .milliseconds(20))
+        try await Task.sleep(for: artworkDelay)
         if category.providerID == "missing" { throw URLError(.notConnectedToInternet) }
         return "https://example.com/\(category.id).jpg"
     }
@@ -91,6 +94,31 @@ actor CategoryFixture {
         let peak = await fixture.peak
         precondition(peak <= 4, "A category grid must bound parallel requests")
 
+        let sharedCategory = SearchBrowseCategory(source: .qq, providerID: "shared-cancel", title: "", group: "")
+        let departing = Task { await directory.artwork(for: sharedCategory) }
+        let remaining = Task { await directory.artwork(for: sharedCategory) }
+        try await Task.sleep(for: .milliseconds(5))
+        departing.cancel()
+        let cancelledResult = await departing.value
+        let retainedResult = await remaining.value
+        precondition(cancelledResult == nil && retainedResult != nil)
+        let sharedCalls = await fixture.artworkCalls
+        precondition(sharedCalls[sharedCategory.id] == 1, "One departing row must not cancel another row's shared request")
+
+        let scrollingFixture = CategoryFixture(artworkDelay: .milliseconds(80))
+        let scrollingDirectory = SearchBrowseDirectory(fetchCategories: { _ in [] }, fetchArtwork: { try await scrollingFixture.artwork($0) })
+        let obsolete = (0..<32).map { index in
+            Task {
+                await scrollingDirectory.artwork(for: SearchBrowseCategory(source: .qq, providerID: "obsolete-\(index)", title: "", group: ""))
+            }
+        }
+        try await Task.sleep(for: .milliseconds(20))
+        obsolete.forEach { $0.cancel() }
+        let visible = await scrollingDirectory.artwork(for: SearchBrowseCategory(source: .qq, providerID: "visible", title: "", group: ""))
+        for task in obsolete { _ = await task.value }
+        let scrollingCalls = await scrollingFixture.artworkCalls.values.reduce(0, +)
+        precondition(visible != nil && scrollingCalls <= 8, "Offscreen rows must release queued artwork lookups")
+
         let radio = RadioContentStore()
         let radioFixture = RadioFixture()
         await radio.load(source: .qq, contextID: "guest") { try await radioFixture.fetch("guest") }
@@ -134,6 +162,6 @@ actor CategoryFixture {
         precondition(cold.state(for: .qq, contextID: "guest").sections.isEmpty)
         await cold.load(source: .qq, contextID: "guest", forceRefresh: true) { try await radioFixture.fetch("recovered") }
         precondition(cold.state(for: .qq, contextID: "guest").phase == .loaded)
-        print("PASS: category coalescing/cache/source isolation/request bounds; radio cache, refresh retention, cancellation, session replacement, empty/error recovery")
+        print("PASS: category coalescing/cache/source isolation/request bounds/shared consumer cancellation/offscreen queue cancellation; radio cache, refresh retention, cancellation, session replacement, empty/error recovery")
     }
 }

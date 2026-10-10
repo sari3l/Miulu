@@ -2,8 +2,13 @@ import SwiftUI
 import SwiftData
 
 struct ArtistsView: View {
-    @Query private var entries: [PlaylistEntry]
+    @State private var presentation = LibraryBrowsePresentation()
     @State private var selectedArtistID: String?
+    @LibraryRead private var libraryRead: LibraryReadSnapshot
+    private var resolvedArtistID: String? {
+        guard let value = selectedArtistID, let id = UUID(uuidString: value) else { return selectedArtistID }
+        return libraryRead.resolve(.artist, id: id)?.uuidString ?? value
+    }
     @State private var searchText = ""
     @State private var favoritesOnly = false
     @State private var sort = LibraryArtistSort.name
@@ -14,35 +19,33 @@ struct ArtistsView: View {
     @Environment(\.modelContext) private var context
 
     var body: some View {
-        let library = collection.snapshotCache.snapshot(entries: entries, context: context)
-        let artists = library.artists.filter {
-            (!favoritesOnly || $0.record?.isFavorite == true) && (
-                searchText.isEmpty || MusicDisplayText.matches($0.name, query: searchText)
-                    || $0.tracks.contains { libraryTrackMatches($0, query: searchText) }
-            )
-        }.sorted { lhs, rhs in
-            let comparison = sort == .name
-                ? lhs.name.localizedStandardCompare(rhs.name)
-                : libraryCompare(lhs.tracks.count, rhs.tracks.count)
-            return comparison == .orderedSame ? lhs.id < rhs.id : sortDirection.includes(comparison)
-        }
-        let selectedArtist = artists.first { $0.id == selectedArtistID }
+        let artists = presentation.artists
+        let tracks = presentation.tracks
+        let selectedArtist = presentation.selectedArtist
         let title = selectedArtist?.name ?? (favoritesOnly ? "喜爱的艺人" : "所有艺人")
-        let visibleIdentities = favoritesOnly ? Set(artists.flatMap { $0.tracks.map(\.libraryIdentity) }) : nil
-        let candidates = selectedArtist?.tracks ?? library.tracks.filter {
-            visibleIdentities?.contains($0.libraryIdentity) ?? true
-        }
-        let tracks = selectedArtist.map { MusicDisplayText.matches($0.name, query: searchText) } == true
-            ? candidates : candidates.filter { libraryTrackMatches($0, query: searchText) }
         GeometryReader { geometry in
-            HStack(spacing: 0) {
-                artistList(artists).frame(width: min(300, max(180, geometry.size.width * 0.28)))
-                Divider()
-                albumList(tracks: tracks, title: title, artistRecord: selectedArtist?.record)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            if geometry.size.width < 600 {
+                VStack(spacing: 0) {
+                    compactArtistPicker(artists, title: title)
+                        .padding(.horizontal, 24)
+                        .padding(.vertical, 12)
+                    Divider()
+                    albumList(tracks: tracks, title: title, artistRecord: selectedArtist?.record)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            } else {
+                HStack(spacing: 0) {
+                    artistList(artists).frame(width: min(300, max(180, geometry.size.width * 0.28)))
+                    Divider()
+                    albumList(tracks: tracks, title: title, artistRecord: selectedArtist?.record)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
             }
         }
         .navigationTitle("艺人")
+        .task(id: presentation.key(cache: collection.browseCache, context: context, request: request)) {
+            await presentation.load(cache: collection.browseCache, context: context, request: request)
+        }
         .librarySearch($searchText, prompt: "在艺人中查找")
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
@@ -51,6 +54,41 @@ struct ArtistsView: View {
             }
         }
         .loadLibraryPlaylists()
+    }
+
+    private var request: LibraryBrowseRequest {
+        LibraryBrowseRequest(kind: .artists, query: searchText, favoritesOnly: favoritesOnly,
+            field: sort.rawValue, descending: sortDirection == .descending, selectedArtistID: resolvedArtistID)
+    }
+
+    private func compactArtistPicker(_ artists: [LibraryArtistGroup], title: String) -> some View {
+        Menu {
+            Picker("艺人", selection: $selectedArtistID) {
+                Label(favoritesOnly ? "喜爱的艺人" : "所有艺人", systemImage: "music.mic")
+                    .tag(Optional<String>.none)
+                ForEach(artists) { artist in
+                    HStack {
+                        Text(artist.name)
+                        if artist.record?.isFavorite == true {
+                            Image(systemName: "star.fill")
+                        }
+                    }
+                    .tag(Optional(artist.id))
+                }
+            }
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "music.mic")
+                Text(title).lineLimit(1)
+                Spacer(minLength: 8)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.caption.weight(.semibold))
+            }
+            .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .accessibilityLabel("选择艺人")
+        .accessibilityValue(title)
     }
 
     private func artistList(_ artists: [LibraryArtistGroup]) -> some View {
@@ -78,7 +116,7 @@ struct ArtistsView: View {
                                 if artist.record?.isFavorite == true {
                                     Image(systemName: "star.fill")
                                         .font(.caption.weight(.semibold))
-                                        .foregroundStyle(selectedArtistID == artist.id ? Color.white : appTheme.tint)
+                                        .foregroundStyle(resolvedArtistID == artist.id ? Color.white : appTheme.tint)
                                         .fixedSize()
                                         .accessibilityLabel("已收藏艺人")
                                         .help("已收藏艺人")
@@ -88,12 +126,12 @@ struct ArtistsView: View {
                         }
                         .padding(12)
                         .contentShape(Rectangle())
-                        .background(selectedArtistID == artist.id ? appTheme.tint : Color.clear,
+                        .background(resolvedArtistID == artist.id ? appTheme.tint : Color.clear,
                                     in: RoundedRectangle(cornerRadius: 10))
-                        .foregroundStyle(selectedArtistID == artist.id ? Color.white : Color.primary)
+                        .foregroundStyle(resolvedArtistID == artist.id ? Color.white : Color.primary)
                     }
                     .buttonStyle(.plain)
-                    .accessibilityAddTraits(selectedArtistID == artist.id ? .isSelected : [])
+                    .accessibilityAddTraits(resolvedArtistID == artist.id ? .isSelected : [])
                     .task(id: artist.id) {
                         if let record = artist.record {
                             await collection.loadArtistArtwork(record, context: context)
@@ -105,16 +143,16 @@ struct ArtistsView: View {
         }
     }
 
-    private func albumList(tracks: [Track], title: String, artistRecord: LocalArtistRecord?) -> some View {
+    private func albumList(tracks: [Track], title: String, artistRecord: LibraryArtistValue?) -> some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 36) {
+            LazyVStack(alignment: .leading, spacing: 0) {
                 HStack {
                     VStack(alignment: .leading, spacing: 10) {
                         HStack {
                             Text(title).font(.largeTitle.bold())
                             if let record = artistRecord {
                                 LibraryFavoriteButton(
-                                    isFavorite: Binding(get: { record.isFavorite }, set: { record.isFavorite = $0 }),
+                                    target: .artist(record.localID), isFavorite: record.isFavorite,
                                     name: title
                                 )
                                 .font(.title2)
@@ -129,10 +167,12 @@ struct ArtistsView: View {
                     Button("随机播放", systemImage: "shuffle") { play(tracks.shuffled(), title: title) }
                         .labelStyle(.iconOnly).disabled(tracks.isEmpty)
                 }
-                ForEach(PlaylistLibrarySnapshot.albums(in: tracks)) { album in
+                .padding(.bottom, 36)
+                if presentation.isLoading && presentation.albums.isEmpty { ProgressView().frame(maxWidth: .infinity) }
+                ForEach(presentation.albums) { album in
                     LibraryAlbumSection(album: album)
                 }
-                if tracks.isEmpty {
+                if tracks.isEmpty && !presentation.isLoading {
                     ContentUnavailableView("没有匹配的歌曲", systemImage: "music.mic")
                 }
             }
@@ -146,7 +186,7 @@ struct ArtistsView: View {
     }
 }
 
-private enum LibraryArtistSort: LibrarySortOption {
+private enum LibraryArtistSort: String, LibrarySortOption {
     case name, trackCount
     var title: String { self == .name ? "艺人" : "歌曲数量" }
 }

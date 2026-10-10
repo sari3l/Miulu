@@ -6,20 +6,17 @@ struct IOSPlaybackTransportControls: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            Button {
-                player.isShuffled.toggle()
-            } label: {
-                Image(systemName: "shuffle")
-                    .opacity(player.isShuffled ? 1 : 0.5)
-                    .frame(width: 44, height: 44)
+            // Balance the PiP affordance while keeping play/pause centered.
+            Color.clear.frame(width: 44, height: 44).accessibilityHidden(true)
+            Button(action: player.previous) {
+                Image(systemName: "backward.fill")
+                    .font(.title2)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 60)
+                    .contentShape(Rectangle())
             }
-            .accessibilityLabel("随机播放")
-            .accessibilityValue(player.isShuffled ? "已开启" : "已关闭")
-            Spacer(minLength: 0)
-            Button("上一首", systemImage: "backward.fill", action: player.previous)
-                .font(.title2)
-                .frame(width: 44, height: 52)
-            Spacer(minLength: 0)
+            .accessibilityLabel("上一首")
+            .accessibilityIdentifier("nowPlayingPrevious")
             Button(action: player.toggle) {
                 ZStack {
                     Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
@@ -30,35 +27,29 @@ struct IOSPlaybackTransportControls: View {
                         ProgressView().tint(.white)
                     }
                 }
-                .frame(width: 64, height: 60)
+                .frame(maxWidth: .infinity)
+                .frame(height: 60)
+                .contentShape(Rectangle())
             }
             .disabled(player.isResolving)
             .accessibilityLabel(player.isResolving ? "正在准备播放" : player.isPlaying ? "暂停" : "播放")
-            Spacer(minLength: 0)
-            Button("下一首", systemImage: "forward.fill", action: player.next)
-                .font(.title2)
-                .frame(width: 44, height: 52)
-            Spacer(minLength: 0)
-            Button(action: player.cycleRepeat) {
-                Image(systemName: player.repeatMode == .one ? "repeat.1" : "repeat")
-                    .opacity(player.repeatMode == .off ? 0.5 : 1)
-                    .frame(width: 44, height: 44)
+            .accessibilityIdentifier("nowPlayingPlayPause")
+            Button(action: player.next) {
+                Image(systemName: "forward.fill")
+                    .font(.title2)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 60)
+                    .contentShape(Rectangle())
             }
-            .accessibilityLabel("循环播放")
-            .accessibilityValue(repeatDescription)
+            .accessibilityLabel("下一首")
+            .accessibilityIdentifier("nowPlayingNext")
+            LyricsPictureInPictureButton()
         }
         .labelStyle(.iconOnly)
         .buttonStyle(PlaybackControlButtonStyle())
         .disabled(player.currentTrack == nil)
     }
 
-    private var repeatDescription: String {
-        switch player.repeatMode {
-        case .off: "已关闭"
-        case .all: "列表循环"
-        case .one: "单曲循环"
-        }
-    }
 }
 
 struct IOSPlaybackProgressControls: View {

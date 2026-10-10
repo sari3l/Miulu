@@ -21,6 +21,10 @@ final class CarPlayContentStore {
     @ObservationIgnored private var publicTask: Task<Void, Never>?
     @ObservationIgnored private var accountTask: Task<Void, Never>?
     @ObservationIgnored private var artistTask: Task<Void, Never>?
+    @ObservationIgnored private var artistProfileTask: Task<Void, Never>?
+    @ObservationIgnored private var requestedArtistProfile: HomeArtistProfile?
+    @ObservationIgnored private var artistLoadGeneration = UUID()
+    @ObservationIgnored private var artistGeneration = UUID()
     @ObservationIgnored private var accountGeneration = UUID()
     static let accountSources: [CatalogSource] = [.netease, .qq]
     static let discoveryKinds: [MusicDiscoveryFeedKind] = [.newReleases, .newAlbums, .playlists]
@@ -95,24 +99,49 @@ final class CarPlayContentStore {
     }
 
     func loadArtists(force: Bool = false) {
-        guard let entries = try? services.context.fetch(FetchDescriptor<PlaylistEntry>()),
-              let tracks = try? services.context.fetch(FetchDescriptor<LocalTrackRecord>()),
-              let albums = try? services.context.fetch(FetchDescriptor<LocalAlbumRecord>()),
-              let artists = try? services.context.fetch(FetchDescriptor<LocalArtistRecord>()) else { return }
-        let profile = HomeArtistProfile.snapshot(recent: entries.filter { $0.playlist?.kind == .recentlyPlayed },
-            favoriteArtists: artists.filter(\.isFavorite), tracks: tracks, albums: albums)
-        artistTask?.cancel()
-        artistTask = Task { await self.artists.load(profile: profile, using: services.search, forceRefresh: force) }
+        artistProfileTask?.cancel()
+        let token = UUID()
+        artistGeneration = token
+        artistProfileTask = Task { [weak self] in
+            guard let self else { return }
+            defer { if artistGeneration == token { artistProfileTask = nil } }
+            do {
+                try Task.checkCancellation()
+                let store = LibraryReadStore.shared(in: services.context)
+                let library = store.snapshot
+                let profile = try await HomeArtistProfile.snapshotAsync(recent: library.recentEntries,
+                    favoriteArtists: library.favoriteArtists, favoriteEntries: library.favoriteEntries,
+                    albums: library.favoriteAlbums, library: library)
+                guard !Task.isCancelled, artistGeneration == token, store.snapshot.revision == library.revision else { return }
+                // A new preparation must not restart the same in-flight network
+                // request whenever another recent-playback save arrives.
+                if !force, artistTask != nil, requestedArtistProfile == profile { return }
+                artistTask?.cancel()
+                requestedArtistProfile = profile
+                let loadToken = UUID()
+                artistLoadGeneration = loadToken
+                artistTask = Task { [weak self] in
+                    guard let self else { return }
+                    defer { if artistLoadGeneration == loadToken { artistTask = nil } }
+                    await artists.load(profile: profile, using: services.search, forceRefresh: force)
+                }
+            } catch { /* A newer refresh or disconnect owns the next profile. */ }
+        }
     }
 
     func stop() {
         accountGeneration = UUID()
+        artistGeneration = UUID()
+        artistLoadGeneration = UUID()
         publicTask?.cancel()
         accountTask?.cancel()
         artistTask?.cancel()
+        artistProfileTask?.cancel()
         publicTask = nil
         accountTask = nil
         artistTask = nil
+        artistProfileTask = nil
+        requestedArtistProfile = nil
     }
 }
 #endif

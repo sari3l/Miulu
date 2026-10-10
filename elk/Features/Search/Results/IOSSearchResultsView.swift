@@ -5,7 +5,7 @@ struct IOSSearchResultsView: View {
     let query: String
     let result: SourceSearchResult?
     let bestResults: [BestSearchResult]
-    let playlists: [Playlist]
+    let playlists: [LibraryPlaylistValue]
     let isLoading: Bool
 
     @Environment(\.appTheme) private var appTheme
@@ -34,12 +34,6 @@ struct IOSSearchResultsView: View {
                             .font(.subheadline)
                             .padding(.vertical, 16)
                     }
-                }
-                if let message = result?.errorMessage {
-                    Label(message, systemImage: "exclamationmark.triangle")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .padding(.vertical, 12)
                 }
                 resultRows
                 if !isLoading && categoryIsEmpty {
@@ -124,15 +118,15 @@ struct IOSSearchResultsView: View {
     }
 
     private func albumRow(_ album: MusicAlbumSnapshot) -> some View {
-        NavigationLink(value: Route.catalogAlbum(album)) {
+        MusicArtworkNavigationLink(value: Route.catalogAlbum(album), matchesArtworkOnly: true) {
             destinationLabel(title: album.title, subtitle: "专辑 · \(album.artistNames.joined(separator: " / "))", seed: String(describing: album.id), artwork: album.artworkURL)
         }
         .buttonStyle(.plain)
         .overlay(alignment: .bottom) { rowSeparator }
     }
 
-    private func playlistRow(_ playlist: Playlist) -> some View {
-        NavigationLink(value: Route.playlist(playlist.localID)) {
+    private func playlistRow(_ playlist: LibraryPlaylistValue) -> some View {
+        MusicArtworkNavigationLink(value: Route.playlist(playlist.localID), matchesArtworkOnly: true) {
             destinationLabel(title: playlist.name, subtitle: "播放列表", seed: playlist.coverSeed, artwork: playlist.pictureID)
         }
         .buttonStyle(.plain)
@@ -143,6 +137,7 @@ struct IOSSearchResultsView: View {
         HStack(spacing: 14) {
             ArtworkView(seed: seed, url: artwork, cornerRadius: isArtist ? 28 : 5, targetSize: 56)
                 .frame(width: 56, height: 56)
+                .musicArtworkSource()
             VStack(alignment: .leading, spacing: 3) {
                 Text(MusicDisplayText.simplified(title))
                     .font(.body)

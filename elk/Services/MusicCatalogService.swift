@@ -291,6 +291,7 @@ nonisolated struct MusicCatalogService: Sendable {
         page: Int = 1,
         limit: Int = 12
     ) async -> [SourceSearchResult] {
+        let graphGeneration = ArtistCollaborationStore.shared.recordingGeneration()
         let requestedPage = max(page, 1)
         let requestedLimit = max(limit, 1)
         let requestedSources = registry.catalogSources.filter(sources.contains)
@@ -347,6 +348,7 @@ nonisolated struct MusicCatalogService: Sendable {
                             errorMessage: nil
                         )
                     } catch {
+                        CatalogResponseDiagnostics.searchFailed(source: source, page: requestedPage, error: error)
                         return SourceSearchResult(
                             source: source,
                             page: requestedPage,
@@ -366,7 +368,7 @@ nonisolated struct MusicCatalogService: Sendable {
                 sourceOrder(lhs.source) < sourceOrder(rhs.source)
             }
         }
-        await ArtistCollaborationStore.shared.record(results.flatMap(\.tracks))
+        ArtistCollaborationStore.shared.recordInBackground(results.flatMap(\.tracks), ifGeneration: graphGeneration)
         return results
     }
 
@@ -407,8 +409,16 @@ nonisolated struct MusicCatalogService: Sendable {
         else {
             throw MusicServiceError.sourceUnavailable
         }
-        let cacheKey = CatalogResponseCache.key(["album", albumID.source.rawValue, albumID.providerID, String(page), String(limit)])
-        if let cached = await CatalogResponseCache.shared.value(for: cacheKey, as: MusicCatalogPage<MusicTrackSnapshot>.self) { return cached }
+        let contextProvider = service as? any CatalogSnapshotContextProviding
+        let contextID = await contextProvider?.catalogSnapshotContextID() ?? "public"
+        let cacheKey = CatalogResponseCache.key(["album", albumID.source.rawValue, albumID.providerID, contextID, String(page), String(limit)])
+        let lookup = await CatalogResponseCache.shared.lookup(for: cacheKey, as: MusicCatalogPage<MusicTrackSnapshot>.self)
+        if let cached = lookup.value {
+            try Task.checkCancellation()
+            guard (await contextProvider?.catalogSnapshotContextID() ?? "public") == contextID else { throw CancellationError() }
+            return cached
+        }
+        let graphGeneration = ArtistCollaborationStore.shared.recordingGeneration()
         let result = try await service.albumTracks(
             id: albumID.providerID,
             page: max(page, 1),
@@ -417,9 +427,11 @@ nonisolated struct MusicCatalogService: Sendable {
         guard result.items.allSatisfy({ $0.source == albumID.source }) else {
             throw MusicServiceError.invalidResponse
         }
-        await ArtistCollaborationStore.shared.record(result.items)
         try Task.checkCancellation()
-        await CatalogResponseCache.shared.insert(result, for: cacheKey)
+        guard (await contextProvider?.catalogSnapshotContextID() ?? "public") == contextID else { throw CancellationError() }
+        if await CatalogResponseCache.shared.insert(result, for: cacheKey, ifGeneration: lookup.generation) {
+            ArtistCollaborationStore.shared.recordInBackground(result.items, ifGeneration: graphGeneration)
+        }
         return result
     }
 
@@ -442,16 +454,26 @@ nonisolated struct MusicCatalogService: Sendable {
         else {
             throw MusicServiceError.sourceUnavailable
         }
-        let cacheKey = CatalogResponseCache.key(["artist", artistID.source.rawValue, artistID.providerID, String(page), String(limit)])
-        if let cached = await CatalogResponseCache.shared.value(for: cacheKey, as: MusicArtistContent.self) { return cached }
+        let contextProvider = service as? any CatalogSnapshotContextProviding
+        let contextID = await contextProvider?.catalogSnapshotContextID() ?? "public"
+        let cacheKey = CatalogResponseCache.key(["artist", artistID.source.rawValue, artistID.providerID, contextID, String(page), String(limit)])
+        let lookup = await CatalogResponseCache.shared.lookup(for: cacheKey, as: MusicArtistContent.self)
+        if let cached = lookup.value {
+            try Task.checkCancellation()
+            guard (await contextProvider?.catalogSnapshotContextID() ?? "public") == contextID else { throw CancellationError() }
+            return cached
+        }
+        let graphGeneration = ArtistCollaborationStore.shared.recordingGeneration()
         let result = try await service.artistContent(
             id: artistID.providerID,
             page: max(page, 1),
             limit: max(limit, 1)
         )
-        await ArtistCollaborationStore.shared.record(result.tracks.items)
         try Task.checkCancellation()
-        await CatalogResponseCache.shared.insert(result, for: cacheKey)
+        guard (await contextProvider?.catalogSnapshotContextID() ?? "public") == contextID else { throw CancellationError() }
+        if await CatalogResponseCache.shared.insert(result, for: cacheKey, ifGeneration: lookup.generation) {
+            ArtistCollaborationStore.shared.recordInBackground(result.tracks.items, ifGeneration: graphGeneration)
+        }
         return result
     }
 
@@ -518,12 +540,9 @@ nonisolated struct MusicCatalogService: Sendable {
 
     func lyrics(for request: CatalogLyricsRequest) async throws -> SourceLyrics {
         guard registry.catalogService(for: request.source) != nil else { throw MusicServiceError.sourceUnavailable }
-        let key = CatalogResponseCache.key(["lyrics", request.source.rawValue, request.playbackID, request.lyricID ?? ""])
-        if let cached = await CatalogResponseCache.shared.value(for: key, as: SourceLyrics.self) { return cached }
-        let result = try await loadLyrics(for: request)
-        try Task.checkCancellation()
-        await CatalogResponseCache.shared.insert(result, for: key, lifetime: 86400)
-        return result
+        // The playback lyrics cache owns persistence and explicit refresh.
+        // A second response-cache layer here would hide that invalidation.
+        return try await loadLyrics(for: request)
     }
 
     private func loadLyrics(for request: CatalogLyricsRequest) async throws -> SourceLyrics {

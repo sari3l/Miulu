@@ -216,12 +216,15 @@ struct NowPlayingView: View {
 
     private func toggleFavorite() {
         guard let track = player.currentTrack else { return }
-        do {
-            try library.toggleFavorite(track, in: modelContext)
-        } catch {
-            modelContext.rollback()
-            favoriteErrorMessage = error.localizedDescription
-            isShowingFavoriteError = true
+        Task { @MainActor in
+            do {
+                try await library.toggleFavorite(track, in: modelContext)
+            } catch is CancellationError {
+                return
+            } catch {
+                favoriteErrorMessage = error.localizedDescription
+                isShowingFavoriteError = true
+            }
         }
     }
 }

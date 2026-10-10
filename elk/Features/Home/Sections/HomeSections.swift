@@ -1,5 +1,6 @@
 import SwiftUI
 import SwiftData
+import Observation
 
 struct HomeHeader: View {
     var body: some View {
@@ -17,10 +18,10 @@ struct HomeFeaturedSection: View {
     let loggedInSources: [CatalogSource]
     let recommendationStates: [CatalogSource: HomeSourceRecommendationState]
     let retryRecommendations: (CatalogSource) -> Void
-    let playPlaylist: (Playlist) -> Void
+    let playPlaylist: (LibraryPlaylistValue) -> Void
     let playTrack: (Track) -> Void
     let playAlbum: (Album) -> Void
-    let playRemotePlaylist: (MusicPlaylistSnapshot) async throws -> Void
+    let playRemotePlaylist: (MusicPlaylistSnapshot, PlaybackIntent) async throws -> Void
     let playTrackQueue: (CatalogSource, [Track]) -> Void
     var title = "专属精选推荐"
     var subtitle = "基于你的音乐账号、资料库与最近播放"
@@ -114,9 +115,10 @@ private struct HomeRecentlyPlayedCard: View {
             subtitle: item.subtitle,
             seed: item.artworkSeed,
             url: item.artworkURL,
-            navigationValue: nil,
+            navigationValue: item.navigationRoute,
             playbackState: playbackState,
-            playbackAction: playbackAction
+            playbackAction: playbackAction,
+            opensPlayerOnArtworkTap: !item.isAlbum
         )
     }
 
@@ -142,67 +144,30 @@ private struct HomeRecentlyPlayedCard: View {
 struct HomeRecentlyPlayedContainer: View {
     @Environment(PlayerController.self) private var player
     @Environment(\.modelContext) private var modelContext
-    @Query private var playlists: [Playlist]
-    @Query private var playlistEntries: [PlaylistEntry]
-
-    init() {
-        let playlistPredicate = #Predicate<Playlist> {
-            $0.ownershipRaw == "local"
-                && $0.sourceRaw == "mock"
-                && $0.kindRaw == "recentlyPlayed"
-        }
-        let entryPredicate = #Predicate<PlaylistEntry> {
-            $0.playlist?.kindRaw == "recentlyPlayed"
-        }
-        _playlists = Query(filter: playlistPredicate, sort: \Playlist.createdAt)
-        _playlistEntries = Query(filter: entryPredicate)
+    @LibraryRead private var libraryRead: LibraryReadSnapshot
+    private var playlists: [LibraryPlaylistValue] {
+        libraryRead.playlists.filter { $0.ownership == .local && $0.source == .mock && $0.kind == .recentlyPlayed }.sorted { $0.createdAt < $1.createdAt }
     }
+    @State private var presentation = HomeRecentlyPlayedPresentation()
 
     var body: some View {
-        HomeRecentlyPlayedSection(
-            items: recentItems,
-            playlistID: recentPlaylist?.localID,
-            playItem: play
-        )
+        // A lazy stack drops an empty Shelf before its task can appear.
+        // Keep a layout anchor while the first cached snapshot is prepared.
+        ZStack(alignment: .topLeading) {
+            Color.clear.frame(height: 0)
+            HomeRecentlyPlayedSection(
+                items: presentation.items,
+                playlistID: recentPlaylist?.localID,
+                playItem: play
+            )
+        }
+        .task(id: presentation.key(playlistID: recentPlaylist?.localID, snapshot: libraryRead)) {
+            await presentation.load(playlistID: recentPlaylist?.localID, snapshot: libraryRead)
+        }
     }
 
-    private var recentPlaylist: Playlist? {
+    private var recentPlaylist: LibraryPlaylistValue? {
         playlists.first
-    }
-
-    private var recentEntries: [PlaylistEntry] {
-        guard let playlistID = recentPlaylist?.localID else { return [] }
-        return playlistEntries
-            .filter { $0.playlist?.localID == playlistID }
-            .sorted { lhs, rhs in
-                let lhsDate = lhs.lastPlayedAt ?? lhs.addedAt
-                let rhsDate = rhs.lastPlayedAt ?? rhs.addedAt
-                if lhsDate != rhsDate { return lhsDate > rhsDate }
-                return lhs.position < rhs.position
-            }
-    }
-
-    private var recentItems: [HomeRecentlyPlayedItem] {
-        var builders: [HomeRecentlyPlayedItemBuilder] = []
-        var builderIndexByIdentity: [HomeRecentlyPlayedIdentity: Int] = [:]
-
-        for entry in recentEntries {
-            guard let track = entry.resolvedTrack else { continue }
-            let identity = HomeRecentlyPlayedIdentity(track: track)
-
-            if let index = builderIndexByIdentity[identity] {
-                builders[index].append(track)
-            } else if builders.count < 12 {
-                builderIndexByIdentity[identity] = builders.count
-                builders.append(
-                    HomeRecentlyPlayedItemBuilder(identity: identity, track: track)
-                )
-            }
-        }
-
-        return builders.map { builder in
-            HomeRecentlyPlayedItem(builder)
-        }
     }
 
     private func play(_ item: HomeRecentlyPlayedItem) {
@@ -220,6 +185,60 @@ struct HomeRecentlyPlayedContainer: View {
     }
 }
 
+/// Opening the player invalidates its underlying view tree. Retain the recent
+/// shelf's projections so that transition never rebuilds the entire history.
+@MainActor @Observable
+private final class HomeRecentlyPlayedPresentation {
+    struct Key: Equatable {
+        let playlistID: UUID?
+        let sourceRevision: UUID
+    }
+    private(set) var items: [HomeRecentlyPlayedItem] = []
+    @ObservationIgnored private var loadedKey: Key?
+    @ObservationIgnored private var generation = UUID()
+    @ObservationIgnored private(set) var buildCount = 0
+
+    func key(playlistID: UUID?, snapshot: LibraryReadSnapshot) -> Key {
+        Key(playlistID: playlistID, sourceRevision: snapshot.revision)
+    }
+
+    func load(playlistID: UUID?, snapshot: LibraryReadSnapshot) async {
+        let nextKey = key(playlistID: playlistID, snapshot: snapshot)
+        guard !Task.isCancelled else { return }
+        let token = UUID(); generation = token
+        guard nextKey != loadedKey else { return }
+        let worker = Task.detached(priority: .userInitiated) {
+            try Task.checkCancellation()
+            let id = playlistID.flatMap { snapshot.resolve(.playlist, id: $0) }
+            return snapshot.entries.filter { $0.playlistID == id && id != nil }.sorted {
+                let lhs = $0.lastPlayedAt ?? $0.addedAt, rhs = $1.lastPlayedAt ?? $1.addedAt
+                return lhs == rhs ? $0.position < $1.position : lhs > rhs
+            }
+        }
+        do {
+            let ordered = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
+            var builders: [HomeRecentlyPlayedItemBuilder] = []
+            var indices: [HomeRecentlyPlayedIdentity: Int] = [:]
+            var budget = LibraryBrowseBudget()
+            for entry in ordered {
+                guard !Task.isCancelled, generation == token else { return }
+                if let track = entry.resolvedTrack(in: snapshot) {
+                    let identity = HomeRecentlyPlayedIdentity(track: track)
+                    if let index = indices[identity] { builders[index].append(track) }
+                    else if builders.count < 12 {
+                        indices[identity] = builders.count
+                        builders.append(HomeRecentlyPlayedItemBuilder(identity: identity, track: track))
+                    }
+                }
+                try await budget.checkpoint()
+            }
+            guard !Task.isCancelled, generation == token else { return }
+            items = builders.map(HomeRecentlyPlayedItem.init)
+            loadedKey = nextKey; buildCount += 1
+        } catch { }
+    }
+}
+
 private struct HomeRecentlyPlayedItem: Identifiable {
     let id: HomeRecentlyPlayedIdentity
     let representativeTrack: Track
@@ -232,6 +251,24 @@ private struct HomeRecentlyPlayedItem: Identifiable {
     let artworkURL: String?
 
     var isAlbum: Bool { id.isAlbum }
+
+    var navigationRoute: Route? {
+#if os(iOS)
+        guard isAlbum else { return nil }
+        let snapshot = representativeTrack.pendingCatalogSnapshotData
+            .flatMap { try? JSONDecoder().decode(MusicTrackSnapshot.self, from: $0) }
+            ?? UnifiedRecordingStore.snapshot(representativeTrack)
+        switch HomeRecentlyPlayedAlbumDestination.resolve(
+            album: album, snapshot: snapshot, catalogAlbumID: catalogAlbumID,
+            title: title, artworkURL: artworkURL
+        ) {
+        case .local(let id): return .album(id)
+        case .catalog(let album): return .catalogAlbum(album)
+        }
+#else
+        return nil
+#endif
+    }
 
     init(_ builder: HomeRecentlyPlayedItemBuilder) {
         let representativeTrack = builder.tracks[0]

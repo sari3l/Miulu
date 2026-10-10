@@ -3,21 +3,35 @@ import CryptoKit
 import Foundation
 import UIKit
 
-@MainActor
-enum ElkWidgetArtworkCache {
-    private static func fileName(reference: String) -> String {
+actor ElkWidgetArtworkCache {
+    private static let shared = ElkWidgetArtworkCache()
+    nonisolated private static func fileName(reference: String) -> String {
         SHA256.hash(data: Data(reference.utf8)).map { String(format: "%02x", $0) }.joined() + ".jpg"
     }
 
-    static func cachedFileName(reference: String, store: ElkWidgetSnapshotStore) -> String? {
+    nonisolated private static func cachedFileName(reference: String, store: ElkWidgetSnapshotStore) -> String? {
         let name = fileName(reference: reference)
         guard let url = store.artworkURL(fileName: name), FileManager.default.fileExists(atPath: url.path) else { return nil }
         return name
     }
 
     static func prepare(reference: String, store: ElkWidgetSnapshotStore) async -> String? {
-        if let cached = cachedFileName(reference: reference, store: store) { return cached }
-        let name = fileName(reference: reference)
+        await shared.prepareArtwork(reference: reference, store: store)
+    }
+
+    /// Resolve the App Group directory and disk cache on the artwork executor.
+    static func prepare(reference: String) async -> String? {
+        await shared.prepareArtwork(reference: reference)
+    }
+
+    private func prepareArtwork(reference: String) async -> String? {
+        guard !Task.isCancelled else { return nil }
+        return await prepareArtwork(reference: reference, store: ElkWidgetSnapshotStore())
+    }
+
+    private func prepareArtwork(reference: String, store: ElkWidgetSnapshotStore) async -> String? {
+        if let cached = Self.cachedFileName(reference: reference, store: store) { return cached }
+        let name = Self.fileName(reference: reference)
         guard let url = store.artworkURL(fileName: name),
               let request = ArtworkImageRequest(reference: reference, targetSize: 512, displayScale: 1) else { return nil }
         do {
@@ -40,7 +54,11 @@ enum ElkWidgetArtworkCache {
     }
 
     /// Keep a small grace cache for timelines the system hasn't replaced yet.
-    static func prune(store: ElkWidgetSnapshotStore, keeping names: Set<String>) {
+    static func prune(store: ElkWidgetSnapshotStore, keeping names: Set<String>) async {
+        await shared.pruneArtwork(store: store, keeping: names)
+    }
+
+    private func pruneArtwork(store: ElkWidgetSnapshotStore, keeping names: Set<String>) {
         guard let folder = store.directory?.appendingPathComponent("Artwork", isDirectory: true),
               let files = try? FileManager.default.contentsOfDirectory(at: folder,
                   includingPropertiesForKeys: [.contentModificationDateKey]) else { return }

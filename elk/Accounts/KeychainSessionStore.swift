@@ -54,6 +54,7 @@ actor KeychainSessionStore {
 
     func save(_ session: [String: String], for source: CatalogSource) throws {
         var local = try localRecord(for: source)
+        guard local.session != session else { return }
         local.session = session
         try writeLocal(local, for: source)
     }
@@ -65,8 +66,13 @@ actor KeychainSessionStore {
     }
 
     /// Called after the provider verified the account for a completed QR login.
-    func publishLogin(for source: CatalogSource) throws {
+    func currentMutationRevision(for source: CatalogSource) -> UInt64 {
+        latestMutationRevision[source, default: 0]
+    }
+
+    func publishLogin(for source: CatalogSource, expectedMutationRevision: UInt64? = nil) throws {
         try Task.checkCancellation()
+        try validateMutationRevision(expectedMutationRevision, for: source)
         var local = try localRecord(for: source)
         guard let session = local.session, Self.syncValues(session, for: source) != nil else {
             throw MusicSessionStorageError.noSession
@@ -108,7 +114,9 @@ actor KeychainSessionStore {
         try writeLocal(local, for: source)
     }
 
-    func resumeSynchronization(for source: CatalogSource) throws {
+    func resumeSynchronization(for source: CatalogSource, expectedMutationRevision: UInt64? = nil) throws {
+        try Task.checkCancellation()
+        try validateMutationRevision(expectedMutationRevision, for: source)
         var local = try localRecord(for: source)
         local.isSignedOut = false
         local.cloudID = nil
@@ -121,6 +129,10 @@ actor KeychainSessionStore {
         guard revision >= latestMutationRevision[source, default: 0] else { return false }
         latestMutationRevision[source] = revision
         return true
+    }
+
+    private func validateMutationRevision(_ expected: UInt64?, for source: CatalogSource) throws {
+        if let expected, expected != currentMutationRevision(for: source) { throw CancellationError() }
     }
 
     private func localRecord(for source: CatalogSource) throws -> LocalMusicSession {

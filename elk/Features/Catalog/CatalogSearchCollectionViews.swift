@@ -5,12 +5,13 @@ struct CatalogSongResultsView: View {
     var artistRanking: CatalogArtistSongsRoute? = nil
 
     @Environment(SearchState.self) private var search
-    @State private var tracks: [MusicTrackSnapshot] = []
-    @State private var nextPage = 1
-    @State private var hasMore = true
-    @State private var isLoading = false
-    @State private var errorMessage: String?
-    @State private var requestGeneration = UUID()
+    @State private var pagination = CatalogCollectionPagination<LoadRequest, MusicTrackSnapshot>()
+    private var tracks: [MusicTrackSnapshot] { pagination.items }
+    private var nextPage: Int { pagination.nextPage }
+    private var hasMore: Bool { pagination.hasMore }
+    private var isLoading: Bool { pagination.isLoading }
+    private var errorMessage: String? { pagination.errorMessage }
+    private var loadRequest: LoadRequest { LoadRequest(route: route, ranking: artistRanking) }
 
     private struct LoadRequest: Hashable {
         let route: CatalogQueryRoute
@@ -21,13 +22,13 @@ struct CatalogSongResultsView: View {
         content
             .catalogLibraryMetadata()
             .navigationTitle(artistRanking == nil ? "歌曲" : "歌曲排行")
-            .task(id: LoadRequest(route: route, ranking: artistRanking)) {
-                await reload()
+            .task(id: loadRequest) {
+                let shouldLoad = pagination.prepare(loadRequest, seed: artistRanking?.tracks ?? [],
+                                   nextPage: artistRanking?.nextPage ?? 1,
+                                   hasMore: artistRanking?.hasMore ?? true)
+                if shouldLoad { await loadNext() }
             }
-            .onDisappear {
-                requestGeneration = UUID()
-                isLoading = false
-            }
+            .onDisappear { pagination.cancelLoading() }
     }
 
     @ViewBuilder
@@ -87,8 +88,7 @@ struct CatalogSongResultsView: View {
 
     private var retryButton: some View {
         Button("重试加载") {
-            let generation = requestGeneration
-            Task { await loadNext(generation: generation) }
+            Task { await loadNext(forceRefresh: true) }
         }
         .buttonStyle(.bordered)
     }
@@ -99,8 +99,7 @@ struct CatalogSongResultsView: View {
             paginationError(message: errorMessage)
         } else if hasMore {
             Button {
-                let generation = requestGeneration
-                Task { await loadNext(generation: generation) }
+                Task { await loadNext() }
             } label: {
                 HStack(spacing: 8) {
                     if isLoading {
@@ -116,8 +115,7 @@ struct CatalogSongResultsView: View {
             .id(nextPage)
             .onAppear {
                 guard !isLoading else { return }
-                let generation = requestGeneration
-                Task { await loadNext(generation: generation) }
+                Task { await loadNext() }
             }
         } else if !tracks.isEmpty {
             Text("已显示全部歌曲")
@@ -133,8 +131,7 @@ struct CatalogSongResultsView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
             Button("重试加载") {
-                let generation = requestGeneration
-                Task { await loadNext(generation: generation) }
+                Task { await loadNext(forceRefresh: true) }
             }
             .buttonStyle(.borderless)
         }
@@ -142,87 +139,55 @@ struct CatalogSongResultsView: View {
     }
 
     @MainActor
-    private func reload() async {
-        let generation = UUID()
-        requestGeneration = generation
-        tracks = artistRanking?.tracks ?? []
-        nextPage = artistRanking?.nextPage ?? 1
-        hasMore = artistRanking?.hasMore ?? true
-        errorMessage = nil
-        isLoading = false
-        if tracks.isEmpty { await loadNext(generation: generation) }
+    private func loadNext(forceRefresh: Bool = false) async {
+        let request = loadRequest
+        await pagination.loadNext(for: request, fetch: { pageNumber in
+            let result: SourceSearchResult?
+            if let ranking = request.ranking, ranking.usesNativeDetail {
+                let content = try await search.artistContent(for: ranking.artist, page: pageNumber, limit: ranking.pageSize)
+                result = SourceSearchResult(source: ranking.artist.source, page: pageNumber,
+                    hasMore: content.tracks.hasMore && !content.tracks.items.isEmpty,
+                    tracks: content.tracks.items, errorMessage: nil)
+            } else {
+                result = await search.page(for: request.route, number: pageNumber,
+                    limit: request.ranking?.pageSize ?? (request.route.source == .joox ? 20 : 36),
+                    forceRefresh: forceRefresh)
+            }
+            try Task.checkCancellation()
+            guard let result else { throw MusicServiceError.requestFailed("没有收到音乐服务的响应") }
+            if let message = result.errorMessage { throw MusicServiceError.requestFailed(message) }
+            let pageTracks = result.tracks.filter { track in
+                guard let ranking = request.ranking, !ranking.usesNativeDetail else { return true }
+                return track.artistSnapshots.contains { $0.matches(ranking.artist) }
+            }
+            return CatalogCollectionPage(items: pageTracks, hasMore: result.hasMore)
+        }, merge: { existing, incoming in
+            let input = merging(existing, with: incoming)
+            return await Task.detached(priority: .userInitiated) { UnifiedCatalogIdentity.tracks(input) }.value
+        })
     }
 
-    @MainActor
-    private func loadNext(generation: UUID) async {
-        guard generation == requestGeneration, hasMore, !isLoading else { return }
-        isLoading = true
-        errorMessage = nil
-        let requestedPage = nextPage
-        let result: SourceSearchResult?
-        if let ranking = artistRanking, ranking.usesNativeDetail {
-            do {
-                let content = try await search.artistContent(for: ranking.artist, page: requestedPage, limit: ranking.pageSize)
-                result = SourceSearchResult(source: ranking.artist.source, page: requestedPage,
-                                            hasMore: content.tracks.hasMore && !content.tracks.items.isEmpty,
-                                            tracks: content.tracks.items, errorMessage: nil)
-            } catch {
-                guard generation == requestGeneration, !Task.isCancelled else { return }
-                isLoading = false
-                errorMessage = error.localizedDescription
-                return
-            }
-        } else {
-            result = await search.page(for: route, number: requestedPage,
-                                       limit: artistRanking?.pageSize ?? (route.source == .joox ? 20 : 36))
-        }
-        guard generation == requestGeneration, !Task.isCancelled else { return }
-        guard let result else {
-            isLoading = false
-            errorMessage = "没有收到音乐服务的响应"
-            return
-        }
-        if let message = result.errorMessage {
-            isLoading = false
-            errorMessage = message
-            return
-        }
-
-        errorMessage = nil
-        let pageTracks = result.tracks.filter { track in
-            guard let ranking = artistRanking, !ranking.usesNativeDetail else { return true }
-            return track.artistSnapshots.contains {
-                $0.matches(ranking.artist)
-            }
-        }
-        let input = merging(tracks, with: pageTracks)
-        let merged = await Task.detached(priority: .userInitiated) { UnifiedCatalogIdentity.tracks(input) }.value
-        guard generation == requestGeneration, !Task.isCancelled else { return }
-        tracks = merged
-        isLoading = false
-        nextPage = requestedPage + 1
-        hasMore = result.hasMore
-    }
 }
 
 struct CatalogAlbumResultsView: View {
     let route: CatalogQueryRoute
 
     @Environment(SearchState.self) private var search
-    @State private var albums: [MusicAlbumSnapshot] = []
-    @State private var nextPage = 1
-    @State private var hasMore = true
-    @State private var isLoading = false
-    @State private var errorMessage: String?
-    @State private var requestGeneration = UUID()
+    @State private var pagination = CatalogCollectionPagination<CatalogQueryRoute, MusicAlbumSnapshot>()
+    private var albums: [MusicAlbumSnapshot] { pagination.items }
+    private var nextPage: Int { pagination.nextPage }
+    private var hasMore: Bool { pagination.hasMore }
+    private var isLoading: Bool { pagination.isLoading }
+    private var errorMessage: String? { pagination.errorMessage }
 
     var body: some View {
         content
             .catalogLibraryMetadata()
             .navigationTitle("专辑")
             .task(id: route) {
-                await reload()
+                if pagination.prepare(route) { await loadNext() }
             }
+            .onDisappear { pagination.cancelLoading() }
     }
 
     @ViewBuilder
@@ -276,8 +241,7 @@ struct CatalogAlbumResultsView: View {
 
     private var retryButton: some View {
         Button("重试加载") {
-            let generation = requestGeneration
-            Task { await loadNext(generation: generation) }
+            Task { await loadNext(forceRefresh: true) }
         }
         .buttonStyle(.bordered)
     }
@@ -288,8 +252,7 @@ struct CatalogAlbumResultsView: View {
             paginationError(message: errorMessage)
         } else if hasMore {
             Button {
-                let generation = requestGeneration
-                Task { await loadNext(generation: generation) }
+                Task { await loadNext() }
             } label: {
                 HStack(spacing: 8) {
                     if isLoading {
@@ -305,8 +268,7 @@ struct CatalogAlbumResultsView: View {
             .id(nextPage)
             .onAppear {
                 guard !isLoading else { return }
-                let generation = requestGeneration
-                Task { await loadNext(generation: generation) }
+                Task { await loadNext() }
             }
         } else if !albums.isEmpty {
             Text("已显示全部专辑")
@@ -322,8 +284,7 @@ struct CatalogAlbumResultsView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
             Button("重试加载") {
-                let generation = requestGeneration
-                Task { await loadNext(generation: generation) }
+                Task { await loadNext(forceRefresh: true) }
             }
             .buttonStyle(.borderless)
         }
@@ -331,45 +292,18 @@ struct CatalogAlbumResultsView: View {
     }
 
     @MainActor
-    private func reload() async {
-        let generation = UUID()
-        requestGeneration = generation
-        albums = []
-        nextPage = 1
-        hasMore = true
-        errorMessage = nil
-        isLoading = false
-        await loadNext(generation: generation)
+    private func loadNext(forceRefresh: Bool = false) async {
+        let request = route
+        await pagination.loadNext(for: request, fetch: { pageNumber in
+            let result = await search.page(for: request, number: pageNumber,
+                limit: request.source == .joox ? 20 : 30, forceRefresh: forceRefresh)
+            try Task.checkCancellation()
+            guard let result else { throw MusicServiceError.requestFailed("没有收到音乐服务的响应") }
+            if let message = result.errorMessage { throw MusicServiceError.requestFailed(message) }
+            return CatalogCollectionPage(items: result.albums, hasMore: result.albumHasMore)
+        }, merge: { merging($0, with: $1) })
     }
 
-    @MainActor
-    private func loadNext(generation: UUID) async {
-        guard generation == requestGeneration, hasMore, !isLoading else { return }
-        isLoading = true
-        errorMessage = nil
-        let requestedPage = nextPage
-        let result = await search.page(
-            for: route,
-            number: requestedPage,
-            limit: route.source == .joox ? 20 : 30
-        )
-        guard generation == requestGeneration, !Task.isCancelled else { return }
-        isLoading = false
-
-        guard let result else {
-            errorMessage = "没有收到音乐服务的响应"
-            return
-        }
-        if let message = result.errorMessage {
-            errorMessage = message
-            return
-        }
-
-        errorMessage = nil
-        albums = merging(albums, with: result.albums)
-        nextPage = requestedPage + 1
-        hasMore = result.albumHasMore
-    }
 }
 
 private func merging<Item: Identifiable>(

@@ -4,6 +4,7 @@ nonisolated struct PyncmdArtworkRequest {
     init?(source: CatalogSource, id: String, size: Int) { nil }
     var reference: String { "" }
 }
+nonisolated enum LibraryCollectionStore { enum CollectionError: Error { case missingTrack } }
 @main struct EntityProbe {
     static func require(_ condition: Bool) { precondition(condition) }
     static let legacyID = UUID(uuidString: "10000000-0000-0000-0000-000000000001")!
@@ -25,6 +26,11 @@ nonisolated struct PyncmdArtworkRequest {
             precondition(local.album?.isFavorite == true && local.localStreamURL == "file:///fixture/local.m4a")
             precondition(local.embeddedLyrics == "[00:00]本地歌词" && local.isFavorite)
             require(try context.fetchCount(FetchDescriptor<Track>()) == 0)
+            try await LibraryReadStore.reload(in: context)
+            let read = LibraryReadStore.shared(in: context).snapshot
+            let display = read.displayTrack(id: legacyID)!
+            precondition(display.entityRecord == nil && display.localRecord == nil && display.canonicalID == legacyID)
+            precondition(display.isFavorite && display.libraryPlayCount == 5 && display.album?.displayValue?.isFavorite == true)
             print("PASS: reopened migrated entity store without provider rows")
             return
         }
@@ -84,6 +90,14 @@ nonisolated struct PyncmdArtworkRequest {
         let expired = await cache.value(for: "expired", as: String.self)
         precondition(expired == nil)
         try context.save()
+        try await LibraryReadStore.reload(in: context)
+        let read = LibraryReadStore.shared(in: context).snapshot
+        let display = read.displayTrack(id: id)!
+        precondition(display.entityRecord == nil && display.localRecord == nil && display.modelContext == nil)
+        precondition(display.isFavorite && display.libraryPlayCount == 1)
+        precondition(display.displayValue?.providerReferences.first?.id.source.rawValue == "future-service")
+        let localDisplay = read.displayTrack(id: local.localID)!
+        precondition(localDisplay.streamURL == "file:///fixture/local.m4a" && localDisplay.lyrics == "[00:00]本地歌词")
         print("PASS: v2 migration, stable UUIDs, entity-owned membership/counts/favorites, no provider rows, source-less entities, future sources, bounded cache and safe eviction")
     }
 }

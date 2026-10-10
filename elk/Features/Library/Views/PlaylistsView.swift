@@ -6,7 +6,8 @@ struct PlaylistsView: View {
     @Environment(LibraryCollectionStore.self) private var library
     @Environment(MusicAccountStore.self) private var accounts
     @Environment(\.modelContext) private var modelContext
-    @Query(sort: \Playlist.name) private var playlists: [Playlist]
+    @LibraryRead private var libraryRead: LibraryReadSnapshot
+    private var playlists: [LibraryPlaylistValue] { libraryRead.playlistsByName }
     @State private var isCreatingPlaylist = false
     @State private var isSyncingAccounts = false
     @State private var favoritesOnly = false
@@ -38,7 +39,7 @@ struct PlaylistsView: View {
                         }
 
                         Button {
-                            Task { await play(playlist, shuffled: true) }
+                            startPlayback(playlist, shuffled: true)
                         } label: {
                             Label("随机播放", systemImage: "shuffle")
                         }
@@ -108,7 +109,7 @@ struct PlaylistsView: View {
         }
     }
 
-    private var allPlaylists: [Playlist] {
+    private var allPlaylists: [LibraryPlaylistValue] {
         playlists
             .filter { playlist in
                 playlist.ownership == .account
@@ -124,7 +125,7 @@ struct PlaylistsView: View {
         searchText.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private var displayedPlaylists: [Playlist] {
+    private var displayedPlaylists: [LibraryPlaylistValue] {
         let candidates = allPlaylists.filter {
             (!favoritesOnly || $0.isFavorite) && (
                 normalizedSearchText.isEmpty || MusicDisplayText.matches($0.name, query: normalizedSearchText)
@@ -141,7 +142,7 @@ struct PlaylistsView: View {
         }.map(\.playlist)
     }
 
-    private func canDelete(_ playlist: Playlist) -> Bool {
+    private func canDelete(_ playlist: LibraryPlaylistValue) -> Bool {
         playlist.ownership == .local
             && playlist.kind == .playlist
             && !playlist.isSystemCollection
@@ -149,7 +150,7 @@ struct PlaylistsView: View {
     }
 
     @MainActor
-    private func playbackAction(for playlist: Playlist) {
+    private func playbackAction(for playlist: LibraryPlaylistValue) {
         if isCurrent(playlist) {
             if !player.isPlaying, player.progress >= 0.999 {
                 player.restartCurrentTrack()
@@ -157,28 +158,36 @@ struct PlaylistsView: View {
                 player.toggle()
             }
         } else {
-            Task { await play(playlist) }
+            startPlayback(playlist)
         }
     }
 
-    private func isCurrent(_ playlist: Playlist) -> Bool {
+    private func isCurrent(_ playlist: LibraryPlaylistValue) -> Bool {
         player.queueOriginPlaylistID == playlist.localID
     }
 
+    private func startPlayback(_ playlist: LibraryPlaylistValue, shuffled: Bool = false) {
+        let intent = player.beginPlaybackIntent()
+        Task { await play(playlist, shuffled: shuffled, intent: intent) }
+    }
+
     @MainActor
-    private func play(_ playlist: Playlist, shuffled: Bool = false) async {
+    private func play(_ playlist: LibraryPlaylistValue, shuffled: Bool, intent: PlaybackIntent) async {
         do {
             if playlist.ownership == .account,
-               playlist.orderedTracks.isEmpty || playlist.lastSyncedAt == nil {
+               playlist.entryIDs.isEmpty
+                || playlist.lastSyncedAt == nil {
                 try await library.refreshAccountPlaylist(
                     playlist,
                     context: modelContext,
                     forceRefresh: true
                 )
             }
-            let tracks = shuffled
-                ? playlist.orderedTracks.shuffled()
-                : playlist.orderedTracks
+            let snapshot = LibraryReadStore.shared(in: modelContext).snapshot
+            guard let id = snapshot.resolve(.playlist, id: playlist.localID), let current = snapshot.playlistsByID[id] else { throw CancellationError() }
+            let queue = current.orderedTracks(in: snapshot)
+            guard player.isCurrentPlaybackIntent(intent), !Task.isCancelled else { return }
+            let tracks = shuffled ? queue.shuffled() : queue
             guard let first = tracks.first else {
                 throw MusicServiceError.streamUnavailable
             }
@@ -186,27 +195,38 @@ struct PlaylistsView: View {
                 first,
                 in: tracks,
                 context: modelContext,
-                originPlaylist: playlist
+                originPlaylist: playlist,
+                playbackIntent: intent
             )
+        } catch is CancellationError {
+            return
         } catch {
-            modelContext.rollback()
+            guard player.isCurrentPlaybackIntent(intent), !Task.isCancelled else { return }
             present(error)
         }
     }
 
-    private func toggleFavorite(_ playlist: Playlist) {
-        do {
-            try library.toggleFavorite(playlist, in: modelContext)
-        } catch {
-            present(error)
+    private func toggleFavorite(_ playlist: LibraryPlaylistValue) {
+        Task { @MainActor in
+            do {
+                try await library.toggleFavorite(playlist, in: modelContext)
+            } catch is CancellationError {
+                return
+            } catch {
+                present(error)
+            }
         }
     }
 
-    private func delete(_ playlist: Playlist) {
-        do {
-            try library.deleteLocalPlaylist(playlist, in: modelContext)
-        } catch {
-            present(error)
+    private func delete(_ playlist: LibraryPlaylistValue) {
+        Task { @MainActor in
+            do {
+                try await library.deleteLocalPlaylist(playlist, in: modelContext)
+            } catch is CancellationError {
+                return
+            } catch {
+                present(error)
+            }
         }
     }
 

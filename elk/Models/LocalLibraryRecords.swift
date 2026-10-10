@@ -3,7 +3,7 @@ import SwiftData
 
 /// Durable entities own user data. Provider models are disposable projections.
 @Model
-final class LocalTrackRecord {
+nonisolated final class LocalTrackRecord {
     var title: String = ""
     var artistNames: [String] = []
     var albumName: String = ""
@@ -35,7 +35,7 @@ final class LocalTrackRecord {
 }
 
 @Model
-final class LocalAlbumRecord {
+nonisolated final class LocalAlbumRecord {
     var title: String = ""
     var releaseDate: Date?
     var genreName: String = ""
@@ -59,7 +59,7 @@ final class LocalAlbumRecord {
 }
 
 @Model
-final class LocalArtistRecord {
+nonisolated final class LocalArtistRecord {
     var name: String = ""
     var bio: String = ""
     var addedAt: Date = Date.distantPast
@@ -87,6 +87,13 @@ final class LocalArtistRecord {
 
 /// Preserve version labels and punctuation. Do not infer aliases or translations.
 nonisolated enum LibraryIdentityKey {
+    static func albumGroupKey(_ track: Track) -> String {
+        if let localID = track.album?.canonicalID { return localID.uuidString }
+        if let album = track.album { return "\(album.sourceRaw):album:\(album.providerID)" }
+        if let id = track.albumID, !id.hasPrefix("display:") { return "\(track.sourceRaw):album:\(id)" }
+        return "\(track.sourceRaw):album-name:\(track.albumName):\(track.artistName)"
+    }
+
     static func normalized(_ value: String) -> String {
         value.folding(options: [.caseInsensitive, .widthInsensitive], locale: Locale(identifier: "en_US_POSIX"))
             .split(whereSeparator: \.isWhitespace).joined(separator: " ")
@@ -115,7 +122,7 @@ extension LocalTrackRecord {
 
     /// Compatibility view model, never inserted into SwiftData. Its ID belongs
     /// to the entity, regardless of which provider supplies this playback.
-    func projection(reference: CatalogTrackReference? = nil) -> Track {
+    func projection(reference: CatalogTrackReference? = nil, isInLibrary knownMembership: Bool? = nil) -> Track {
         let endpoint = reference ?? providerReferences.first
         let source = endpoint?.id.source ?? .mock
         let value = Track(localID: localID, source: source,
@@ -126,7 +133,7 @@ extension LocalTrackRecord {
                           duration: duration, trackNumber: trackNumber, discNumber: discNumber,
                           streamURL: localStreamURL, genreName: genreName,
                           lyrics: embeddedLyrics, translatedLyrics: embeddedTranslation,
-                          isInLibrary: isInLibrary, addedAt: addedAt)
+                          isInLibrary: knownMembership ?? isInLibrary, addedAt: addedAt)
         value.entityRecord = self
         value.album = album?.projection(source: source)
         value.artists = artists.map { $0.projection(source: source) }

@@ -1,5 +1,8 @@
 import SwiftData
 import SwiftUI
+#if os(iOS)
+import UIKit
+#endif
 
 struct RemoteTrackRow: View {
     let result: MusicTrackSnapshot
@@ -18,7 +21,8 @@ struct RemoteTrackRow: View {
     @State private var isHovering = false
     @Environment(\.modelContext) private var modelContext
     @Environment(\.catalogLibraryMetadata) private var metadata
-    @Query(sort: \Playlist.name) private var playlists: [Playlist]
+    @LibraryRead private var libraryRead: LibraryReadSnapshot
+    private var playlists: [LibraryPlaylistValue] { libraryRead.playlistsByName }
     @State private var isShowingError = false
     @State private var errorMessage = ""
     @FocusState private var isAddFocused: Bool
@@ -114,6 +118,14 @@ struct RemoteTrackRow: View {
 #if os(iOS)
     private var mobileRow: some View {
         HStack(spacing: 8) {
+            if albumTrackNumber == nil {
+                IOSNowPlayingArtworkButton(title: result.title, isCurrent: isCurrent, play: play) {
+                    ArtworkView(seed: result.id, url: result.artworkReference,
+                                cornerRadius: 5, targetSize: 56)
+                        .frame(width: 56, height: 56)
+                }
+                .padding(.trailing, 6)
+            }
             Button(action: togglePlayback) {
                 HStack(spacing: 14) {
                     if let albumTrackNumber {
@@ -121,14 +133,6 @@ struct RemoteTrackRow: View {
                             .font(.body.monospacedDigit())
                             .foregroundStyle(.secondary)
                             .frame(width: 24)
-                    } else {
-                    ArtworkView(
-                        seed: result.id,
-                        url: result.artworkReference,
-                        cornerRadius: 5,
-                        targetSize: 56
-                    )
-                    .frame(width: 56, height: 56)
                     }
                     VStack(alignment: .leading, spacing: 3) {
                         Text(MusicDisplayText.simplified(result.title))
@@ -136,10 +140,10 @@ struct RemoteTrackRow: View {
                             .foregroundStyle(.primary)
                             .lineLimit(1)
                         if albumTrackNumber == nil {
-                        Text("歌曲 · \(MusicDisplayText.simplified(result.artistName))")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
+                            Text("歌曲 · \(MusicDisplayText.simplified(result.artistName))")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -156,7 +160,15 @@ struct RemoteTrackRow: View {
     }
 #endif
 
+    @ViewBuilder
     private var actionsMenuButton: some View {
+#if os(iOS)
+        IOSPlayerMenuButton(symbol: "ellipsis", accessibilityTitle: "更多歌曲操作") {
+            makeActionsMenu()
+        }
+        .frame(width: actionTargetSize, height: actionTargetSize)
+        .accessibilityValue(result.title)
+#else
         Menu {
             contextMenu
         } label: {
@@ -179,7 +191,25 @@ struct RemoteTrackRow: View {
         .help("更多歌曲操作")
         .accessibilityLabel("更多歌曲操作")
         .accessibilityValue(result.title)
+#endif
     }
+
+#if os(iOS)
+    private func makeActionsMenu() -> UIMenu {
+        let playing = isCurrent && player.isPlaying
+        let favorite = metadata.isFavorite(.track(result))
+        let destinations = addDestinations
+        let destinationActions: [UIMenuElement] = destinations.isEmpty
+            ? [UIAction(title: "没有可添加的歌单", attributes: .disabled) { _ in }]
+            : destinations.map { playlist in UIAction(title: playlist.name) { _ in add(to: playlist) } }
+        return UIMenu(children: [
+            UIAction(title: playing ? "暂停" : "播放", image: UIImage(systemName: playing ? "pause.fill" : "play.fill")) { _ in togglePlayback() },
+            UIAction(title: "下一首播放", image: UIImage(systemName: "text.line.first.and.arrowtriangle.forward")) { _ in playNext() },
+            UIAction(title: favorite ? "取消喜欢" : "喜欢", image: UIImage(systemName: favorite ? "heart.slash" : "heart")) { _ in toggleFavorite() },
+            UIMenu(title: "添加到", image: UIImage(systemName: "text.badge.plus"), children: destinationActions),
+        ])
+    }
+#endif
 
     private var actionTargetSize: CGFloat {
 #if os(iOS)
@@ -274,19 +304,13 @@ struct RemoteTrackRow: View {
             && player.currentTrack?.playbackID == result.playbackID
     }
 
-    private var addDestinations: [Playlist] {
-        return playlists.filter { playlist in
+    private var addDestinations: [LibraryPlaylistValue] {
+        playlists.filter { playlist in
             playlist.canAddTracks
                 && playlist.kind == .playlist
                 && (playlist.ownership == .local || playlist.source == result.source)
-                && !playlist.entries.contains { entry in
-                    if playlist.ownership == .local, let record = entry.record {
-                        return result.providerReferences.contains {
-                            metadata.identities[$0.searchID] == record.localID.uuidString
-                        }
-                    }
-                    return entry.resolvedTrack?.sourceIdentity == "\(result.source.rawValue):\(result.playbackID)"
-                }
+                && !metadata.contains(result: result, playlistID: playlist.localID,
+                                      ownership: playlist.ownership)
         }
     }
 
@@ -310,43 +334,33 @@ struct RemoteTrackRow: View {
     }
 
     private func playNext() {
-        do {
-            let track = try resolvedTrack()
-            try modelContext.save()
-            let sourceContext = PlaybackSourceContext.catalog(albumID: originCatalogAlbumID,
-                playlistID: originRemotePlaylistID, trackSource: result.source)
-            player.playNext(track, context: modelContext,
-                            preferredSource: sourceContext.preferredSource(for: result.source))
-        } catch {
-            modelContext.rollback()
-            present(error)
-        }
+        let track = CatalogSearchImporter.transientTrack(from: result)
+        let sourceContext = PlaybackSourceContext.catalog(albumID: originCatalogAlbumID,
+            playlistID: originRemotePlaylistID, trackSource: result.source)
+        player.playNext(track, context: modelContext,
+                        preferredSource: sourceContext.preferredSource(for: result.source))
     }
 
     private func toggleFavorite() {
-        do {
-            let track = try resolvedTrack()
-            try library.toggleFavorite(track, in: modelContext)
-        } catch {
-            modelContext.rollback()
-            present(error)
+        let imported = CatalogSearchImporter.transientTrack(from: result)
+        Task { @MainActor in
+            do { try await library.toggleFavorite(imported, in: modelContext) }
+            catch is CancellationError { return }
+            catch { present(error) }
         }
     }
 
-    private func add(to playlist: Playlist) {
+    private func add(to playlist: LibraryPlaylistValue) {
         Task { @MainActor in
             do {
-                let track = try resolvedTrack()
+                let track = CatalogSearchImporter.transientTrack(from: result)
                 try await library.add(track, to: playlist, in: modelContext)
+            } catch is CancellationError {
+                return
             } catch {
-                modelContext.rollback()
                 present(error)
             }
         }
-    }
-
-    private func resolvedTrack() throws -> Track {
-        return try CatalogSearchImporter.track(from: result, in: modelContext)
     }
 
     private func present(_ error: Error) {

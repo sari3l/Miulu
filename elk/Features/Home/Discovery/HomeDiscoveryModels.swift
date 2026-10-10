@@ -2,7 +2,7 @@ import Foundation
 
 struct HomeDiscoveryItem: Identifiable {
     enum Content {
-        case playlist(Playlist)
+        case playlist(LibraryPlaylistValue)
         case album(Album)
         case track(Track)
     }
@@ -15,7 +15,7 @@ struct HomeDiscoveryItem: Identifiable {
     let artworkURL: String?
     let content: Content
 
-    init(playlist: Playlist) {
+    init(playlist: LibraryPlaylistValue) {
         id = "playlist:\(playlist.localID.uuidString)"
         title = playlist.name
         subtitle = playlist.descriptionText.isEmpty
@@ -23,9 +23,8 @@ struct HomeDiscoveryItem: Identifiable {
             : playlist.descriptionText
         source = playlist.source
         artworkSeed = playlist.coverSeed
-        artworkURL = firstHomeArtworkURL(
-            [playlist.pictureID] + playlist.orderedTracks.map(\.coverURL)
-        )
+        artworkURL = firstHomeArtworkURL([playlist.pictureID])
+            ?? playlist.resolvedArtworkURL
         content = .playlist(playlist)
     }
 
@@ -108,7 +107,7 @@ struct HomeTrackQueueRoute: Hashable {
 
 struct HomeFeaturedRecommendation: Identifiable {
     enum Content {
-        case playlist(Playlist)
+        case playlist(LibraryPlaylistValue)
         case album(Album)
         case track(Track)
         case remotePlaylist(MusicPlaylistSnapshot)
@@ -233,6 +232,10 @@ struct HomeFeaturedRecommendation: Identifiable {
             ?? normalizedProviderID(track.playbackID)
         guard let providerID else { return nil }
         return "track:\(track.source.rawValue):\(providerID)"
+    }
+
+    static func playlistDeduplicationKey(_ playlist: LibraryPlaylistValue) -> String? {
+        catalogKey(kind: "playlist", source: playlist.source, providerID: playlist.providerID)
     }
 
     private static func businessID(

@@ -47,7 +47,11 @@ struct HomeRemotePlaylistDetailView: View {
     }
 
     private var loadRequestID: String {
-        "\(playlist.id):\(retryRevision)"
+        "\(playlist.id):\(isPublicCatalog):\(accountContextID):\(retryRevision)"
+    }
+
+    private var accountContextID: String {
+        SearchState.playlistContextID(for: playlist.source, accounts: accounts)
     }
 
     private func retry() {
@@ -56,18 +60,31 @@ struct HomeRemotePlaylistDetailView: View {
 
     private func loadTracks() async {
         phase = .loading
+        tracks = []
+        let contextID = accountContextID
+        let requestedPlaylist = playlist
+        let accountStore = accounts
         do {
-            let loadedTracks = try await isPublicCatalog
-                ? search.publicPlaylistTracks(for: playlist)
-                : accounts.playlistTracks(for: playlist)
+            let loadedTracks: [MusicTrackSnapshot]
+            if isPublicCatalog {
+                loadedTracks = try await search.publicPlaylistTracks(for: playlist, contextID: contextID,
+                                                                      forceRefresh: retryRevision > 0)
+            } else {
+                loadedTracks = try await search.cachedPlaylistTracks(for: playlist, contextID: contextID,
+                                                                      forceRefresh: retryRevision > 0) {
+                    try await accountStore.playlistTracks(for: requestedPlaylist)
+                }
+            }
             try Task.checkCancellation()
-            tracks = CatalogCollectionSupport.uniqued(loadedTracks, by: \.id)
+            guard contextID == accountContextID else { throw CancellationError() }
+            tracks = loadedTracks
             phase = tracks.isEmpty ? .empty : .loaded
         } catch is CancellationError {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, contextID == accountContextID else { return }
             tracks = []
             phase = .failed("登录状态已发生变化，请重试加载。")
         } catch {
+            guard !Task.isCancelled, contextID == accountContextID else { return }
             tracks = []
             phase = .failed(error.localizedDescription)
         }
@@ -176,6 +193,7 @@ private struct HomeRecommendationTrackList: View {
         .listStyle(.plain)
         .contentMargins(.horizontal, 0, for: .scrollContent)
         .navigationTitle(title)
+        .catalogLibraryMetadata()
 #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
 #endif

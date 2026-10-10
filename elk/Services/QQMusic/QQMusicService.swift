@@ -6,7 +6,7 @@ import Foundation
 /// QR-login cookies are kept only for the duration of the authorization
 /// exchange. The source-specific Keychain item contains only the final QQ
 /// Music credential returned by QQ Music's QQ/WeChat login exchange.
-actor QQMusicService: MusicSourceService, MusicCategorizedSearchSourceService,
+actor QQMusicService: MusicSourceService, MusicAccountPlaylistMutationService, MusicCategorizedSearchSourceService,
     MusicSearchSuggestionSourceService, MusicRadioService, MusicDiscoverySourceService, MusicAlbumDiscoverySourceService
 {
     static let shared = QQMusicService()
@@ -1679,15 +1679,56 @@ actor QQMusicService: MusicSourceService, MusicCategorizedSearchSourceService,
 
             accumulatedSongs.append(contentsOf: pageSongs)
             let reachedDeclaredTotal = declaredTotal.map {
-                $0 > 0 && accumulatedSongs.count >= $0
+                $0 >= 0 && accumulatedSongs.count >= $0
             } ?? false
-            if reachedDeclaredTotal || hasMore == false || pageSongs.count < pageSize {
+            let belowDeclaredTotal = declaredTotal.map { accumulatedSongs.count < $0 } ?? false
+            // A provider may cap its actual page below song_num. Explicit
+            // pagination evidence takes precedence over that short page.
+            // Conflicting completion metadata must never become an
+            // authoritative partial snapshot during account synchronization.
+            if (hasMore == false && belowDeclaredTotal) || (hasMore == true && reachedDeclaredTotal) {
+                throw MusicServiceError.invalidResponse
+            }
+            if reachedDeclaredTotal || hasMore == false
+                || (hasMore == nil && declaredTotal == nil && pageSongs.count < pageSize) {
                 return mapPlaylistTracks(accumulatedSongs)
             }
             songBegin += pageSongs.count
         }
 
         throw MusicServiceError.requestFailed("QQ 音乐歌单歌曲数量超过安全分页上限")
+    }
+
+    func playlistMutationContext(ownerAccountID: String) async throws -> MusicPlaylistMutationContext {
+        let snapshot = try await authenticatedCredentialSnapshot()
+        let context = MusicPlaylistMutationContext(source: source, ownerAccountID: ownerAccountID,
+                                                   sessionID: String(snapshot.revision))
+        try validateMutationBinding(context)
+        return context
+    }
+
+    func validatePlaylistMutationContext(_ context: MusicPlaylistMutationContext) async throws {
+        try validateMutationBinding(context)
+    }
+
+    private func validateMutationBinding(_ context: MusicPlaylistMutationContext) throws {
+        try Task.checkCancellation()
+        guard context.source == source, context.sessionID == String(credentialRevision),
+              let credential, context.ownerAccountID.hasPrefix("qq:"),
+              normalizedMusicID(String(context.ownerAccountID.dropFirst(3))) == normalizedMusicID(credential.musicID)
+        else { throw CancellationError() }
+    }
+
+    func addTrack(id: String, providerType: Int?, to playlistID: String,
+                  context: MusicPlaylistMutationContext) async throws {
+        try await mutateTrack(id: id, providerType: providerType, playlistID: playlistID,
+                              method: "AddSonglist", actionDescription: "添加到", binding: context)
+    }
+
+    func removeTrack(id: String, providerType: Int?, from playlistID: String,
+                     context: MusicPlaylistMutationContext) async throws {
+        try await mutateTrack(id: id, providerType: providerType, playlistID: playlistID,
+                              method: "DelSonglist", actionDescription: "移出", binding: context)
     }
 
     func addTrack(id: String, to playlistID: String) async throws {
@@ -1723,9 +1764,11 @@ actor QQMusicService: MusicSourceService, MusicCategorizedSearchSourceService,
         providerType: Int?,
         playlistID: String,
         method: String,
-        actionDescription: String
+        actionDescription: String,
+        binding: MusicPlaylistMutationContext? = nil
     ) async throws {
         try Task.checkCancellation()
+        if let binding { try validateMutationBinding(binding) }
         let rawSongID = id.trimmingCharacters(in: .whitespacesAndNewlines)
         let rawDirectoryID = playlistID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let songID = Int(rawSongID), songID > 0 else {
@@ -1739,6 +1782,7 @@ actor QQMusicService: MusicSourceService, MusicCategorizedSearchSourceService,
             throw MusicServiceError.requestFailed("QQ 音乐歌单写入标识无效")
         }
         let snapshot = try await authenticatedCredentialSnapshot()
+        if let binding { try validateMutationBinding(binding) }
         guard let current = snapshot.credential else {
             throw MusicServiceError.loginRequired
         }
@@ -1762,6 +1806,7 @@ actor QQMusicService: MusicSourceService, MusicCategorizedSearchSourceService,
             actionDescription: actionDescription,
             snapshot: snapshot
         )
+        if let binding { try validateMutationBinding(binding) }
     }
 
     private func mapPlaylistTracks(_ rawSongs: [Any]) -> [MusicTrackSnapshot] {

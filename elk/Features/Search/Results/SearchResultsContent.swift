@@ -1,12 +1,6 @@
 import SwiftData
 import SwiftUI
 
-private struct RankedBestSearchResult {
-    let item: BestSearchResult
-    let order: SearchResultOrderingKey
-    let categoryPriority: Int
-}
-
 struct SearchResultsContent: View {
     let query: String
     let source: CatalogSource
@@ -14,52 +8,65 @@ struct SearchResultsContent: View {
     let isLoading: Bool
 
     @Environment(\.catalogLibraryMetadata) private var libraryMetadata
-    @Query(sort: \Playlist.name) private var playlists: [Playlist]
-    @State private var mergedResult: SourceSearchResult?
+    @LibraryRead private var libraryRead: LibraryReadSnapshot
+    private var playlists: [LibraryPlaylistValue] { libraryRead.playlistsByName }
+    @Environment(SearchState.self) private var search
+    @State private var presentation = SearchResultsPresentation(result: nil, bestResults: [])
+    @State private var renderedRequest: MergeRequest?
+    @State private var matchingPlaylistIDs: Set<UUID> = []
 
-    private struct MergeRequest: Equatable {
+    private struct MergeRequest: Equatable, Sendable {
+        let query: String
+        let source: CatalogSource
+        let libraryRevision: UUID
         let results: [SourceSearchResult]
-        let identities: [String: String]
     }
 
     var body: some View {
-        Group {
-            if let errorMessage = fullPageErrorMessage {
+        let requested = mergeRequest
+        let isPreparing = isLoading || renderedRequest != requested
+        let hasContent = hasRemoteContent || !matchingPlaylists.isEmpty
+        return Group {
+            if !isPreparing, !hasContent, let errorMessage = result?.errorMessage {
                 fullPageState {
-                    ContentUnavailableView(
-                        "搜索失败",
-                        systemImage: "exclamationmark.triangle",
-                        description: Text(errorMessage)
-                    )
+                    ContentUnavailableView {
+                        Label("搜索暂不可用", systemImage: "magnifyingglass")
+                    } description: {
+                        Text(errorMessage)
+                    } actions: {
+                        Button("重试") { search.retrySearch() }
+                            .buttonStyle(.bordered)
+                    }
                 }
-            } else if showsEmptyState {
+            } else if !isPreparing, !hasContent {
                 fullPageState {
                     ContentUnavailableView.search(text: query)
                 }
             } else {
-                resultSections
+                resultSections(isPreparing: isPreparing)
             }
         }
-        .task(id: MergeRequest(results: remoteResults, identities: libraryMetadata.identities)) {
-            let pages = remoteResults
-            let identities = libraryMetadata.identities
-            let source = source
+        .task(id: requested) {
+            // Copy-on-write value capture is cheap; neither SwiftData reads nor
+            // the full library payload participates in task identity equality.
+            let metadata = libraryMetadata
             let task = Task.detached(priority: .userInitiated) {
-                guard !pages.isEmpty else { return Optional<SourceSearchResult>.none }
-                let tracks = UnifiedCatalogIdentity.tracks(Self.interleaved(pages.map(\.tracks)), knownIdentities: identities)
-                let artists = UnifiedCatalogIdentity.artists(
-                    Self.interleaved(pages.map(\.artists)) + tracks.flatMap(\.artistSnapshots),
-                    recordings: tracks, knownIdentities: identities
+                let presentation = SearchResultsPresentation.make(
+                    query: requested.query, source: requested.source,
+                    pages: requested.results, identities: metadata.identities
                 )
-                let albums = UnifiedCatalogIdentity.albums(
-                    Self.interleaved(pages.map(\.albums)) + tracks.compactMap(\.albumSnapshot), knownIdentities: identities
-                )
-                let errors = pages.compactMap { page in page.errorMessage.map { "\(page.source.displayName)：\($0)" } }.joined(separator: "\n")
-                return SourceSearchResult(source: source, tracks: tracks, artists: artists, albums: albums, errorMessage: errors.isEmpty ? nil : errors)
+                let matchingIDs = Set(metadata.playlists.filter { $0.matches(requested.query) }.map(\.id))
+                return (presentation, matchingIDs)
             }
-            let value = await task.value
+            let (value, playlistIDs) = await withTaskCancellationHandler {
+                await task.value
+            } onCancel: {
+                task.cancel()
+            }
             guard !Task.isCancelled else { return }
-            mergedResult = value
+            presentation = value
+            matchingPlaylistIDs = playlistIDs
+            renderedRequest = requested
         }
         .task(id: artworkPrefetchID) {
             if !artworkPrefetchRequests.isEmpty {
@@ -77,20 +84,20 @@ struct SearchResultsContent: View {
         }
     }
 
-    private var resultSections: some View {
+    private func resultSections(isPreparing: Bool) -> some View {
 #if os(iOS)
         IOSSearchResultsView(
             query: query,
             result: result,
             bestResults: bestResults,
             playlists: matchingPlaylists,
-            isLoading: isLoading
+            isLoading: isPreparing
         )
 #else
         LazyVStack(alignment: .leading, spacing: 32) {
-            if isLoading, result == nil {
+            if isPreparing, result == nil {
                 SearchLoadingSkeleton()
-            } else if isLoading {
+            } else if isPreparing {
                 HStack(spacing: 10) {
                     ProgressView()
                         .controlSize(.small)
@@ -101,13 +108,6 @@ struct SearchResultsContent: View {
             }
 
             if let result {
-                if let errorMessage = result.errorMessage {
-                    Label(errorMessage, systemImage: "exclamationmark.triangle")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .padding(.vertical, 12)
-                }
-
                 if hasRemoteContent {
                     if !bestResults.isEmpty { bestResultsSection }
                     if !artists.isEmpty { artistsSection }
@@ -150,30 +150,17 @@ struct SearchResultsContent: View {
             .frame(maxWidth: .infinity, alignment: .center)
     }
 
-    private var result: SourceSearchResult? { mergedResult }
-
-    nonisolated private static func interleaved<Item>(_ groups: [[Item]]) -> [Item] {
-        (0..<(groups.map(\.count).max() ?? 0)).flatMap { index in
-            groups.compactMap { index < $0.count ? $0[index] : nil }
-        }
+    private var mergeRequest: MergeRequest {
+        MergeRequest(query: query, source: source, libraryRevision: libraryMetadata.revision,
+                     results: remoteResults)
     }
+
+    private var result: SourceSearchResult? { renderedRequest?.query == query ? presentation.result : nil }
+    private var bestResults: [BestSearchResult] { renderedRequest?.query == query ? presentation.bestResults : [] }
 
     private var hasRemoteContent: Bool {
         guard let result else { return false }
         return !result.tracks.isEmpty || !result.artists.isEmpty || !result.albums.isEmpty
-    }
-
-    private var showsEmptyState: Bool {
-        guard !isLoading else { return false }
-        return !hasRemoteContent && matchingPlaylists.isEmpty && result?.errorMessage == nil
-    }
-
-    private var fullPageErrorMessage: String? {
-        guard !isLoading,
-              !hasRemoteContent,
-              matchingPlaylists.isEmpty
-        else { return nil }
-        return result?.errorMessage
     }
 
     private var artists: [MusicArtistSnapshot] {
@@ -184,53 +171,6 @@ struct SearchResultsContent: View {
     private var albums: [MusicAlbumSnapshot] {
         guard let result else { return [] }
         return result.albums
-    }
-
-    private var bestResults: [BestSearchResult] {
-        guard let result else { return [] }
-        let rankedResults = [
-            rankedBestResults(
-                result.tracks.map(BestSearchResult.track),
-                limit: 4,
-                categoryPriority: 0
-            ),
-            rankedBestResults(
-                albums.map(BestSearchResult.album),
-                limit: 2,
-                categoryPriority: 1
-            ),
-            rankedBestResults(
-                artists.map(BestSearchResult.artist),
-                limit: 2,
-                categoryPriority: 2
-            ),
-        ].flatMap { $0 }
-
-        return rankedResults.sorted { lhs, rhs in
-            if lhs.order != rhs.order {
-                return lhs.order < rhs.order
-            }
-            return lhs.categoryPriority < rhs.categoryPriority
-        }.map(\.item)
-    }
-
-    private func rankedBestResults(
-        _ candidates: [BestSearchResult],
-        limit: Int,
-        categoryPriority: Int
-    ) -> [RankedBestSearchResult] {
-        candidates.enumerated()
-            .map { candidate in
-                let relevance = candidate.element.relevance(to: query)
-                return RankedBestSearchResult(
-                    item: candidate.element,
-                    order: relevance.orderingKey(providerRank: candidate.offset),
-                    categoryPriority: categoryPriority
-                )
-            }
-            .sorted { $0.order < $1.order }
-            .prefix(limit)
-            .map { $0 }
     }
 
     private var route: CatalogQueryRoute {
@@ -377,17 +317,9 @@ struct SearchResultsContent: View {
         }
     }
 
-    private var matchingPlaylists: [Playlist] {
-        playlists.filter { playlist in
-            guard playlist.kind == .playlist else { return false }
-            return playlist.name.localizedCaseInsensitiveContains(query)
-                || playlist.descriptionText.localizedCaseInsensitiveContains(query)
-                || playlist.orderedTracks.contains { track in
-                    MusicDisplayText.matches(track.name, query: query)
-                        || MusicDisplayText.matches(track.artistName, query: query)
-                        || track.albumName.localizedCaseInsensitiveContains(query)
-                }
-        }
+    private var matchingPlaylists: [LibraryPlaylistValue] {
+        guard renderedRequest?.query == query else { return [] }
+        return playlists.filter { matchingPlaylistIDs.contains($0.localID) }
     }
 
     private var visibleArtistCount: Int {
