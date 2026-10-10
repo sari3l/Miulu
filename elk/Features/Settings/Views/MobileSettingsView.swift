@@ -58,7 +58,7 @@ struct MobileSettingsView: View {
                     ))
                     .accessibilityIdentifier("live-lyrics-enabled")
                     if player.liveLyrics.isEnabled, !player.liveLyrics.isAuthorized {
-                        Text("请在系统设置中允许 Elk 使用实时活动。")
+                        Text("请在系统设置中允许 Miulu 使用实时活动。")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     if let message = player.liveLyrics.errorMessage {
@@ -90,7 +90,7 @@ struct MobileSettingsView: View {
                 }
 
                 Section("关于") {
-                    LabeledContent("Elk", value: versionDescription)
+                    LabeledContent("Miulu", value: versionDescription)
                 }
             }
             .navigationTitle("设置")

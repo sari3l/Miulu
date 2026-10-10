@@ -463,6 +463,6 @@ final class ElkWidgetPublisher {
 
 private enum WidgetPlaybackError: LocalizedError {
     case itemNoLongerAvailable
-    var errorDescription: String? { "这条小组件内容已更新，请在 Elk 中重新选择音乐。" }
+    var errorDescription: String? { "这条小组件内容已更新，请在 Miulu 中重新选择音乐。" }
 }
 #endif
