@@ -220,9 +220,12 @@ struct IOSNowPlayingView: View {
                     .accessibilityHidden(true)
             }
             VStack(alignment: .leading, spacing: 3) {
-                Text(MusicDisplayText.simplified(player.currentTrack?.name ?? "未在播放"))
+                FavoriteTrackTitle(
+                    title: MusicDisplayText.simplified(player.currentTrack?.name ?? "未在播放"),
+                    isFavorite: player.currentTrack?.isFavorite == true,
+                    lineLimit: 2
+                )
                     .font(showsArtwork || panel != nil ? .headline : .title2.bold())
-                    .lineLimit(2)
                 Text(MusicDisplayText.simplified(player.currentTrack?.artistName ?? "选择一首歌曲开始聆听"))
                     .font(.body)
                     .foregroundStyle(.white.opacity(0.65))

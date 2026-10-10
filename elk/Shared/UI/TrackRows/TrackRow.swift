@@ -28,6 +28,7 @@ struct TrackRow: View {
     private var playlists: [LibraryPlaylistValue] { libraryRead.playlistsByName }
     @State private var errorMessage = ""
     @State private var isShowingError = false
+    @State private var playlistCreation: PlaylistCreationRequest?
     @FocusState private var isAddFocused: Bool
     @FocusState private var isActionsFocused: Bool
 
@@ -40,8 +41,9 @@ struct TrackRow: View {
                         Text(index.map(String.init) ?? "")
                             .font(.body.monospacedDigit()).foregroundStyle(.secondary)
                             .frame(width: 24)
-                        Text(MusicDisplayText.simplified(track.name))
-                            .font(.body).foregroundStyle(.primary).lineLimit(2)
+                        FavoriteTrackTitle(title: MusicDisplayText.simplified(track.name),
+                                           isFavorite: track.isFavorite, lineLimit: 2)
+                            .font(.body).foregroundStyle(.primary)
                         Spacer(minLength: 44)
                     }
                     .frame(minHeight: 54)
@@ -50,6 +52,7 @@ struct TrackRow: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("\(isCurrent && player.isPlaying ? "暂停" : "播放")\(track.name)")
+                .accessibilityValue(track.isFavorite ? "已喜欢" : "")
             } else {
                 standardRow
             }
@@ -73,6 +76,7 @@ struct TrackRow: View {
         .alert("操作失败", isPresented: $isShowingError) {
             Button("好", role: .cancel) {}
         } message: { Text(errorMessage) }
+        .playlistCreationSheet(item: $playlistCreation)
     }
 
     @ViewBuilder
@@ -111,7 +115,9 @@ struct TrackRow: View {
                     play: play,
                     togglePlayback: togglePlayback
                 ) {
-                    addMenuButton
+                    if currentPlaylist == nil {
+                        addMenuButton
+                    }
                 } actionsControl: {
                     actionsMenuButton
                 }
@@ -228,7 +234,8 @@ struct TrackRow: View {
     }
 
     private var compactSubtitle: String {
-        track.albumName.isEmpty ? track.artistName : track.albumName
+        if currentPlaylist != nil { return track.artistName }
+        return track.albumName.isEmpty ? track.artistName : track.albumName
     }
 
     @ViewBuilder
@@ -262,7 +269,7 @@ struct TrackRow: View {
         Button(action: toggleFavorite) {
             Label(
                 track.isFavorite ? "取消喜欢" : "喜欢",
-                systemImage: track.isFavorite ? "heart.slash" : "heart"
+                systemImage: track.isFavorite ? "star.slash" : "star"
             )
         }
 
@@ -299,16 +306,8 @@ struct TrackRow: View {
 
     @ViewBuilder
     private var addDestinationMenuContent: some View {
-        if addDestinations.isEmpty {
-            Text("没有可添加的歌单")
-                .disabled(true)
-        } else {
-            ForEach(addDestinations) { playlist in
-                Button(playlist.name) {
-                    add(to: playlist)
-                }
-            }
-        }
+        PlaylistDestinationMenuContent(destinations: addDestinations,
+            onCreate: { playlistCreation = PlaylistCreationRequest(track: track) }, onAdd: add)
     }
 
     private var isCurrent: Bool {

@@ -79,7 +79,7 @@ struct ContentView: View {
                 presentCollectionError(error)
             }
         }
-        .sheet(item: Bindable(accounts).pendingLoginSource) { source in
+        .musicAccountPresentation(item: Bindable(accounts).pendingLoginSource) { source in
             MusicLoginSheet(source: source)
         }
         .alert("资料库同步失败", isPresented: $isShowingCollectionError) {
@@ -369,7 +369,7 @@ struct ContentView: View {
             Tab("资料库", systemImage: "play.square.stack.fill", value: AppTab.library) {
                 NavigationStack(path: navigationPath($libraryPath)) {
                     LibraryHomeView()
-                        .mobileMusicToolbar(showsSettings: true)
+                        .mobileMusicToolbar()
                         .withMusicDestinations()
                 }
             }
@@ -381,7 +381,7 @@ struct ContentView: View {
                 }
             }
         }
-        .tabBarMinimizeBehavior(.never)
+        .tabBarMinimizeBehavior(.onScrollDown)
         .tabViewBottomAccessory {
             MiniPlayerView()
         }

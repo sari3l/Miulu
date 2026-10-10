@@ -163,14 +163,14 @@ struct NowPlayingView: View {
     private var playbackModeControls: some View {
         HStack {
             Button(action: toggleFavorite) {
-                Image(systemName: player.currentTrack?.isFavorite == true ? "heart.fill" : "heart")
+                Image(systemName: player.currentTrack?.isFavorite == true ? "star.fill" : "star")
                     .foregroundStyle(
                         player.currentTrack?.isFavorite == true
                             ? appTheme.accentForeground
                             : Color.white
                     )
                     .playbackControlTransition(
-                        symbol: player.currentTrack?.isFavorite == true ? "heart.fill" : "heart",
+                        symbol: player.currentTrack?.isFavorite == true ? "star.fill" : "star",
                         isActive: player.currentTrack?.isFavorite == true
                     )
             }

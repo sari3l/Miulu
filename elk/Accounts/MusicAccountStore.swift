@@ -149,8 +149,21 @@ final class MusicAccountStore {
     }
 
     func requestLogin(for source: CatalogSource) {
-        guard registry.accountService(for: source) != nil else { return }
+        guard accounts[source] == nil, registry.accountService(for: source) != nil else { return }
         pendingLoginSource = source
+    }
+
+    /// Check existing local/cloud credentials before replacing a session with QR login.
+    /// Cloud availability must never prevent a fresh, device-local login.
+    func prepareForLogin(for source: CatalogSource) async throws -> MusicSourceAccount? {
+        try Task.checkCancellation()
+        if let account = accounts[source] { return account }
+        await bootstrap()
+        try Task.checkCancellation()
+        if let account = accounts[source] { return account }
+        await synchronizeAccountAndRecordError(for: source)
+        try Task.checkCancellation()
+        return accounts[source]
     }
 
     func bootstrap() async {

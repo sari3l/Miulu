@@ -20,6 +20,56 @@ struct ThemeSettingsView: View {
 #endif
 
     var body: some View {
+#if os(iOS)
+        Form {
+            Section {
+                ForEach(AppTheme.allCases) { option in
+                    Button {
+                        theme = option
+                    } label: {
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(option.name)
+                                    .foregroundStyle(.primary)
+                                Text(option.detail)
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer(minLength: 12)
+                            if theme == option {
+                                Image(systemName: "checkmark")
+                                    .font(.body.weight(.semibold))
+                                    .foregroundStyle(.tint)
+                                    .accessibilityHidden(true)
+                            }
+                        }
+                        .padding(.vertical, 4)
+                        .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("\(option.name)主题")
+                    .accessibilityValue(theme == option ? "已选择" : "未选择")
+                    .accessibilityIdentifier("settings-theme-\(option.rawValue)")
+                }
+            } header: {
+                Text("外观")
+            } footer: {
+                Text("主题更改会立即应用。")
+            }
+
+            Section {
+                LabeledContent("无法播放时自动跳过", value: "已开启")
+            } header: {
+                Text("播放")
+            } footer: {
+                Text("所有音源均无法播放时，自动尝试下一首；没有待播歌曲时停止。")
+            }
+        }
+        .formStyle(.grouped)
+        .scrollContentBackground(theme == .northern ? .hidden : .visible)
+        .background(theme.background)
+        .navigationBarTitleDisplayMode(.inline)
+#else
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 Text("主题")
@@ -134,6 +184,7 @@ struct ThemeSettingsView: View {
         .onChange(of: desktopLyricsEnabled, initial: true) { _, isEnabled in
             onDesktopLyricsPreferenceChange(isEnabled)
         }
+#endif
 #endif
     }
 

@@ -2,11 +2,15 @@ import SwiftUI
 import SwiftData
 
 struct CreateLocalPlaylistSheet: View {
+    var initialTrack: Track? = nil
     var onCreated: (LibraryPlaylistValue) -> Void = { _ in }
 
     @Environment(LibraryCollectionStore.self) private var library
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.appTheme) private var appTheme
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.systemAppColorScheme) private var systemColorScheme
     @State private var name = ""
     @State private var descriptionText = ""
     @State private var errorMessage = ""
@@ -17,32 +21,56 @@ struct CreateLocalPlaylistSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                TextField("名称", text: $name)
-                TextField("描述（可选）", text: $descriptionText, axis: .vertical)
-                    .lineLimit(2...4)
+                Section {
+                    TextField("名称", text: $name)
+                        .accessibilityIdentifier("playlist-create-name")
+                    TextField("描述（可选）", text: $descriptionText, axis: .vertical)
+                        .lineLimit(2...4)
+                } footer: {
+                    if let initialTrack {
+                        Text("创建后将“\(initialTrack.name)”加入歌单。")
+                    } else {
+                        Text("Miulu 歌单可收录不同音源的歌曲。")
+                    }
+                }
+                .disabled(isSaving)
             }
-            .navigationTitle("新建播放列表")
+            .scrollContentBackground(appTheme == .northern ? .hidden : .visible)
+            .background(appTheme.background)
+            .navigationTitle("创建歌单")
+#if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+#endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") {
                         operation?.cancel()
                         dismiss()
                     }
+                    .disabled(isSaving)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("创建") {
                         create()
                     }
                     .disabled(isSaving || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .accessibilityIdentifier("playlist-create-save")
                 }
             }
         }
+        .tint(appTheme.accentText(in: colorScheme))
+        .interactiveDismissDisabled(isSaving)
+#if os(iOS)
+        .preferredColorScheme(appTheme == .northern ? .dark : systemColorScheme)
+        .presentationDetents([.medium])
+        .presentationDragIndicator(.hidden)
+#endif
 #if os(macOS)
         .frame(width: 420, height: 220)
 #endif
         .onDisappear { operation?.cancel() }
         .onChange(of: ObjectIdentifier(modelContext)) { operation?.cancel() }
-        .alert("无法创建播放列表", isPresented: $isShowingError) {
+        .alert("无法创建歌单", isPresented: $isShowingError) {
             Button("好", role: .cancel) {}
         } message: {
             Text(errorMessage)
@@ -57,7 +85,8 @@ struct CreateLocalPlaylistSheet: View {
             defer { isSaving = false }
             do {
                 let playlist = try await library.createLocalPlaylist(
-                    name: requestedName, description: requestedDescription, in: modelContext
+                    name: requestedName, description: requestedDescription,
+                    initialTrack: initialTrack, in: modelContext
                 )
                 try Task.checkCancellation()
                 onCreated(playlist)

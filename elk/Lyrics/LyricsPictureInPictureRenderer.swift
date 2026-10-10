@@ -44,7 +44,8 @@ actor LyricsPictureInPictureRenderer {
         context.fill(CGRect(x: 0, y: 0, width: width, height: height))
         var y = (CGFloat(height) - contentHeight(for: blocks)) / 2
         for block in blocks {
-            block.text.draw(with: CGRect(x: 28, y: y, width: 584, height: block.height),
+            block.text.draw(with: CGRect(x: (CGFloat(width) - block.width) / 2, y: y,
+                                         width: block.width, height: block.height),
                             options: [.usesLineFragmentOrigin, .usesFontLeading, .truncatesLastVisibleLine],
                             attributes: block.attributes, context: nil)
             y += block.height + spacing
@@ -69,16 +70,17 @@ actor LyricsPictureInPictureRenderer {
     private struct TextBlock {
         let text: NSString
         let attributes: [NSAttributedString.Key: Any]
+        let width: CGFloat
         let height: CGFloat
     }
 
     private static func textBlocks(for content: LiveLyricsContent) -> [TextBlock] {
         [
-            textBlock("\(content.title) · \(content.artist)", width: 584, maximumHeight: 22,
+            textBlock("\(content.title) · \(content.artist)", width: 584, maximumLines: 1,
                       fontSize: 18, minimumSize: 18, weight: .medium, color: .white.withAlphaComponent(0.55)),
-            textBlock(content.line, width: 584, maximumHeight: 82,
+            textBlock(content.line, width: 584, maximumLines: 2,
                       fontSize: 36, minimumSize: 24, weight: .semibold, color: .white),
-            textBlock(content.secondaryLine, width: 584, maximumHeight: 44,
+            textBlock(content.secondaryLine, width: 584, maximumLines: 2,
                       fontSize: 24, minimumSize: 18, weight: .regular, color: .white.withAlphaComponent(0.65)),
         ].compactMap { $0 }
     }
@@ -93,19 +95,26 @@ actor LyricsPictureInPictureRenderer {
         Int(ceil((contentHeight(for: blocks) + verticalInset * 2) / 2)) * 2
     }
 
-    private static func textBlock(_ text: String, width: CGFloat, maximumHeight: CGFloat,
+    private static func textBlock(_ text: String, width: CGFloat, maximumLines: Int,
                                   fontSize: CGFloat, minimumSize: CGFloat,
                                   weight: UIFont.Weight, color: UIColor) -> TextBlock? {
         guard !text.isEmpty else { return nil }
         let paragraph = NSMutableParagraphStyle()
         paragraph.alignment = .center
         paragraph.lineBreakMode = .byWordWrapping
+        paragraph.lineBreakStrategy = .standard
         paragraph.lineSpacing = 2
         var size = fontSize
         var attributes: [NSAttributedString.Key: Any] = [:]
         var bounds = CGRect.zero
+        var maximumHeight: CGFloat = 0
         repeat {
-            attributes = [.font: UIFont.systemFont(ofSize: size, weight: weight),
+            let font = UIFont.systemFont(ofSize: size, weight: weight)
+            // Fit whole lines at the preferred size before reducing the font.
+            // A fixed pixel cap can squeeze out the second line or clip its baseline.
+            maximumHeight = ceil(font.lineHeight * CGFloat(maximumLines)
+                                 + paragraph.lineSpacing * CGFloat(maximumLines - 1))
+            attributes = [.font: font,
                           .foregroundColor: color, .paragraphStyle: paragraph]
             bounds = (text as NSString).boundingRect(
                 with: CGSize(width: width, height: .greatestFiniteMagnitude),
@@ -113,10 +122,27 @@ actor LyricsPictureInPictureRenderer {
             if bounds.height <= maximumHeight || size <= minimumSize { break }
             size -= 2
         } while true
-        // Keep very long lyrics within their block and ellipsize the final line.
-        paragraph.lineBreakMode = .byTruncatingTail
-        return TextBlock(text: text as NSString, attributes: attributes,
-                         height: min(maximumHeight, ceil(bounds.height)))
+        // Preserve word wrapping for drawing, just as when measuring. Changing
+        // this to truncatingTail draws one line inside the reserved two-line box.
+        // The drawing option truncates only the last visible line if still too long.
+        let height = min(maximumHeight, ceil(bounds.height))
+        var drawingWidth = width
+        if maximumLines > 1, bounds.height <= maximumHeight,
+           bounds.height > maximumHeight / CGFloat(maximumLines) {
+            // Balance centered multiline text by finding the narrowest box
+            // with the same line count. Let the text system choose word/CJK breaks.
+            var lower = width / CGFloat(maximumLines)
+            var upper = width
+            while upper - lower > 1 {
+                let candidate = (lower + upper) / 2
+                let measured = (text as NSString).boundingRect(
+                    with: CGSize(width: candidate, height: .greatestFiniteMagnitude),
+                    options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: attributes, context: nil)
+                if ceil(measured.height) <= height { upper = candidate } else { lower = candidate }
+            }
+            drawingWidth = ceil(upper)
+        }
+        return TextBlock(text: text as NSString, attributes: attributes, width: drawingWidth, height: height)
     }
 }
 

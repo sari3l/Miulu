@@ -277,9 +277,19 @@ final class LibraryCollectionStore {
     }
 
     @discardableResult
-    func createLocalPlaylist(name: String, description: String, in context: ModelContext) async throws -> LibraryPlaylistValue {
-        let id = try await write(in: context) { context, _ in
-            try LibraryCollectionMutation.createLocalPlaylistWithinAccess(name: name, description: description, in: context).localID
+    func createLocalPlaylist(name: String, description: String, initialTrack: Track? = nil,
+                             in context: ModelContext) async throws -> LibraryPlaylistValue {
+        let command = try initialTrack.map { try CatalogSearchImporter.command(for: $0) }
+        let id = try await write(in: context) { context, engine in
+            let playlist = try LibraryCollectionMutation.createLocalPlaylistWithinAccess(
+                name: name, description: description, in: context
+            )
+            if let command {
+                let track = try CatalogSearchImporter.materialize(command, in: context, engine: engine)
+                LibraryCollectionMutation.append(track, to: playlist, in: context)
+                LibraryCollectionMutation.normalize(playlist, in: context)
+            }
+            return playlist.localID
         }
         return try playlistValue(id, in: context)
     }

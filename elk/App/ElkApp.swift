@@ -128,16 +128,17 @@ struct ElkApp: App {
                         .environment(library)
                         .environment(discovery)
                         .environment(unlockChannels)
-                } else {
+                } else if let startupError {
                     VStack(spacing: 16) {
-                        if let startupError {
-                            Text(startupError)
-                            Button("重试") { Task { await prepareLibrary() } }
-                        } else {
-                            ProgressView("正在准备资料库…")
-                        }
+                        Text(startupError)
+                        Button("重试") { Task { await prepareLibrary() } }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    // Keep normal local startup silent until the committed
+                    // library is safe to expose to model-backed screens.
+                    Color.clear
+                        .accessibilityHidden(true)
                 }
             }
             .task { await prepareLibrary() }

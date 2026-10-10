@@ -130,6 +130,7 @@ struct IOSPlayerTrackNavigationMenu: View {
             })
         }
         .disabled(available != true)
+        .accessibilityValue(track.isFavorite ? "已喜欢" : "")
         .task(id: pendingRequest) {
             guard let pendingRequest,
                   let value = try? await IOSPlayerPendingNavigationAvailability.decode(pendingRequest),

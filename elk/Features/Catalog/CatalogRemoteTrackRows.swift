@@ -144,6 +144,7 @@ struct CatalogAlbumTrackRow: View {
     private var playlists: [LibraryPlaylistValue] { libraryRead.playlistsByName }
     @State private var errorMessage = ""
     @State private var isShowingError = false
+    @State private var playlistCreation: PlaylistCreationRequest?
 
     init(
         track: MusicTrackSnapshot,
@@ -206,6 +207,7 @@ struct CatalogAlbumTrackRow: View {
         } message: {
             Text(errorMessage)
         }
+        .playlistCreationSheet(item: $playlistCreation)
     }
 
     private var isCurrent: Bool {
@@ -259,22 +261,15 @@ struct CatalogAlbumTrackRow: View {
             Label(
                 metadata.isFavorite(.track(track)) ? "取消喜欢" : "喜欢",
                 systemImage: metadata.isFavorite(.track(track))
-                    ? "heart.slash"
-                    : "heart"
+                    ? "star.slash"
+                    : "star"
             )
         }
 
         Menu {
-            if addDestinations.isEmpty {
-                Text("没有可添加的歌单")
-                    .disabled(true)
-            } else {
-                ForEach(addDestinations) { playlist in
-                    Button(playlist.name) {
-                        add(to: playlist)
-                    }
-                }
-            }
+            PlaylistDestinationMenuContent(destinations: addDestinations,
+                onCreate: { playlistCreation = PlaylistCreationRequest(track: CatalogSearchImporter.transientTrack(from: track)) },
+                onAdd: add)
         } label: {
             Label("添加到", systemImage: "text.badge.plus")
         }
@@ -285,6 +280,7 @@ struct CatalogAlbumTrackRow: View {
             playlist.canAddTracks
                 && playlist.kind == .playlist
                 && (playlist.ownership == .local || playlist.source == track.source)
+                && !metadata.contains(result: track, playlistID: playlist.localID, ownership: playlist.ownership)
         }
     }
 

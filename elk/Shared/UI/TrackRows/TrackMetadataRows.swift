@@ -117,7 +117,7 @@ struct TrackMetadataRow: View {
                     accessibilityValue: name,
                     action: toggleFavorite
                 ) {
-                    Image(systemName: isFavorite ? "heart.fill" : "heart")
+                    Image(systemName: isFavorite ? "star.fill" : "star")
                         .font(.subheadline)
                         .foregroundStyle(isFavorite ? appTheme.accentForeground : .secondary)
                         .frame(width: 28, height: 28)

@@ -27,6 +27,7 @@ final class LyricsPictureInPictureController: NSObject {
     @ObservationIgnored private var playbackDuration: TimeInterval = 0
     @ObservationIgnored private var playbackIsPlaying = false
     @ObservationIgnored private let frameScheduler = LyricsPictureInPictureFrameScheduler()
+    @ObservationIgnored private let playbackCommands = LyricsPictureInPicturePlaybackCommands()
     @ObservationIgnored let sourceView = LyricsPictureInPictureSourceView()
 
     override init() {
@@ -61,6 +62,7 @@ final class LyricsPictureInPictureController: NSObject {
         playbackTime = time.isFinite ? max(0, time) : 0
         let duration = duration.isFinite ? max(0, duration) : 0
         let stateChanged = playbackIsPlaying != isPlaying || playbackDuration != duration
+        if playbackIsPlaying != isPlaying { playbackCommands.cancelPendingCommand() }
         playbackDuration = duration
         playbackIsPlaying = isPlaying
         if let timebase {
@@ -101,6 +103,7 @@ final class LyricsPictureInPictureController: NSObject {
     }
 
     func stop() {
+        playbackCommands.cancelPendingCommand()
         frameScheduler.cancel()
         hasPreparedFrame = false
         startupTask?.cancel()
@@ -188,12 +191,14 @@ extension LyricsPictureInPictureController: AVPictureInPictureControllerDelegate
     }
 
     func pictureInPictureControllerWillStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+        playbackCommands.cancelPendingCommand()
         frameScheduler.cancel()
         isStopping = true
         isAnimatingTransition = true
     }
 
     func pictureInPictureControllerDidStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+        playbackCommands.cancelPendingCommand()
         frameScheduler.cancel()
         isActive = false
         isStarting = false
@@ -219,6 +224,8 @@ extension LyricsPictureInPictureController: AVPictureInPictureControllerDelegate
 
     func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController,
                                     restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void) {
+        playbackCommands.cancelPendingCommand()
+        isStopping = true
         player?.presentNowPlaying()
         completionHandler(player != nil)
     }
@@ -226,7 +233,14 @@ extension LyricsPictureInPictureController: AVPictureInPictureControllerDelegate
 
 extension LyricsPictureInPictureController: AVPictureInPictureSampleBufferPlaybackDelegate {
     func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController, setPlaying playing: Bool) {
-        if playing { player?.resume() } else { player?.pause() }
+        playbackCommands.setPlaying(playing, whileActive: { [weak self, weak pictureInPictureController] in
+            guard let self else { return false }
+            return self.wantsPictureInPicture && self.isActive && !self.isStopping
+                && !self.isAnimatingTransition
+                && pictureInPictureController?.isPictureInPictureActive == true
+        }, apply: { [weak self] playing in
+            if playing { self?.player?.resume() } else { self?.player?.pause() }
+        })
     }
 
     func pictureInPictureControllerTimeRangeForPlayback(_ pictureInPictureController: AVPictureInPictureController) -> CMTimeRange {

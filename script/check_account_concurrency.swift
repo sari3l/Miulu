@@ -120,7 +120,102 @@ actor FixtureAccountSource: MusicCatalogSourceService, MusicAccountService {
         MusicAccountStore(registry: MusicSourceRegistry(services: services.mapValues { $0 as any MusicCatalogSourceService }))
     }
 
+    @MainActor static func loginPresentationAndRefresh() async throws {
+        let account = MusicSourceAccount(source: .netease, userID: "qr", nickname: "QR", avatarURL: nil)
+        func ticket(_ token: String) -> MusicLoginTicket {
+            MusicLoginTicket(source: .netease, method: .serviceApp, token: token, qrCode: .text(token))
+        }
+        var issued = 0, polls = 0
+        var visibleTickets: [String?] = []
+        var states: [MusicLoginState] = []
+        try await MusicQRCodeLoginFlow.authenticate(
+            begin: { issued += 1; return ticket(String(issued)) },
+            poll: { current in
+                polls += 1
+                if current.token == "1" {
+                    return polls == 1 ? .scanned(nickname: "QR") : .expired
+                }
+                return .authenticated(account)
+            },
+            showTicket: { visibleTickets.append($0?.token) },
+            showState: { states.append($0) },
+            wait: {}
+        )
+        expect(issued == 2 && visibleTickets == [nil, "1", nil, "2"]
+               && states.last == .authenticated(account),
+               "expiry clears the old QR and automatically authenticates with a fresh ticket")
+
+        issued = 0; polls = 0
+        try await MusicQRCodeLoginFlow.authenticate(
+            begin: { issued += 1; return ticket("network") },
+            poll: { _ in
+                polls += 1
+                if polls < 3 { throw MusicServiceError.transientNetwork("fixture") }
+                return .authenticated(account)
+            },
+            showTicket: { _ in }, showState: { _ in }, wait: {}
+        )
+        expect(issued == 1 && polls == 3, "temporary network failures keep the current QR ticket")
+
+        polls = 0
+        do {
+            try await MusicQRCodeLoginFlow.authenticate(
+                begin: { ticket("offline") },
+                poll: { _ in polls += 1; throw MusicServiceError.transientNetwork("fixture") },
+                showTicket: { _ in }, showState: { _ in }, wait: {}
+            )
+            preconditionFailure("Persistent network failure must reach retry UI")
+        } catch {
+            expect(polls == 10, "persistent network failure stops after bounded retries")
+        }
+
+        issued = 0; visibleTickets = []
+        do {
+            try await MusicQRCodeLoginFlow.authenticate(
+                begin: {
+                    issued += 1
+                    if issued == 2 { throw MusicServiceError.invalidResponse }
+                    return ticket("expired")
+                },
+                poll: { _ in .expired },
+                showTicket: { visibleTickets.append($0?.token) }, showState: { _ in }, wait: {}
+            )
+            preconditionFailure("Replacement failure must reach retry UI")
+        } catch {
+            expect(issued == 2 && visibleTickets == [nil, "expired", nil],
+                   "failed automatic refresh leaves no stale QR and propagates a retryable error")
+        }
+
+        let gate = ProbeGate()
+        var displayedAfterCancellation = false
+        let cancelledFlow = Task { @MainActor in
+            try await MusicQRCodeLoginFlow.authenticate(
+                begin: { await gate.wait(); return ticket("cancelled") },
+                poll: { _ in preconditionFailure("Cancelled login must not poll") },
+                showTicket: { if $0 != nil { displayedAfterCancellation = true } },
+                showState: { _ in }, wait: {}
+            )
+        }
+        try await entered(gate)
+        cancelledFlow.cancel()
+        await gate.release()
+        do {
+            try await cancelledFlow.value
+            preconditionFailure("Cancelled flow must throw cancellation")
+        } catch is CancellationError {
+            expect(!displayedAfterCancellation, "closing or changing login method rejects an in-flight QR result")
+        }
+
+        let technical = MusicLoginErrorPresentation.message(for:
+            MusicServiceError.requestFailed("A required entitlement is not present. provider detail"))
+        expect(!technical.contains("entitlement") && !technical.contains("provider detail"),
+               "login errors do not expose raw platform or provider diagnostics")
+        expect(MusicLoginErrorPresentation.message(for: URLError(.notConnectedToInternet)).contains("网络"),
+               "network failures explain a useful recovery action")
+    }
+
     @MainActor static func main() async throws {
+        try await loginPresentationAndRefresh()
         try await rosterTicketBoundaries()
         let qqGate = ProbeGate(), neteaseGate = ProbeGate()
         let qq = FixtureAccountSource(.qq, restoreGate: qqGate)
@@ -149,6 +244,23 @@ actor FixtureAccountSource: MusicCatalogSourceService, MusicAccountService {
                "cancelling one waiter preserves the shared bootstrap and other waiters")
         let qqRestores = await qq.restoreCalls, neteaseRestores = await netease.restoreCalls
         expect(qqRestores == 1 && neteaseRestores == 1, "concurrent bootstrap performs one restore per provider")
+
+        accounts.requestLogin(for: .netease)
+        expect(accounts.pendingLoginSource == nil, "an already logged-in account never requests the login sheet")
+        let prepared = try await accounts.prepareForLogin(for: .netease)
+        let reloads = await netease.reloadCalls
+        expect(prepared == accounts.account(for: .netease) && reloads == 0,
+               "login preparation preserves an existing account without replacing its session")
+
+        let lateSource = FixtureAccountSource(.qq)
+        await lateSource.setAccount(nil)
+        let lateStore = store([.qq: lateSource])
+        await lateStore.bootstrap()
+        let synced = MusicSourceAccount(source: .qq, userID: "synced", nickname: "Synced", avatarURL: nil)
+        await lateSource.setAccount(synced)
+        await lateSource.configure(changed: true)
+        let preparedSyncedAccount = try await lateStore.prepareForLogin(for: .qq)
+        expect(preparedSyncedAccount == synced, "login preparation automatically detects a newly synchronized account")
 
         let transitionSource = FixtureAccountSource(.qq)
         let transitionStore = store([.qq: transitionSource])

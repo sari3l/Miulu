@@ -59,6 +59,13 @@ struct PlaylistDetailView: View {
             let visibleRows = isPreparing ? [] : presentation.visibleRows
             let visibleTracks = isPreparing ? [] : presentation.visibleTracks
             let layout = PlaylistTrackLayout(playlist: playlist)
+#if os(iOS)
+            let rowLayout: PlaylistTrackLayout? = nil
+            let rowPresentation = TrackRowPresentation.compact
+#else
+            let rowLayout: PlaylistTrackLayout? = layout
+            let rowPresentation = TrackRowPresentation.standard
+#endif
             List {
                 PlaylistDetailHeader(
                     playlist: playlist,
@@ -83,12 +90,14 @@ struct PlaylistDetailView: View {
                         .listRowBackground(Color.clear)
                 }
 
+#if os(macOS)
                 if !visibleTracks.isEmpty || (tracks.isEmpty && (isRefreshing || isPreparing)) {
                     PlaylistTrackColumnHeader(layout: layout)
                     .listRowInsets(EdgeInsets())
                     .listRowSeparator(.hidden)
                     .listRowBackground(Color.clear)
                 }
+#endif
 
                 ForEach(visibleRows) { row in
                     Group {
@@ -98,7 +107,8 @@ struct PlaylistDetailView: View {
                             playbackQueue: visibleTracks,
                             currentPlaylist: playlist,
                             playlistEntry: row.entry,
-                            playlistLayout: layout
+                            playlistLayout: rowLayout,
+                            presentation: rowPresentation
                         )
                         .listRowInsets(EdgeInsets())
                         .listRowBackground(Color.clear)
@@ -162,7 +172,7 @@ struct PlaylistDetailView: View {
                     .allowsHitTesting(false)
                 }
             }
-            .navigationTitle(MusicDisplayText.simplified(playlist.name))
+            .collectionDetailNavigationTitle(playlist.name)
             .librarySearch($playlistSearchText, prompt: "在播放列表中查找")
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
@@ -387,6 +397,8 @@ struct PlaylistDetailView: View {
 private struct PlaylistDetailHeader: View {
     @LibraryRead private var libraryRead: LibraryReadSnapshot
     @Environment(\.appTheme) private var appTheme
+    @Environment(\.modelContext) private var modelContext
+    @State private var coverPresentation = PlaylistCardPresentation()
 
     let playlist: LibraryPlaylistValue
     let trackCount: Int
@@ -395,6 +407,17 @@ private struct PlaylistDetailHeader: View {
     let shuffle: () -> Void
 
     var body: some View {
+        Group {
+#if os(iOS)
+        IOSPlaylistDetailHeader(
+            title: playlist.name, subtitle: playlist.descriptionText,
+            trackCount: trackCount, hasTracks: hasTracks,
+            isFavoriteCollection: playlist.kind == .favorites,
+            play: play, shuffle: shuffle
+        ) {
+            artwork
+        }
+#else
         CollectionDetailHeader(
             hasTracks: hasTracks,
             play: play,
@@ -405,8 +428,9 @@ private struct PlaylistDetailHeader: View {
             VStack(alignment: .leading, spacing: 9) {
                 HStack(spacing: 8) {
                     Text(MusicDisplayText.simplified(playlist.name))
-                        .font(.largeTitle.weight(.bold))
+                        .font(.largeTitle.bold())
                         .lineLimit(2)
+                        .accessibilityAddTraits(.isHeader)
 
                     if playlist.kind == .favorites {
                         Image(systemName: "star.fill")
@@ -429,6 +453,19 @@ private struct PlaylistDetailHeader: View {
                 }
             }
         }
+#endif
+        }
+        .task(id: coverPresentation.request(playlistID: playlist.localID, in: modelContext)) {
+            await coverPresentation.load(playlistID: playlist.localID, in: modelContext)
+        }
+    }
+
+    private var artworkCornerRadius: CGFloat {
+#if os(iOS)
+        12
+#else
+        10
+#endif
     }
 
     @ViewBuilder
@@ -446,8 +483,8 @@ private struct PlaylistDetailHeader: View {
         } else {
             ArtworkView(
                 seed: playlist.coverSeed,
-                url: playlist.pictureID,
-                cornerRadius: 10,
+                url: playlist.pictureID ?? coverPresentation.artworkURL,
+                cornerRadius: artworkCornerRadius,
                 targetSize: 900
             )
         }
