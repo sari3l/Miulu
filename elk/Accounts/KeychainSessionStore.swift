@@ -287,7 +287,7 @@ nonisolated private enum MusicSessionStorageError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .noSession: "没有可同步的登录信息，请先扫码登录。"
-        case .unsupportedVersion: "请更新 Elk 后再恢复 iCloud 登录信息。"
+        case .unsupportedVersion: "请更新 Miulu 后再恢复 iCloud 登录信息。"
         case .invalidSession: "iCloud 登录信息无效，请重新扫码登录。"
         }
     }

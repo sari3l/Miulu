@@ -19,7 +19,7 @@ struct ElkRecommendationsWidget: Widget {
             ElkRecommendationsWidgetView(snapshot: entry.snapshot)
         }
         .configurationDisplayName("为你推荐")
-        .description("来自 Elk 主页的精选歌单与音乐。")
+        .description("来自 Miulu 主页的精选歌单与音乐。")
         .supportedFamilies(ElkHomeWidgetFamilies.expanded)
     }
 }
@@ -78,7 +78,7 @@ struct ElkWidgetBrand: View {
             .frame(width: size, height: size)
             .foregroundStyle(.tint)
             .widgetAccentable()
-            .accessibilityLabel("Elk")
+            .accessibilityLabel("Miulu")
     }
 }
 
@@ -124,7 +124,7 @@ private struct ElkRecentWidgetView: View {
                     }
                 }
             } else {
-                ElkWidgetEmptyState(title: "最近播放", message: "在 Elk 听一首歌，\n喜欢的音乐会出现在这里。", symbol: "clock")
+                ElkWidgetEmptyState(title: "最近播放", message: "在 Miulu 听一首歌，\n喜欢的音乐会出现在这里。", symbol: "clock")
             }
         }
         .tint(ElkWidgetPalette.accent)
@@ -189,7 +189,7 @@ private struct ElkRecommendationsWidgetView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             if snapshot.recommendations.isEmpty {
-                ElkWidgetEmptyState(title: "为你推荐", message: "打开 Elk 主页，\n发现下一首喜欢的音乐。", symbol: "sparkles")
+                ElkWidgetEmptyState(title: "为你推荐", message: "打开 Miulu 主页，\n发现下一首喜欢的音乐。", symbol: "sparkles")
             } else {
                 ElkWidgetHeader(title: "为你推荐")
                 if family == .systemExtraLarge {
@@ -250,7 +250,7 @@ private struct ElkLyricsWidgetView: View {
                 }
                 .foregroundStyle(foreground)
             } else {
-                ElkWidgetEmptyState(title: "实时歌词", message: "在 Elk 播放音乐，\n当前句与下一句会显示在这里。", symbol: "quote.opening")
+                ElkWidgetEmptyState(title: "实时歌词", message: "在 Miulu 播放音乐，\n当前句与下一句会显示在这里。", symbol: "quote.opening")
                     .tint(ElkWidgetPalette.accent)
             }
         }

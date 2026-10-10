@@ -12,7 +12,7 @@ struct MusicAccountLogoutMenu: View {
             Button("仅退出此设备", role: .destructive) {
                 logout(.thisDevice)
             }
-            Button("退出所有 Elk 设备", role: .destructive) {
+            Button("退出所有 Miulu 设备", role: .destructive) {
                 confirmsAllDevices = true
             }
         } label: {
@@ -20,10 +20,10 @@ struct MusicAccountLogoutMenu: View {
         }
         .disabled(isWorking)
         .accessibilityLabel("退出\(source.displayName)账号")
-        .confirmationDialog("退出所有 Elk 设备？", isPresented: $confirmsAllDevices, titleVisibility: .visible) {
-            Button("退出所有 Elk 设备", role: .destructive) { logout(.allDevices) }
+        .confirmationDialog("退出所有 Miulu 设备？", isPresented: $confirmsAllDevices, titleVisibility: .visible) {
+            Button("退出所有 Miulu 设备", role: .destructive) { logout(.allDevices) }
         } message: {
-            Text("使用同一 iCloud 钥匙串的 Elk 会在同步后退出这个音乐账号，离线设备需联网后生效。")
+            Text("使用同一 iCloud 钥匙串的 Miulu 会在同步后退出这个音乐账号，离线设备需联网后生效。")
         }
         .alert("未能退出账号", isPresented: Binding(
             get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } }

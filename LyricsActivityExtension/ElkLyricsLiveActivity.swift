@@ -19,7 +19,7 @@ struct ElkLyricsLiveActivity: Widget {
                     HStack(spacing: 6) {
                         ElkActivityBrand(size: 18)
                             .tint(.mint)
-                        Text("Elk")
+                        Text("Miulu")
                     }
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.mint)
@@ -38,14 +38,14 @@ struct ElkLyricsLiveActivity: Widget {
             } compactLeading: {
                 ElkActivityBrand(size: 20)
                     .tint(.mint)
-                    .accessibilityLabel(context.state.isPlaying ? "Elk 歌词" : "已暂停")
+                    .accessibilityLabel(context.state.isPlaying ? "Miulu 歌词" : "已暂停")
             } compactTrailing: {
                 LyricsActivityArtwork(fileName: context.state.artworkFileName, size: 24)
                     .accessibilityHidden(false)
                     .accessibilityLabel("专辑封面，\(context.state.title)")
             } minimal: {
                 ElkActivityBrand(size: 20).tint(.mint)
-                    .accessibilityLabel("Elk 歌词")
+                    .accessibilityLabel("Miulu 歌词")
             }
             .keylineTint(.mint)
             .widgetURL(URL(string: "elk://now-playing"))
@@ -126,7 +126,7 @@ private struct LyricsActivityLines: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(context.isStale ? "打开 Elk 同步歌词" : context.state.line)
+            Text(context.isStale ? "打开 Miulu 同步歌词" : context.state.line)
                 .font(.headline).lineLimit(2)
             if !context.isStale, !context.state.secondaryLine.isEmpty {
                 Text(context.state.secondaryLine)
@@ -148,6 +148,6 @@ private struct ElkActivityBrand: View {
             .scaledToFit()
             .frame(width: size, height: size)
             .foregroundStyle(.mint)
-            .accessibilityLabel("Elk")
+            .accessibilityLabel("Miulu")
     }
 }

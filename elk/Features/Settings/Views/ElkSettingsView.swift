@@ -115,7 +115,7 @@ private struct AboutSettingsView: View {
                 .frame(width: 88, height: 88)
                 .accessibilityHidden(true)
 
-            Text("Elk")
+            Text("Miulu")
                 .font(.title.weight(.semibold))
 
             Text(versionDescription)

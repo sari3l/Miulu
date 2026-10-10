@@ -11,9 +11,9 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         didConnect interfaceController: CPInterfaceController
     ) {
         guard let services = CarPlayServices.shared else {
-            let template = CPListTemplate(title: "Elk", sections: [])
+            let template = CPListTemplate(title: "Miulu", sections: [])
             template.emptyViewTitleVariants = ["无法加载资料库"]
-            template.emptyViewSubtitleVariants = ["请稍后重新打开 Elk。"]
+            template.emptyViewSubtitleVariants = ["请稍后重新打开 Miulu。"]
             interfaceController.setRootTemplate(template, animated: false, completion: nil)
             return
         }

@@ -35,7 +35,7 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
-		C217FD8D304016E200B43A93 /* elk.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = elk.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		C217FD8D304016E200B43A93 /* Miulu.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Miulu.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		E10000000000000000000002 /* ElkWidgets.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = ElkWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
@@ -111,7 +111,7 @@
 		C217FD8E304016E200B43A93 /* Products */ = {
 			isa = PBXGroup;
 			children = (
-				C217FD8D304016E200B43A93 /* elk.app */,
+				C217FD8D304016E200B43A93 /* Miulu.app */,
 				E10000000000000000000002 /* ElkWidgets.appex */,
 			);
 			name = Products;
@@ -142,7 +142,7 @@
 			packageProductDependencies = (
 			);
 			productName = elk;
-			productReference = C217FD8D304016E200B43A93 /* elk.app */;
+			productReference = C217FD8D304016E200B43A93 /* Miulu.app */;
 			productType = "com.apple.product-type.application";
 		};
 		E10000000000000000000004 /* ElkWidgets */ = {
@@ -252,10 +252,11 @@
 				"ASSETCATALOG_COMPILER_APPICON_NAME[sdk=macosx*]" = "AppIcon-macOS";
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = elk/elk.entitlements;
+				"CODE_SIGN_ENTITLEMENTS[sdk=macosx*]" = Configuration/MacOS.entitlements;
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]" = "$(ELK_CARPLAY_ENTITLEMENTS)";
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = Configuration/CarPlay.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 3;
+				CURRENT_PROJECT_VERSION = 4;
 				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_TEAM = 29V78U76L9;
 				ELK_CARPLAY_ENTITLEMENTS = Configuration/CarPlay.entitlements;
@@ -284,7 +285,8 @@
 				MACOSX_DEPLOYMENT_TARGET = 26.5;
 				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = app.eonsen.elk;
-				PRODUCT_NAME = "$(TARGET_NAME)";
+				PRODUCT_MODULE_NAME = elk;
+				PRODUCT_NAME = Miulu;
 				REGISTER_APP_GROUPS = YES;
 				SDKROOT = auto;
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
@@ -306,10 +308,11 @@
 				"ASSETCATALOG_COMPILER_APPICON_NAME[sdk=macosx*]" = "AppIcon-macOS";
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = elk/elk.entitlements;
+				"CODE_SIGN_ENTITLEMENTS[sdk=macosx*]" = Configuration/MacOS.entitlements;
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]" = "$(ELK_CARPLAY_ENTITLEMENTS)";
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = Configuration/CarPlay.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 3;
+				CURRENT_PROJECT_VERSION = 4;
 				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_TEAM = 29V78U76L9;
 				ELK_CARPLAY_ENTITLEMENTS = Configuration/CarPlay.entitlements;
@@ -338,7 +341,8 @@
 				MACOSX_DEPLOYMENT_TARGET = 26.5;
 				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = app.eonsen.elk;
-				PRODUCT_NAME = "$(TARGET_NAME)";
+				PRODUCT_MODULE_NAME = elk;
+				PRODUCT_NAME = Miulu;
 				REGISTER_APP_GROUPS = YES;
 				SDKROOT = auto;
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
@@ -479,11 +483,11 @@
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_ENTITLEMENTS = Configuration/Widgets.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 3;
+				CURRENT_PROJECT_VERSION = 4;
 				DEVELOPMENT_TEAM = 29V78U76L9;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = LyricsActivityExtension/Info.plist;
-				INFOPLIST_KEY_CFBundleDisplayName = "Elk 小组件";
+				INFOPLIST_KEY_CFBundleDisplayName = "Miulu 小组件";
 				IPHONEOS_DEPLOYMENT_TARGET = 26.5;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -508,11 +512,11 @@
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_ENTITLEMENTS = Configuration/Widgets.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 3;
+				CURRENT_PROJECT_VERSION = 4;
 				DEVELOPMENT_TEAM = 29V78U76L9;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = LyricsActivityExtension/Info.plist;
-				INFOPLIST_KEY_CFBundleDisplayName = "Elk 小组件";
+				INFOPLIST_KEY_CFBundleDisplayName = "Miulu 小组件";
 				IPHONEOS_DEPLOYMENT_TARGET = 26.5;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",

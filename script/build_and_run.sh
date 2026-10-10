@@ -2,7 +2,8 @@
 set -euo pipefail
 
 MODE="${1:-run}"
-APP_NAME="elk"
+APP_NAME="Miulu"
+SCHEME_NAME="elk"
 BUNDLE_ID="app.eonsen.elk"
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -15,7 +16,7 @@ pkill -x "$APP_NAME" >/dev/null 2>&1 || true
 
 xcodebuild \
   -project "$PROJECT_PATH" \
-  -scheme "$APP_NAME" \
+  -scheme "$SCHEME_NAME" \
   -configuration Debug \
   -sdk macosx \
   -destination "platform=macOS" \

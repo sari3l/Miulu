@@ -23,7 +23,7 @@ enum AppTheme: String, CaseIterable, Identifiable, Sendable {
         case .northern:
             "深色炭黑背景，搭配雪白、冰灰与钢蓝。"
         case .nativeAdaptive:
-            "跟随系统明暗，使用 Elk 原有的红色强调色。"
+            "跟随系统明暗，使用 Miulu 原有的红色强调色。"
         }
     }
 
