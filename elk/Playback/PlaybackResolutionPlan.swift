@@ -48,6 +48,9 @@ nonisolated struct PlaybackResolutionPlan: Sendable {
     private(set) var discoveredReferences: [CatalogTrackReference] = []
     private var official: [Attempt] = []
     private var unlock: [Attempt] = []
+    private var qqMetadataFallback: Attempt?
+    private var didAttemptQQMetadata = false
+    private var hasJooxReference = false
     private var youtubeFallback: Attempt?
     private var didAttemptYouTube = false
     private var undiscoveredSources: [CatalogSource] = []
@@ -76,7 +79,10 @@ nonisolated struct PlaybackResolutionPlan: Sendable {
         undiscoveredSources = self.officialSources.filter { !knownSources.contains($0) }
     }
 
-    var hasRemainingSteps: Bool { !official.isEmpty || !undiscoveredSources.isEmpty || !unlock.isEmpty || youtubeFallback != nil }
+    var hasRemainingSteps: Bool {
+        !official.isEmpty || !undiscoveredSources.isEmpty || !unlock.isEmpty
+            || qqMetadataFallback != nil || youtubeFallback != nil
+    }
 
     mutating func next() -> Step? {
         // Collection provenance survives even when the saved recording has
@@ -100,6 +106,12 @@ nonisolated struct PlaybackResolutionPlan: Sendable {
         if !unlock.isEmpty {
             didAttemptUnlock = true
             return .attempt(unlock.removeFirst())
+        }
+        if let attempt = qqMetadataFallback {
+            qqMetadataFallback = nil
+            didAttemptQQMetadata = true
+            didAttemptUnlock = true
+            return .attempt(attempt)
         }
         if let attempt = youtubeFallback {
             youtubeFallback = nil
@@ -129,8 +141,20 @@ nonisolated struct PlaybackResolutionPlan: Sendable {
             if officialSources.contains(reference.id.source) {
                 official.append(Attempt(request: request, query: query, route: .official, cachedURL: nil))
             }
-            if unlockChannels.contains(.pyncmd), [.netease, .qq, .joox].contains(reference.id.source) {
-                unlock.append(Attempt(request: request, query: query, route: .unlock, cachedURL: nil))
+            if reference.id.source == .joox {
+                hasJooxReference = true
+                qqMetadataFallback = nil
+            }
+            if unlockChannels.contains(.pyncmd) {
+                if PyncmdSource(catalogSource: reference.id.source) != nil {
+                    unlock.append(Attempt(request: request, query: query, route: .unlock, cachedURL: nil))
+                } else if reference.id.source == .qq, availableSources.contains(.joox),
+                          !hasJooxReference, !didAttemptQQMetadata, qqMetadataFallback == nil {
+                    // QQ metadata has display priority, but QQ is not a pyncmd
+                    // endpoint. Search Joox only when its native mapping is
+                    // missing, once and after all known provider IDs fail.
+                    qqMetadataFallback = Attempt(request: request, query: query, route: .unlock, cachedURL: nil)
+                }
             }
             // YouTube searches by recording metadata, not by catalog ID. Try it
             // only once after all pyncmd endpoints, including across player failures.

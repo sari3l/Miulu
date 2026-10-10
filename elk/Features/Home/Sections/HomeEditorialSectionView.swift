@@ -86,11 +86,14 @@ private struct HomeEditorialPlaylistCard: View {
     var featured = false
 
     var body: some View {
-        NavigationLink(value: Route.searchPlaylist(playlist)) {
+        MusicArtworkNavigationLink(value: Route.searchPlaylist(playlist), matchesArtworkOnly: true) {
             if featured {
-                ArtworkView(seed: playlist.id, url: playlist.artworkURL, cornerRadius: 18,
-                            showsNote: false, targetSize: 680)
+                GeometryReader { geometry in
+                    ArtworkView(seed: playlist.id, url: playlist.artworkURL, cornerRadius: 18,
+                                showsNote: false, targetSize: max(geometry.size.width, geometry.size.height))
+                }
                     .aspectRatio(0.88, contentMode: .fit)
+                    .musicArtworkSource()
                     .overlay(alignment: .bottomLeading) {
                         VStack(alignment: .leading, spacing: 7) {
                             Text(playlist.source.displayName).font(.caption.weight(.medium))
@@ -108,9 +111,12 @@ private struct HomeEditorialPlaylistCard: View {
                     .clipShape(.rect(cornerRadius: 18))
             } else {
                 VStack(alignment: .leading, spacing: 7) {
-                    ArtworkView(seed: playlist.id, url: playlist.artworkURL, cornerRadius: 10,
-                                showsNote: false, targetSize: 420)
+                    GeometryReader { geometry in
+                        ArtworkView(seed: playlist.id, url: playlist.artworkURL, cornerRadius: 10,
+                                    showsNote: false, targetSize: max(geometry.size.width, geometry.size.height))
+                    }
                         .aspectRatio(1, contentMode: .fit)
+                        .musicArtworkSource()
                     Text(MusicDisplayText.simplified(playlist.title))
                         .font(.subheadline.weight(.medium)).lineLimit(2, reservesSpace: true)
                     Text(playlist.source.displayName).font(.caption).foregroundStyle(.secondary)

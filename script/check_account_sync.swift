@@ -9,7 +9,9 @@ enum ProbeError: Error { case unavailable }
 final class MemoryItems: @unchecked Sendable {
     private let lock = NSLock()
     private var items: [String: Data] = [:]
+    private var writes = 0
     var inaccessible = false
+    var writeCount: Int { lock.withLock { writes } }
     func read(_ key: String) throws -> Data? {
         try lock.withLock {
             if inaccessible { throw ProbeError.unavailable }
@@ -19,6 +21,7 @@ final class MemoryItems: @unchecked Sendable {
     func write(_ data: Data?, key: String) throws {
         try lock.withLock {
             if inaccessible { throw ProbeError.unavailable }
+            writes += 1
             items[key] = data
         }
     }
@@ -38,13 +41,80 @@ struct MemoryStorage: MusicSessionStorage {
     }
 }
 
+// A slow system Keychain call is synchronous inside its storage actor. Keep
+// this fixture gated instead of relying on a host-dependent latency threshold.
+final class CloudReadGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private let semaphore = DispatchSemaphore(value: 0)
+    private var armed = false
+    private var entered = false
+    private var finished = false
+    private var usedMainThread = false
+
+    func arm() { lock.withLock { armed = true } }
+    var state: (entered: Bool, finished: Bool, usedMainThread: Bool) {
+        lock.withLock { (entered, finished, usedMainThread) }
+    }
+    func release() { semaphore.signal() }
+    func blockIfArmed() {
+        let shouldWait = lock.withLock {
+            guard armed else { return false }
+            armed = false
+            entered = true
+            usedMainThread = Thread.isMainThread
+            return true
+        }
+        guard shouldWait else { return }
+        // A regression must fail, not deadlock the entire test process.
+        _ = semaphore.wait(timeout: .now() + 2)
+        lock.withLock { finished = true }
+    }
+}
+
+struct GatedCloudStorage: MusicSessionStorage {
+    let base: MemoryStorage
+    let gate: CloudReadGate
+    func read(source: CatalogSource, area: MusicSessionStorageArea) throws -> Data? {
+        if area == .cloud { gate.blockIfArmed() }
+        return try base.read(source: source, area: area)
+    }
+    func write(_ data: Data, source: CatalogSource, area: MusicSessionStorageArea) throws {
+        try base.write(data, source: source, area: area)
+    }
+    func remove(source: CatalogSource, area: MusicSessionStorageArea) throws {
+        try base.remove(source: source, area: area)
+    }
+}
+
 @main struct AccountSyncProbe {
     static func expect(_ condition: Bool, _ message: String) {
         precondition(condition, message)
         print("ok: \(message)")
     }
 
+    @MainActor
+    static func verifyCloudReadDoesNotBlockUI() async throws {
+        let gate = CloudReadGate()
+        let storage = GatedCloudStorage(base: MemoryStorage(cloud: MemoryItems()), gate: gate)
+        let store = KeychainSessionStore(storage: storage)
+        let session = ["MUSIC_U": "fixture-gated-cloud"]
+        try await store.save(session, for: .netease)
+        gate.arm()
+        let read = Task { @MainActor in try await store.load(for: .netease) }
+        let deadline = ContinuousClock.now + .seconds(3)
+        while !gate.state.entered, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        let state = gate.state
+        gate.release()
+        let restored = try await read.value
+        expect(state.entered && !state.finished && !state.usedMainThread,
+               "MainActor remains responsive while the real session actor waits for cloud storage")
+        expect(restored == session, "slow cloud read preserves the usable local account")
+    }
+
     static func main() async throws {
+        try await verifyCloudReadDoesNotBlockUI()
         let cloud = MemoryItems()
         let macStorage = MemoryStorage(cloud: cloud)
         let phoneStorage = MemoryStorage(cloud: cloud)
@@ -96,7 +166,23 @@ struct MemoryStorage: MusicSessionStorage {
         expect(try await staleMac.load(for: .netease) == nil, "global logout wins over a legacy credential on an offline device")
         expect(try await !mac.save(first, for: .netease, mutationRevision: 9), "stale persistence cannot overwrite logout")
 
+        let beforeStaleRestore = macStorage.local.writeCount
+        do {
+            try await mac.resumeSynchronization(for: .netease, expectedMutationRevision: 9)
+            preconditionFailure("A stale restore must not undo logout")
+        } catch is CancellationError { print("ok: stale cloud restore cannot undo logout") }
+        do {
+            try await mac.publishLogin(for: .netease, expectedMutationRevision: 9)
+            preconditionFailure("A stale login publication must not follow logout")
+        } catch is CancellationError { print("ok: stale login publication cannot follow logout") }
+        expect(macStorage.local.writeCount == beforeStaleRestore, "rejected session operations perform no local writes")
+
         try await mac.save(qq.merging(["qrsig": "discard", "p_skey": "discard"]) { a, _ in a }, for: .qq)
+        let writesBeforeSameSession = macStorage.local.writeCount
+        for _ in 0..<100 {
+            try await mac.save(qq.merging(["qrsig": "discard", "p_skey": "discard"]) { a, _ in a }, for: .qq)
+        }
+        expect(macStorage.local.writeCount == writesBeforeSameSession, "identical credential responses do not rewrite Keychain")
         expect(try await phone.load(for: .qq) == nil, "saving locally is not an authorization to sync")
         try await mac.publishLogin(for: .qq)
         expect(try await phone.load(for: .qq) == qq, "QQ handoff excludes intermediate QR and OAuth cookies")

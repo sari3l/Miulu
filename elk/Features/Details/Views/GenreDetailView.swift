@@ -3,26 +3,24 @@ import SwiftData
 
 struct GenreDetailView: View {
     let localID: UUID
-    @Query private var genres: [Genre]
-    @Query(sort: \LocalTrackRecord.title) private var trackRecords: [LocalTrackRecord]
-    private var tracks: [Track] { trackRecords.filter(\.isInLibrary).map { $0.projection() } }
+    @LibraryRead private var libraryRead: LibraryReadSnapshot
+    @Environment(\.modelContext) private var readContext
+    private var genres: [LibraryGenreValue] {
+        libraryRead.resolve(.genre, id: localID).flatMap { libraryRead.genresByID[$0] }.map { [$0] } ?? []
+    }
+    @State private var presentation = LibraryBrowsePresentation()
+    @Environment(LibraryCollectionStore.self) private var collection
     @Environment(PlayerController.self) private var player
     @Environment(\.modelContext) private var modelContext
 
     init(localID: UUID) {
         self.localID = localID
-        let id = localID
-        _genres = Query(filter: #Predicate<Genre> { $0.localID == id })
     }
 
     var body: some View {
         if let genre = genres.first {
-            let matchedTracks = tracks.filter {
-                $0.genreName == genre.name
-                    || $0.name.contains(genre.name)
-                    || ($0.album?.name.contains(genre.name) ?? false)
-            }
-            let queue = matchedTracks.isEmpty ? tracks : matchedTracks
+            let request = LibraryBrowseRequest(kind: .genre, genreName: genre.name)
+            let queue = presentation.tracks
             List {
                 ArtworkView(
                     seed: genre.artworkSeed,
@@ -66,6 +64,11 @@ struct GenreDetailView: View {
             }
             .listStyle(.plain)
             .navigationTitle(genre.name)
+            .overlay { if presentation.isLoading && queue.isEmpty { ProgressView() } }
+            .task(id: presentation.key(cache: collection.browseCache, context: modelContext, request: request)) {
+                await presentation.load(cache: collection.browseCache, context: modelContext, request: request)
+            }
+            .loadLibraryPlaylists()
         } else {
             ContentUnavailableView("找不到分类", systemImage: "square.grid.2x2")
         }

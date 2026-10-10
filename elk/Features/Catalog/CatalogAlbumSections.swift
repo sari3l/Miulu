@@ -4,6 +4,7 @@ import SwiftUI
 struct LocalAlbumGridSection: View {
     let title: String
     let albums: [Album]
+    var playbackQueues: [UUID: [Track]] = [:]
 
     var body: some View {
         if !albums.isEmpty {
@@ -19,7 +20,8 @@ struct LocalAlbumGridSection: View {
                 ) { album in
                     LibraryPlayableAlbumCard(
                         album: album,
-                        subtitle: album.yearText
+                        subtitle: album.yearText,
+                        playbackQueue: playbackQueues[album.localID]
                     )
                 }
                 .padding(.horizontal, 20)

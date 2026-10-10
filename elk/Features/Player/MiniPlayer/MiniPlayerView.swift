@@ -2,6 +2,7 @@ import SwiftUI
 
 struct MiniPlayerView: View {
     @Environment(PlayerController.self) private var player
+    @Environment(\.miniPlayerArtworkSourceID) private var artworkSourceID
 #if os(iOS)
     @Environment(\.tabViewBottomAccessoryPlacement) private var placement
 #endif
@@ -17,10 +18,15 @@ struct MiniPlayerView: View {
     var body: some View {
         HStack(spacing: isInline ? 8 : 12) {
             Button {
-                player.presentNowPlaying()
+                if let artworkSourceID, player.currentTrack != nil {
+                    player.presentNowPlaying(from: artworkSourceID)
+                } else {
+                    player.presentNowPlaying()
+                }
             } label: {
                 HStack(spacing: 10) {
                     artwork(size: isInline ? 28 : 40)
+                        .musicArtworkSource(id: artworkSourceID)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(MusicDisplayText.simplified(player.currentTrack?.name ?? "未在播放"))
                             .font(.subheadline.weight(.semibold))

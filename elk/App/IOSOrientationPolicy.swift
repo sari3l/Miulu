@@ -47,7 +47,20 @@ struct IOSOrientationPolicy: UIViewRepresentable {
             guard let window, let scene = window.windowScene else { return }
             let mask: UIInterfaceOrientationMask = allowsLandscape ? .allButUpsideDown : .portrait
             masks.setObject(NSNumber(value: mask.rawValue), forKey: window)
-            window.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+            var controller = window.rootViewController
+            while let presented = controller?.presentedViewController {
+                controller = presented
+            }
+            controller?.setNeedsUpdateOfSupportedInterfaceOrientations()
+            if controller !== window.rootViewController {
+                window.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+            }
+            // Updating the supported mask is enough when the current geometry
+            // is already allowed. Request a rotation only when leaving a
+            // landscape player for the portrait-only library.
+            let orientation = scene.effectiveGeometry.interfaceOrientation
+            let currentMask = UIInterfaceOrientationMask(rawValue: 1 << orientation.rawValue)
+            guard orientation != .unknown, mask.intersection(currentMask).isEmpty else { return }
             scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { error in
                 Logger(subsystem: "app.eonsen.elk", category: "Orientation")
                     .debug("Orientation request declined: \(error.localizedDescription, privacy: .public)")

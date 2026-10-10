@@ -24,6 +24,7 @@ final class SystemMediaControls {
 #endif
     private var commandTargets: [(command: MPRemoteCommand, target: Any)] = []
     private var libraryObserver: NSObjectProtocol?
+    private var savedTrackState: SavedTrackState?
     private lazy var artworkLoader = NowPlayingArtworkLoader(load: Self.loadArtwork) { [weak self] in
         self?.refresh()
     }
@@ -31,7 +32,7 @@ final class SystemMediaControls {
     init(player: PlayerController) {
         self.player = player
 #if os(iOS)
-        let session = MPNowPlayingSession(players: [player.routePlayer])
+        let session = MPNowPlayingSession(players: player.routePlayers)
         self.session = session
         commandCenter = session.remoteCommandCenter
         session.automaticallyPublishesNowPlayingInfo = true
@@ -44,7 +45,7 @@ final class SystemMediaControls {
         libraryObserver = NotificationCenter.default.addObserver(
             forName: ModelContext.didSave, object: nil, queue: .main
         ) { [weak self] _ in
-            Task { @MainActor [weak self] in self?.refresh() }
+            Task { @MainActor [weak self] in self?.refreshAfterLibrarySave() }
         }
         refresh()
     }
@@ -58,6 +59,7 @@ final class SystemMediaControls {
 
     func refresh() {
         guard let player, let track = player.currentTrack else {
+            savedTrackState = nil
             _ = artworkLoader.artwork(for: nil)
             setTransportCommandsEnabled(false)
 #if os(iOS)
@@ -69,6 +71,9 @@ final class SystemMediaControls {
             return
         }
 
+        let state = SavedTrackState(track)
+        savedTrackState = state
+
         setTransportCommandsEnabled(true)
 
         // Playback intent includes buffering: pause must remain available even
@@ -79,9 +84,9 @@ final class SystemMediaControls {
         commandCenter.previousTrackCommand.isEnabled = !player.queue.isEmpty
         commandCenter.changePlaybackPositionCommand.isEnabled = player.canSeek
         commandCenter.likeCommand.isEnabled = player.canFavoriteCurrentTrack
-        commandCenter.likeCommand.isActive = track.isFavorite
-        commandCenter.likeCommand.localizedTitle = track.isFavorite ? "取消收藏" : "收藏歌曲"
-        commandCenter.likeCommand.localizedShortTitle = track.isFavorite ? "取消收藏" : "收藏"
+        commandCenter.likeCommand.isActive = state.isFavorite
+        commandCenter.likeCommand.localizedTitle = state.isFavorite ? "取消收藏" : "收藏歌曲"
+        commandCenter.likeCommand.localizedShortTitle = state.isFavorite ? "取消收藏" : "收藏"
 
 #if os(iOS)
         // Audio-session activation is deliberately deferred until playback.
@@ -109,6 +114,30 @@ final class SystemMediaControls {
         nowPlayingInfoCenter.nowPlayingInfo = info
         nowPlayingInfoCenter.playbackState = player.isPlaying ? .playing : .paused
 #endif
+    }
+
+    private func refreshAfterLibrarySave() {
+        let state = player?.currentTrack.map(SavedTrackState.init)
+        guard state != savedTrackState else { return }
+        refresh()
+    }
+
+    private struct SavedTrackState: Equatable {
+        let id: UUID
+        let title: String
+        let artist: String
+        let album: String
+        let artwork: String?
+        let isFavorite: Bool
+
+        init(_ track: Track) {
+            id = track.localID
+            title = track.name
+            artist = track.artistName
+            album = track.albumName
+            artwork = track.coverURL
+            isFavorite = track.isFavorite
+        }
     }
 
     /// Populate before AVPlayer sees the item so automatic publication never

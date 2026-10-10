@@ -6,7 +6,8 @@ struct SidebarView: View {
     @Environment(LibraryCollectionStore.self) private var library
     @Environment(MusicAccountStore.self) private var accounts
     @Environment(\.modelContext) private var modelContext
-    @Query(sort: \Playlist.name) private var playlists: [Playlist]
+    @LibraryRead private var libraryRead: LibraryReadSnapshot
+    private var playlists: [LibraryPlaylistValue] { libraryRead.playlistsByName }
     @State private var arePlaylistsExpanded = true
     @State private var isPlaylistHeaderHovering = false
     @State private var errorMessage = ""
@@ -114,15 +115,15 @@ struct SidebarView: View {
         }
     }
 
-    private var recentlyPlayedPlaylist: Playlist? {
+    private var recentlyPlayedPlaylist: LibraryPlaylistValue? {
         systemPlaylist(kind: .recentlyPlayed)
     }
 
-    private var favoritesPlaylist: Playlist? {
+    private var favoritesPlaylist: LibraryPlaylistValue? {
         systemPlaylist(kind: .favorites)
     }
 
-    private var localPlaylists: [Playlist] {
+    private var localPlaylists: [LibraryPlaylistValue] {
         playlists.filter {
             $0.ownership == .local
                 && $0.kind == .playlist
@@ -136,11 +137,11 @@ struct SidebarView: View {
         return accounts.loggedInSources.filter(present.contains)
     }
 
-    private func accountPlaylists(for source: CatalogSource) -> [Playlist] {
+    private func accountPlaylists(for source: CatalogSource) -> [LibraryPlaylistValue] {
         playlists.filter { $0.ownership == .account && $0.source == source }
     }
 
-    private func systemPlaylist(kind: PlaylistKind) -> Playlist? {
+    private func systemPlaylist(kind: PlaylistKind) -> LibraryPlaylistValue? {
         playlists
             .filter {
                 $0.ownership == .local
@@ -150,28 +151,32 @@ struct SidebarView: View {
             .min { $0.createdAt < $1.createdAt }
     }
 
-    private func canDelete(_ playlist: Playlist) -> Bool {
+    private func canDelete(_ playlist: LibraryPlaylistValue) -> Bool {
         playlist.ownership == .local
             && playlist.kind == .playlist
             && !playlist.isSystemCollection
             && playlist.isEditable
     }
 
-    private func delete(_ playlist: Playlist) {
-        do {
-            let wasSelected = selection == .playlist(playlist.localID)
-            try library.deleteLocalPlaylist(playlist, in: modelContext)
-            if wasSelected { selection = .playlists }
-        } catch {
-            errorMessage = error.localizedDescription
-            isShowingError = true
+    private func delete(_ playlist: LibraryPlaylistValue) {
+        Task { @MainActor in
+            do {
+                let deletedID = playlist.localID
+                try await library.deleteLocalPlaylist(playlist, in: modelContext)
+                if selection == .playlist(deletedID) { selection = .playlists }
+            } catch is CancellationError {
+                return
+            } catch {
+                errorMessage = error.localizedDescription
+                isShowingError = true
+            }
         }
     }
 }
 
 private struct AccountPlaylistSidebarSection: View {
     let source: CatalogSource
-    let playlists: [Playlist]
+    let playlists: [LibraryPlaylistValue]
     @State private var isExpanded = true
     @State private var isHeaderHovering = false
 

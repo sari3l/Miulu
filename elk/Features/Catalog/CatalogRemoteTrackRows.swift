@@ -140,7 +140,8 @@ struct CatalogAlbumTrackRow: View {
     @Environment(TrackRowHoverState.self) private var hoverState
     @Environment(\.modelContext) private var modelContext
     @Environment(\.catalogLibraryMetadata) private var metadata
-    @Query(sort: \Playlist.name) private var playlists: [Playlist]
+    @LibraryRead private var libraryRead: LibraryReadSnapshot
+    private var playlists: [LibraryPlaylistValue] { libraryRead.playlistsByName }
     @State private var errorMessage = ""
     @State private var isShowingError = false
 
@@ -279,7 +280,7 @@ struct CatalogAlbumTrackRow: View {
         }
     }
 
-    private var addDestinations: [Playlist] {
+    private var addDestinations: [LibraryPlaylistValue] {
         return playlists.filter { playlist in
             playlist.canAddTracks
                 && playlist.kind == .playlist
@@ -314,43 +315,33 @@ struct CatalogAlbumTrackRow: View {
     }
 
     private func playNext() {
-        do {
-            let imported = try resolvedTrack()
-            try modelContext.save()
-            let sourceContext = PlaybackSourceContext.catalog(albumID: originCatalogAlbumID,
-                playlistID: originRemotePlaylistID, trackSource: track.source)
-            player.playNext(imported, context: modelContext,
-                            preferredSource: sourceContext.preferredSource(for: track.source))
-        } catch {
-            modelContext.rollback()
-            present(error)
-        }
+        let imported = CatalogSearchImporter.transientTrack(from: track)
+        let sourceContext = PlaybackSourceContext.catalog(albumID: originCatalogAlbumID,
+            playlistID: originRemotePlaylistID, trackSource: track.source)
+        player.playNext(imported, context: modelContext,
+                        preferredSource: sourceContext.preferredSource(for: track.source))
     }
 
     private func toggleFavorite() {
-        do {
-            let imported = try resolvedTrack()
-            try library.toggleFavorite(imported, in: modelContext)
-        } catch {
-            modelContext.rollback()
-            present(error)
+        let imported = CatalogSearchImporter.transientTrack(from: track)
+        Task { @MainActor in
+            do { try await library.toggleFavorite(imported, in: modelContext) }
+            catch is CancellationError { return }
+            catch { present(error) }
         }
     }
 
-    private func add(to playlist: Playlist) {
+    private func add(to playlist: LibraryPlaylistValue) {
         Task { @MainActor in
             do {
-                let imported = try resolvedTrack()
+                let imported = CatalogSearchImporter.transientTrack(from: track)
                 try await library.add(imported, to: playlist, in: modelContext)
+            } catch is CancellationError {
+                return
             } catch {
-                modelContext.rollback()
                 present(error)
             }
         }
-    }
-
-    private func resolvedTrack() throws -> Track {
-        return try CatalogSearchImporter.track(from: track, in: modelContext)
     }
 
     private func present(_ error: Error) {

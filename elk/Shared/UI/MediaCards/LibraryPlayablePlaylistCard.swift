@@ -2,7 +2,7 @@ import SwiftData
 import SwiftUI
 
 struct LibraryPlayablePlaylistCard: View {
-    let playlist: Playlist
+    let playlist: LibraryPlaylistValue
     var subtitle: String? = nil
 
     @Environment(PlayerController.self) private var player
@@ -11,18 +11,23 @@ struct LibraryPlayablePlaylistCard: View {
     @State private var isLoadingPlayback = false
     @State private var isShowingError = false
     @State private var errorMessage = ""
+    @State private var presentation = PlaylistCardPresentation()
+    @LibraryRead private var libraryRead: LibraryReadSnapshot
 
     var body: some View {
         PlayableMediaCard(
             title: playlist.name,
             subtitle: resolvedSubtitle,
             seed: playlist.coverSeed,
-            url: artworkURL,
+            url: playlist.pictureID ?? presentation.artworkURL,
             navigationValue: Route.playlist(playlist.localID),
             playbackState: playbackState,
             playbackAction: playbackAction,
             navigationAccessibilityLabel: "打开播放列表\(playlist.name)"
         )
+        .task(id: presentation.request(playlistID: playlist.localID, in: modelContext)) {
+            await presentation.load(playlistID: playlist.localID, in: modelContext)
+        }
         .unhighlightedContextMenu {
             Button(action: playbackAction) {
                 Label(
@@ -34,7 +39,7 @@ struct LibraryPlayablePlaylistCard: View {
             }
 
             Button {
-                Task { await play(shuffled: true) }
+                startLoading(shuffled: true)
             } label: {
                 Label("随机播放", systemImage: "shuffle")
             }
@@ -62,13 +67,8 @@ struct LibraryPlayablePlaylistCard: View {
     private var resolvedSubtitle: String {
         if let subtitle, !subtitle.isEmpty { return subtitle }
         if !playlist.descriptionText.isEmpty { return playlist.descriptionText }
-        let count = max(playlist.remoteTrackCount, playlist.entries.count)
+        let count = max(playlist.remoteTrackCount, presentation.entryCount)
         return "\(count) 首歌曲"
-    }
-
-    private var artworkURL: String? {
-        playlist.pictureID
-            ?? playlist.orderedTracks.lazy.compactMap(\.coverURL).first
     }
 
     private func playbackAction() {
@@ -81,18 +81,23 @@ struct LibraryPlayablePlaylistCard: View {
             return
         }
 
-        Task { await play() }
+        startLoading()
+    }
+
+    private func startLoading(shuffled: Bool = false) {
+        guard !isLoadingPlayback else { return }
+        isLoadingPlayback = true
+        let intent = player.beginPlaybackIntent()
+        Task { await play(shuffled: shuffled, intent: intent) }
     }
 
     @MainActor
-    private func play(shuffled: Bool = false) async {
-        guard !isLoadingPlayback else { return }
-        isLoadingPlayback = true
+    private func play(shuffled: Bool, intent: PlaybackIntent) async {
         defer { isLoadingPlayback = false }
 
         do {
             if playlist.ownership == .account,
-               playlist.orderedTracks.isEmpty || playlist.lastSyncedAt == nil {
+               playlist.entryIDs.isEmpty || playlist.lastSyncedAt == nil {
                 try await library.refreshAccountPlaylist(
                     playlist,
                     context: modelContext,
@@ -100,9 +105,12 @@ struct LibraryPlayablePlaylistCard: View {
                 )
             }
 
-            let tracks = shuffled
-                ? playlist.orderedTracks.shuffled()
-                : playlist.orderedTracks
+            let snapshot = LibraryReadStore.shared(in: modelContext).snapshot
+            guard let id = snapshot.resolve(.playlist, id: playlist.localID), let current = snapshot.playlistsByID[id] else { throw CancellationError() }
+            let queue = current.orderedTracks(in: snapshot)
+            let tracks = shuffled ? queue.shuffled() : queue
+            try Task.checkCancellation()
+            guard player.isCurrentPlaybackIntent(intent) else { return }
             guard let first = tracks.first else {
                 throw MusicServiceError.streamUnavailable
             }
@@ -110,12 +118,15 @@ struct LibraryPlayablePlaylistCard: View {
                 first,
                 in: tracks,
                 context: modelContext,
-                originPlaylist: playlist
+                originPlaylist: playlist,
+                playbackIntent: intent
             )
         } catch is CancellationError {
             return
         } catch {
-            modelContext.rollback()
+            guard player.isCurrentPlaybackIntent(intent), !Task.isCancelled else { return }
+            // The refresh owns its transaction; queue preparation is read-only
+            // and must not roll back unrelated pending library edits.
             errorMessage = error.localizedDescription
             isShowingError = true
         }

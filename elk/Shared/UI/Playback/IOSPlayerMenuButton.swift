@@ -13,21 +13,40 @@ struct IOSPlayerMenuButton: UIViewRepresentable {
     func makeUIView(context: Context) -> ObservedMenuButton {
         let button = ObservedMenuButton(type: .system)
         button.showsMenuAsPrimaryAction = true
+        button.titleLabel?.adjustsFontForContentSizeCategory = true
+        button.tintColor = .label
+        button.menu = UIMenu(children: [UIDeferredMenuElement.uncached { [weak button] completion in
+            completion(button?.makeMenu?().children ?? [])
+        }])
         return button
     }
 
     func updateUIView(_ button: ObservedMenuButton, context: Context) {
-        button.setTitle(title, for: .normal)
-        button.setImage(symbol.flatMap { UIImage(systemName: $0) }, for: .normal)
-        button.titleLabel?.font = .preferredFont(forTextStyle: .caption1)
-        button.titleLabel?.adjustsFontForContentSizeCategory = true
-        button.tintColor = .label
-        button.accessibilityLabel = accessibilityTitle
-        button.menu = makeMenu()
+        if button.title(for: .normal) != title {
+            button.setTitle(title, for: .normal)
+        }
+        if button.configuredSymbol != symbol {
+            button.setImage(symbol.flatMap { UIImage(systemName: $0) }, for: .normal)
+            button.configuredSymbol = symbol
+        }
+        let contentSizeCategory = button.traitCollection.preferredContentSizeCategory
+        if button.configuredContentSizeCategory != contentSizeCategory {
+            button.titleLabel?.font = .preferredFont(forTextStyle: .caption1, compatibleWith: button.traitCollection)
+            button.configuredContentSizeCategory = contentSizeCategory
+        }
+        if button.accessibilityLabel != accessibilityTitle {
+            button.accessibilityLabel = accessibilityTitle
+        }
+        // Menu membership can touch the library. Resolve it only when opened,
+        // using the latest closure, so playback/geometry updates stay cheap.
+        button.makeMenu = makeMenu
         button.onPresentationChange = onPresentationChange
     }
 
     final class ObservedMenuButton: UIButton {
+        fileprivate var configuredSymbol: String?
+        fileprivate var configuredContentSizeCategory: UIContentSizeCategory?
+        var makeMenu: (() -> UIMenu)?
         var onPresentationChange: (Bool) -> Void = { _ in }
 
         override func contextMenuInteraction(

@@ -1,8 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 project_root="$(cd "$(dirname "$0")/.." && pwd)"
+if [[ "${RECENT_PROBE_COMPILE_ONLY:-0}" == "1" && -z "${RECENT_PROBE_OUTPUT_DIR:-}" ]]; then
+    echo "RECENT_PROBE_COMPILE_ONLY requires RECENT_PROBE_OUTPUT_DIR" >&2
+    exit 2
+fi
 probe_dir="$(mktemp -d "${TMPDIR:-/tmp}/elk-recently-played.XXXXXX")"
 trap 'rm -rf "$probe_dir"' EXIT
+source "$project_root/script/support/BrowseProbeCompiler.sh"
+requested_manifest="${probe_manifest:-}"
 sed '/^nonisolated struct MusicCatalogService/,$d' "$project_root/elk/Services/MusicCatalogService.swift" > "$probe_dir/Snapshots.swift"
 sed '/var recentPlayCount: Int = 0/d' "$project_root/elk/Models/MusicModels.swift" > "$probe_dir/LegacyModels.swift"
 cat > "$probe_dir/Legacy.swift" <<'SWIFT'
@@ -11,6 +17,11 @@ import SwiftData
 nonisolated struct PyncmdArtworkRequest {
     init?(source: CatalogSource, id: String, size: Int) { return nil }
     var reference: String { "" }
+}
+// Only this legacy binary omits the stored counter. This computed compatibility
+// accessor adds no SwiftData property; the unchanged DTO type can still compile.
+extension PlaylistEntry {
+    var recentPlayCount: Int { 0 }
 }
 @main struct LegacyFixture {
     @MainActor static func main() throws {
@@ -27,19 +38,50 @@ nonisolated struct PyncmdArtworkRequest {
     }
 }
 SWIFT
-xcrun swiftc -parse-as-library -module-name RecentPlaybackProbe \
+if [[ -n "$requested_manifest" ]]; then probe_manifest="${requested_manifest%.sha256}.legacy.sha256"; fi
+compile_browse_probe -O -parse-as-library -swift-version 6 -strict-concurrency=complete -default-isolation MainActor -module-name RecentPlaybackProbe \
+    "$project_root/elk/Library/LibraryReadSnapshot.swift" \
+    "$project_root/elk/Models/LibraryIdentityAlias.swift" \
     "$probe_dir/LegacyModels.swift" "$project_root/elk/Models/MusicDisplayText.swift" "$project_root/elk/Models/LocalLibraryRecords.swift" \
     "$probe_dir/Snapshots.swift" "$probe_dir/Legacy.swift" -o "$probe_dir/legacy"
-"$probe_dir/legacy" "$probe_dir/legacy.store"
-xcrun swiftc -parse-as-library -module-name RecentPlaybackProbe \
+probe_manifest="$requested_manifest"
+compile_browse_probe -O -parse-as-library -swift-version 6 -strict-concurrency=complete -default-isolation MainActor -module-name RecentPlaybackProbe \
+    "$project_root/elk/Library/LibraryReadSnapshot.swift" \
+    "$project_root/elk/Models/LibraryIdentityAlias.swift" \
+    "$project_root/elk/Library/LibraryBrowseCache.swift" \
     "$project_root/elk/Models/MusicModels.swift" \
     "$project_root/elk/Models/MusicDisplayText.swift" \
     "$project_root/elk/Models/LocalLibraryRecords.swift" \
     "$probe_dir/Snapshots.swift" \
     "$project_root/elk/Services/UnifiedCatalogIdentity.swift" \
     "$project_root/elk/Library/PlaylistLibrarySnapshot.swift" \
-    "$project_root/elk/Library/RecentPlaybackHistory.swift" \
+    "$project_root/elk/Features/Catalog/RelatedArtistDerivation.swift" \
+    "$project_root/elk/Library/LibraryBrowseIndex.swift" \
+    "$project_root/elk/Library/LibraryReadStore.swift" \
+    "$project_root/elk/Library/LibraryBrowseLifecycle.swift" \
+    "$project_root/elk/Library/LibraryPersistence.swift" \
+    "${RECENT_HISTORY_SOURCE:-$project_root/elk/Library/RecentPlaybackHistory.swift}" \
     "$project_root/elk/Features/Details/Views/RecentlyPlayedArtworkLayout.swift" \
+    "$project_root/elk/Features/Home/Discovery/HomeRecentlyPlayedAlbumDestination.swift" \
     "$project_root/script/check_recently_played.swift" \
     -o "$probe_dir/probe"
-"$probe_dir/probe" "$probe_dir/history.store" "$probe_dir/legacy.store"
+if [[ -n "${RECENT_PROBE_OUTPUT_DIR:-}" ]]; then
+    mkdir -p "$RECENT_PROBE_OUTPUT_DIR"
+    cp "$probe_dir/legacy" "$probe_dir/probe" "$RECENT_PROBE_OUTPUT_DIR/"
+fi
+if [[ "${RECENT_PROBE_COMPILE_ONLY:-0}" == "1" ]]; then
+    echo "Compiled recent history probes: $RECENT_PROBE_OUTPUT_DIR"
+    exit 0
+fi
+repetitions="${RECENT_PROBE_REPETITIONS:-1}"
+if [[ ! "$repetitions" =~ ^[1-9][0-9]*$ ]]; then
+    echo "RECENT_PROBE_REPETITIONS must be a positive integer" >&2
+    exit 2
+fi
+for ((iteration = 1; iteration <= repetitions; iteration++)); do
+    run_dir="$probe_dir/run-$iteration"
+    mkdir -p "$run_dir"
+    echo "RECENT_PROBE_RUN $iteration/$repetitions (same compiled binaries, fresh SQLite stores)"
+    "$probe_dir/legacy" "$run_dir/legacy.store"
+    "$probe_dir/probe" "$run_dir/history.store" "$run_dir/legacy.store"
+done

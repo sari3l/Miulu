@@ -116,11 +116,13 @@ private actor ElkCacheStorageCoordinator {
     nonisolated private static func calculateSize() async throws -> Int64 {
         async let remote = RemoteArtworkCache.shared.diskUsage()
         async let pyncmd = PyncmdArtworkCache.shared.diskUsage()
-        let (remoteSize, pyncmdSize) = try await (remote, pyncmd)
+        async let lyrics = LyricsContentCache.shared.diskUsage()
+        let (remoteSize, pyncmdSize, lyricsSize) = try await (remote, pyncmd, lyrics)
         let graphSize = await ArtistCollaborationStore.shared.diskUsage()
         let (artwork, overflow) = remoteSize.addingReportingOverflow(pyncmdSize)
-        let (total, graphOverflow) = artwork.addingReportingOverflow(graphSize)
-        guard !overflow && !graphOverflow else { throw ElkCacheStorageError.sizeOverflow }
+        let (withGraph, graphOverflow) = artwork.addingReportingOverflow(graphSize)
+        let (total, lyricsOverflow) = withGraph.addingReportingOverflow(lyricsSize)
+        guard !overflow && !graphOverflow && !lyricsOverflow else { throw ElkCacheStorageError.sizeOverflow }
         return total
     }
 
@@ -129,6 +131,7 @@ private actor ElkCacheStorageCoordinator {
         async let pyncmd: Void = PyncmdArtworkCache.shared.clear()
         async let palettes: Void = ArtworkBackdropPaletteProvider.shared.clear()
         async let artistArtwork: Void = NeteaseMusicService.shared.clearArtworkCache()
+        async let lyrics: Void = LyricsContentCache.shared.clear()
 
         ArtworkImagePipeline.shared.clear()
 
@@ -145,7 +148,11 @@ private actor ElkCacheStorageCoordinator {
         }
         await palettes
         await artistArtwork
+        await NeteaseMusicService.shared.clearDetailCache()
+        await CatalogPlaylistSnapshots.clear()
         await CatalogResponseCache.shared.clear()
+        do { try await lyrics }
+        catch { if firstError == nil { firstError = error } }
         do { try await ArtistCollaborationStore.shared.clear() }
         catch { if firstError == nil { firstError = error } }
 

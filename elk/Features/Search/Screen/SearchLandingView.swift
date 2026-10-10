@@ -5,10 +5,13 @@ struct SearchLandingView: View {
     @Environment(SearchState.self) private var search
     @Environment(\.appTheme) private var appTheme
     @Environment(\.colorScheme) private var colorScheme
-    @State private var categories: [SearchBrowseCategory] = []
-    @State private var isLoading = true
-    @State private var errorMessage: String?
-    @State private var loadedSource: CatalogSource?
+    @State private var presentation = SearchLandingPresentation()
+    @State private var retryRevision = 0
+
+    private struct LoadRequest: Equatable {
+        let source: CatalogSource
+        let revision: Int
+    }
 
     var body: some View {
         ScrollView {
@@ -52,25 +55,25 @@ struct SearchLandingView: View {
                 }
                 VStack(alignment: .leading, spacing: 18) {
                     Text("类别浏览").font(.title2.bold())
-                    if isLoading {
+                    if presentation.isLoading {
                         SearchBrowseGrid(minimumCardWidth: 190, maximumCardWidth: 300) {
                             ForEach(0..<8, id: \.self) { _ in
                                 SkeletonBlock(cornerRadius: 14).aspectRatio(1.7, contentMode: .fit)
                             }
                         }
                         .accessibilityLabel("正在加载类别")
-                    } else if let errorMessage {
+                    } else if let errorMessage = presentation.errorMessage {
                         ContentUnavailableView {
                             Label("类别加载失败", systemImage: "wifi.exclamationmark")
                         } description: { Text(errorMessage) } actions: {
-                            Button("重试") { Task { await load() } }
+                            Button("重试") { retryRevision += 1 }
                         }
-                    } else if categories.isEmpty {
+                    } else if presentation.categories.isEmpty {
                         Text("\(source.displayName)暂未提供可浏览的类别")
                             .foregroundStyle(.secondary).padding(.vertical, 24)
                     } else {
                         SearchBrowseGrid(minimumCardWidth: 190, maximumCardWidth: 300) {
-                            ForEach(categories) { category in
+                            ForEach(presentation.categories) { category in
                                 NavigationLink(value: Route.searchCategory(category)) {
                                     SearchCategoryCard(category: category)
                                 }.buttonStyle(.plain)
@@ -81,7 +84,11 @@ struct SearchLandingView: View {
             }
             .padding(SearchBrowseGridMetrics.pageInset)
         }
-        .task(id: source) { await load() }
+        .task(id: LoadRequest(source: source, revision: retryRevision)) {
+            await presentation.load(source: source) {
+                try await SearchBrowseDirectory.shared.categories(source: $0)
+            }
+        }
     }
 
     private var sectionSpacing: CGFloat {
@@ -92,26 +99,7 @@ struct SearchLandingView: View {
 #endif
     }
 
-    private func load() async {
-        guard loadedSource != source else { return }
-        let requestedSource = source
-        categories = []
-        errorMessage = nil
-        isLoading = true
-        do {
-            let result = try await SearchBrowseDirectory.shared.categories(source: requestedSource)
-            try Task.checkCancellation()
-            guard source == requestedSource else { return }
-            categories = result
-            loadedSource = requestedSource
-            isLoading = false
-        } catch is CancellationError {
-        } catch {
-            guard !Task.isCancelled else { return }
-            errorMessage = error.localizedDescription
-            isLoading = false
-        }
-    }
+
 }
 
 private struct SearchCategoryCard: View {
@@ -161,10 +149,11 @@ struct SearchCategoryView: View {
         ScrollView {
             SearchBrowseGrid(minimumCardWidth: 180, maximumCardWidth: 260, desktopRowSpacing: 24) {
                 ForEach(playlists) { playlist in
-                    NavigationLink(value: Route.searchPlaylist(playlist)) {
+                    MusicArtworkNavigationLink(value: Route.searchPlaylist(playlist), matchesArtworkOnly: true) {
                         VStack(alignment: .leading, spacing: 8) {
                             ArtworkView(seed: playlist.id, url: playlist.artworkURL, cornerRadius: 10, targetSize: 400)
                                 .aspectRatio(1, contentMode: .fit)
+                                .musicArtworkSource()
                             Text(MusicDisplayText.simplified(playlist.title)).font(.headline).lineLimit(2)
                             Text(MusicDisplayText.simplified(playlist.subtitle)).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
                         }

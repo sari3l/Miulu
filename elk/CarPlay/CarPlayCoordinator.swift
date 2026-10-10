@@ -15,7 +15,6 @@ final class CarPlayCoordinator: NSObject, CPNowPlayingTemplateObserver {
     private lazy var browse = CarPlayBrowseCoordinator(services: services)
     private let detailHeader = CarPlayDetailHeader()
     private let artwork = CarPlayArtworkLoader()
-    private var awaitingCatalogPlayback = false
     private var player: PlayerController { services.player }
     private var interfaceController: CPInterfaceController?
     private let libraryTab = CarPlayTemplateFactory.list("资料库", symbol: "music.note.house", emptyMessage: "资料库为空")
@@ -23,15 +22,21 @@ final class CarPlayCoordinator: NSObject, CPNowPlayingTemplateObserver {
     private lazy var recentTab = detailHeader.makeTemplate("最近播放", symbol: "clock", emptyMessage: "还没有播放记录")
     private let queueTab = CarPlayTemplateFactory.list("播放队列", symbol: "list.bullet", emptyMessage: "还没有播放队列")
     private var snapshot = CarPlayLibrarySnapshot(entries: [], playlists: [])
+    private let snapshotCache = CarPlayLibrarySnapshotCache()
     private var detail: Detail?
     private var detailTemplate: CPListTemplate?
     private var queueDetailTemplate: CPListTemplate?
     private var detailError: String?
     private var detailTask: Task<Void, Never>?
+    private var detailPresentationTask: Task<Void, Never>?
+    private var detailPresentationGeneration = UUID()
     private var startupTask: Task<Void, Never>?
     private var saveObserver: NSObjectProtocol?
     private var refreshTask: Task<Void, Never>?
+    private var libraryTask: Task<Void, Never>?
+    private var libraryGeneration = UUID()
     private var connectionID = UUID()
+    private var isLocalLibraryReady = false
     private var lastPlaybackError: String?
     private var libraryError: String?
     private let logger = Logger(subsystem: "app.eonsen.elk", category: "CarPlay")
@@ -43,11 +48,12 @@ final class CarPlayCoordinator: NSObject, CPNowPlayingTemplateObserver {
     func connect(_ controller: CPInterfaceController) {
         interfaceController = controller
         connectionID = UUID()
+        isLocalLibraryReady = false
+        libraryTab.emptyViewTitleVariants = ["正在准备资料库…"]
+        snapshotCache.setExternalCommitHandler { [weak self] in self?.scheduleLibraryReload() }
         browse.openLocalPlaylist = { [weak self] in self?.showDetail(.playlist($0.localID), title: $0.name) }
         browse.showNowPlaying = { [weak self] in self?.showNowPlaying() }
-        browse.awaitCatalogPlayback = { [weak self] in self?.awaitingCatalogPlayback = true }
         browse.configureNavigation = { [weak self] in self?.addNowPlayingButton(to: $0) }
-        browse.connect(controller)
         let root = CPTabBarTemplate(templates: browse.templates + [libraryTab])
         controller.setRootTemplate(root, animated: false) { [weak self] success, error in
             if !success {
@@ -58,16 +64,15 @@ final class CarPlayCoordinator: NSObject, CPNowPlayingTemplateObserver {
         CPNowPlayingTemplate.shared.upNextTitle = "播放队列"
         CPNowPlayingTemplate.shared.isAlbumArtistButtonEnabled = false
         if #available(iOS 27.0, *) { CPNowPlayingTemplate.shared.allowsMiniPlayer = true }
-        do {
-            try services.prepareLocalLibrary()
-            reloadLibrary()
-        } catch {
-            showLibraryError(error)
-        }
         saveObserver = NotificationCenter.default.addObserver(
             forName: ModelContext.didSave, object: services.context, queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor [weak self] in self?.scheduleLibraryReload() }
+        ) { [weak self] notification in
+            let changes = CarPlayLibraryChanges(notification)
+            Task { @MainActor [weak self] in
+                guard let self, self.isLocalLibraryReady, self.snapshotCache.requiresReload(after: changes,
+                    in: self.services.context) else { return }
+                self.scheduleLibraryReload()
+            }
         }
         observePlayer()
         refreshPlayback()
@@ -77,13 +82,21 @@ final class CarPlayCoordinator: NSObject, CPNowPlayingTemplateObserver {
 
     func disconnect() {
         connectionID = UUID()
+        isLocalLibraryReady = false
         browse.disconnect()
         detailHeader.cancel()
         artwork.cancel()
-        awaitingCatalogPlayback = false
         startupTask?.cancel()
         detailTask?.cancel()
+        detailPresentationTask?.cancel()
+        detailPresentationTask = nil
+        detailPresentationGeneration = UUID()
         refreshTask?.cancel()
+        libraryTask?.cancel()
+        libraryTask = nil
+        libraryGeneration = UUID()
+        snapshotCache.cancel()
+        snapshotCache.setExternalCommitHandler(nil)
         startupTask = nil
         detailTask = nil
         refreshTask = nil
@@ -106,6 +119,15 @@ final class CarPlayCoordinator: NSObject, CPNowPlayingTemplateObserver {
         startupTask = Task { [weak self] in
             guard let self else { return }
             do {
+                // Do not mount model-backed content while a private startup
+                // writer is migrating/replacing the legacy graph.
+                try await services.prepareLocalLibrary()
+                guard !Task.isCancelled, connectionID == connection,
+                      let interfaceController else { return }
+                if !isLocalLibraryReady { browse.connect(interfaceController) }
+                isLocalLibraryReady = true
+                libraryTab.emptyViewTitleVariants = ["资料库为空"]
+                reloadLibrary()
                 try await services.bootstrap()
                 guard !Task.isCancelled, connectionID == connection else { return }
                 libraryError = nil
@@ -117,40 +139,54 @@ final class CarPlayCoordinator: NSObject, CPNowPlayingTemplateObserver {
         }
     }
 
-    func reloadLibrary() {
-        guard interfaceController != nil else { return }
-        do {
-            snapshot = CarPlayLibrarySnapshot(
-                entries: try services.context.fetch(FetchDescriptor<PlaylistEntry>()),
-                playlists: try services.context.fetch(FetchDescriptor<Playlist>())
-            )
-            refreshLibraryTab()
-            browse.updateLibrary(snapshot)
-            playlistsTab.updateSections(snapshot.playlists.isEmpty ? [] : [CPListSection(items:
-                snapshot.playlists.prefix(CarPlayTemplateFactory.rowLimit).map { playlist in
-                    CarPlayTemplateFactory.action(playlist.name,
-                        detail: playlist.ownership == .account ? playlist.source.displayName : "本地歌单",
-                        symbol: "music.note.list", disclosure: true) { [weak self] in
-                            self?.showDetail(.playlist(playlist.localID), title: playlist.name)
-                        }
-                }
-            )])
-            recentTab.updateSections(trackSections(snapshot.recent, title: "最近播放"))
-            updateDetailHeader(recentTab, title: "最近播放", tracks: snapshot.recent)
-            refreshDetail()
-            refreshPlayback()
-        } catch {
-            showLibraryError(error)
+    func reloadLibrary(force: Bool = true) {
+        guard interfaceController != nil, isLocalLibraryReady else { return }
+        libraryTask?.cancel()
+        let token = UUID(), connection = connectionID
+        libraryGeneration = token
+        libraryTask = Task { [weak self] in
+            guard let self else { return }
+            defer { if libraryGeneration == token { libraryTask = nil } }
+            do {
+                guard let updated = try await snapshotCache.update(context: services.context, force: force),
+                      !Task.isCancelled, connectionID == connection, libraryGeneration == token,
+                      interfaceController != nil else { return }
+                snapshot = updated
+                refreshLibraryTab()
+                browse.updateLibrary(snapshot)
+                playlistsTab.updateSections(snapshot.playlists.isEmpty ? [] : [CPListSection(items:
+                    snapshot.playlists.prefix(CarPlayTemplateFactory.rowLimit).map { playlist in
+                        CarPlayTemplateFactory.action(playlist.name,
+                            detail: playlist.ownership == .account ? playlist.source.displayName : "本地歌单",
+                            symbol: "music.note.list", disclosure: true) { [weak self] in
+                                self?.showDetail(.playlist(playlist.localID), title: playlist.name)
+                            }
+                    }
+                )])
+                recentTab.updateSections(trackSections(snapshot.recent, title: "最近播放"))
+                updateDetailHeader(recentTab, title: "最近播放", tracks: snapshot.recent)
+                refreshDetail()
+                refreshPlayback()
+
+            } catch is CancellationError {
+                // Saves during capture invalidate the snapshot. A live caller
+                // retries after coalescing; disconnected/superseded work stops.
+                guard !Task.isCancelled, connectionID == connection, libraryGeneration == token else { return }
+                scheduleLibraryReload()
+            } catch {
+                guard !Task.isCancelled, connectionID == connection, libraryGeneration == token else { return }
+                showLibraryError(error)
+            }
         }
     }
 
     private func scheduleLibraryReload() {
         guard refreshTask == nil, interfaceController != nil else { return }
         refreshTask = Task { [weak self] in
-            await Task.yield()
+            do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
             guard let self, !Task.isCancelled else { return }
             refreshTask = nil
-            reloadLibrary()
+            reloadLibrary(force: false)
         }
     }
 
@@ -160,6 +196,14 @@ final class CarPlayCoordinator: NSObject, CPNowPlayingTemplateObserver {
     }
 
     private func refreshLibraryTab() {
+        guard isLocalLibraryReady else {
+            libraryTab.updateSections([CPListSection(items: [
+                CarPlayTemplateFactory.action("资料库暂时无法打开", detail: "轻点重试", symbol: "arrow.clockwise") { [weak self] in
+                    self?.startLibrarySync()
+                }
+            ])])
+            return
+        }
         var sections = [CPListSection(items: [
             CarPlayTemplateFactory.action("所有歌曲", detail: "\(snapshot.tracks.count) 首", symbol: "music.note", disclosure: true) { [weak self] in
                 self?.showDetail(.all, title: "所有歌曲")
@@ -205,17 +249,21 @@ final class CarPlayCoordinator: NSObject, CPNowPlayingTemplateObserver {
         refreshDetail()
         addNowPlayingButton(to: template)
         push(template)
+        let read = LibraryReadStore.shared(in: services.context).snapshot
         if case let .playlist(id) = route,
-           let playlist = snapshot.playlists.first(where: { $0.localID == id }),
+           let resolvedID = read.resolve(.playlist, id: id), let playlist = read.playlistsByID[resolvedID],
            playlist.ownership == .account {
             loadPlaylist(playlist, template: template, force: playlist.lastSyncedAt == nil)
         }
     }
 
-    private func loadPlaylist(_ playlist: Playlist, template: CPListTemplate, force: Bool) {
+    private func loadPlaylist(_ playlist: LibraryPlaylistValue, template: CPListTemplate, force: Bool) {
         detailTask?.cancel()
         detailError = nil
-        if playlist.orderedTracks.isEmpty { template.emptyViewTitleVariants = ["正在加载歌曲…"] }
+        let read = LibraryReadStore.shared(in: services.context).snapshot
+        if !playlist.entryIDs.contains(where: { read.entriesByID[$0]?.recordingID != nil }) {
+            template.emptyViewTitleVariants = ["正在加载歌曲…"]
+        }
         let connection = connectionID
         detailTask = Task { [weak self, weak template] in
             guard let self, let template else { return }
@@ -232,16 +280,42 @@ final class CarPlayCoordinator: NSObject, CPNowPlayingTemplateObserver {
     }
 
     private func refreshDetail() {
+        detailPresentationTask?.cancel()
+        let token = UUID(), connection = connectionID
+        detailPresentationGeneration = token
         guard let detail, let template = detailTemplate else { return }
-        var playlist: Playlist?
-        let tracks: [Track]
         switch detail {
-        case .all: tracks = snapshot.tracks
-        case .favorites: tracks = snapshot.favorites
+        case .all: renderDetail(template, tracks: snapshot.tracks)
+        case .favorites: renderDetail(template, tracks: snapshot.favorites)
         case let .playlist(id):
-            playlist = snapshot.playlists.first { $0.localID == id }
-            tracks = playlist?.orderedTracks ?? []
+            let read = LibraryReadStore.shared(in: services.context).snapshot
+            guard let resolvedID = read.resolve(.playlist, id: id), let currentPlaylist = read.playlistsByID[resolvedID] else {
+                renderDetail(template, tracks: [])
+                return
+            }
+            template.emptyViewTitleVariants = ["正在加载歌曲…"]
+            detailPresentationTask = Task { [weak self, weak template] in
+                guard let self, let template else { return }
+                var tracks: [Track] = []
+                var budget = LibraryWorkBudget()
+                do {
+                    for entryID in currentPlaylist.entryIDs {
+                        if let track = read.entriesByID[entryID]?.resolvedTrack(in: read) { tracks.append(track) }
+                        try await budget.checkpoint()
+                    }
+                } catch { return }
+                guard !Task.isCancelled, connectionID == connection, detailPresentationGeneration == token,
+                      detailTemplate === template else { return }
+                guard LibraryReadStore.shared(in: services.context).snapshot.revision == read.revision else {
+                    refreshDetail()
+                    return
+                }
+                renderDetail(template, tracks: tracks, playlist: currentPlaylist)
+            }
         }
+    }
+
+    private func renderDetail(_ template: CPListTemplate, tracks: [Track], playlist: LibraryPlaylistValue? = nil) {
         template.emptyViewTitleVariants = ["还没有歌曲"]
         let title = template.tabTitle ?? "歌曲"
         updateDetailHeader(template, title: title, tracks: tracks, playlist: playlist)
@@ -260,7 +334,7 @@ final class CarPlayCoordinator: NSObject, CPNowPlayingTemplateObserver {
         template.updateSections(sections)
     }
 
-    private func trackSections(_ tracks: [Track], title: String, playlist: Playlist? = nil,
+    private func trackSections(_ tracks: [Track], title: String, playlist: LibraryPlaylistValue? = nil,
                                fullQueue: [Track]? = nil) -> [CPListSection] {
         CarPlayTemplateFactory.tracks(tracks, player: player, artwork: artwork,
                                      scale: interfaceController?.carTraitCollection.displayScale ?? 2) { [weak self] track in
@@ -271,7 +345,7 @@ final class CarPlayCoordinator: NSObject, CPNowPlayingTemplateObserver {
         }
     }
 
-    private func updateDetailHeader(_ template: CPListTemplate, title: String, tracks: [Track], playlist: Playlist? = nil) {
+    private func updateDetailHeader(_ template: CPListTemplate, title: String, tracks: [Track], playlist: LibraryPlaylistValue? = nil) {
         let subtitle = playlist.map { $0.ownership == .account ? $0.source.displayName : "本地歌单" } ?? "资料库"
         detailHeader.update(template, content: CarPlayDetailContent(title: title, subtitle: subtitle,
             artwork: playlist?.pictureID ?? tracks.first?.coverURL), count: tracks.count,
@@ -308,10 +382,6 @@ final class CarPlayCoordinator: NSObject, CPNowPlayingTemplateObserver {
 
     private func refreshPlayback() {
         guard interfaceController != nil else { return }
-        if awaitingCatalogPlayback, player.currentTrack != nil {
-            awaitingCatalogPlayback = false
-            showNowPlaying()
-        }
         queueTab.updateSections(queueSections())
         queueDetailTemplate?.updateSections(queueSections())
         for template in browse.templates + [libraryTab, playlistsTab, recentTab, queueTab]
@@ -357,13 +427,20 @@ final class CarPlayCoordinator: NSObject, CPNowPlayingTemplateObserver {
         let isFavorite = player.currentTrack?.isFavorite ?? false
         let like = CPNowPlayingImageButton(image: glyph(isFavorite ? "star.fill" : "star")) { [weak self] _ in
             guard let self, let track = player.currentTrack else { return }
-            do {
-                try services.library.toggleFavorite(track, in: services.context)
-                reloadLibrary()
-            } catch { showLibraryError(error) }
+            let connection = connectionID
+            Task {
+                do {
+                    try await self.services.library.toggleFavorite(track, in: self.services.context)
+                    guard self.connectionID == connection else { return }
+                    self.reloadLibrary()
+                } catch {
+                    guard self.connectionID == connection else { return }
+                    self.showLibraryError(error)
+                }
+            }
         }
         like.isSelected = isFavorite
-        like.isEnabled = player.currentTrack != nil
+        like.isEnabled = player.canFavoriteCurrentTrack
         let shuffle = CPNowPlayingImageButton(image: glyph("shuffle")) { [weak self] _ in
             self?.player.isShuffled.toggle()
         }

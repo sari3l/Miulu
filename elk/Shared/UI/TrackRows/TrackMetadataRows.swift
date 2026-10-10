@@ -180,7 +180,20 @@ struct TrackMetadataRow: View {
             .frame(minWidth: 40, alignment: .trailing)
     }
 
+    @ViewBuilder
     private var artworkControl: some View {
+#if os(iOS)
+        IOSNowPlayingArtworkButton(title: name, isCurrent: isCurrent, play: play) {
+            ArtworkView(seed: artworkSeed, url: artworkURL, cornerRadius: 5,
+                        showsNote: false, targetSize: 46)
+                .frame(width: 46, height: 46)
+        }
+#else
+        legacyArtworkControl
+#endif
+    }
+
+    private var legacyArtworkControl: some View {
         ArtworkView(
             seed: artworkSeed,
             url: artworkURL,
@@ -397,7 +410,20 @@ struct PlaylistTrackMetadataRow: View {
         .layoutPriority(3)
     }
 
+    @ViewBuilder
     private var artworkControl: some View {
+#if os(iOS)
+        IOSNowPlayingArtworkButton(title: name, isCurrent: isCurrent, play: play) {
+            ArtworkView(seed: artworkSeed, url: artworkURL, cornerRadius: 5,
+                        showsNote: false, targetSize: PlaylistTrackColumnMetrics.artworkSize)
+                .frame(width: PlaylistTrackColumnMetrics.artworkSize, height: PlaylistTrackColumnMetrics.artworkSize)
+        }
+#else
+        legacyArtworkControl
+#endif
+    }
+
+    private var legacyArtworkControl: some View {
         ArtworkView(
             seed: artworkSeed,
             url: artworkURL,

@@ -58,14 +58,32 @@ final class SearchState {
         Array((recentQueries["all"] ?? []).prefix(5))
     }
 
-    func publicPlaylistTracks(for playlist: MusicPlaylistSnapshot) async throws -> [MusicTrackSnapshot] {
+    func publicPlaylistTracks(for playlist: MusicPlaylistSnapshot, contextID: String? = nil,
+                              forceRefresh: Bool = false) async throws -> [MusicTrackSnapshot] {
         guard let service = catalog.registry.catalogService(for: playlist.source) as? any MusicPublicPlaylistSourceService else {
             throw MusicServiceError.sourceUnavailable
         }
-        let tracks = try await service.publicPlaylistTracks(id: playlist.externalID)
-        try Task.checkCancellation()
-        guard tracks.allSatisfy({ $0.source == playlist.source }) else { throw MusicServiceError.invalidResponse }
-        return tracks
+        let source = playlist.source
+        let playlistID = playlist.externalID
+        // Callers without account context retain uncached semantics. A public
+        // endpoint can still vary with the provider's active credentials.
+        guard let contextID else {
+            return try await CatalogPlaylistSnapshots.validated(source: source) {
+                try await service.publicPlaylistTracks(id: playlistID)
+            }
+        }
+        return try await cachedPlaylistTracks(for: playlist, contextID: contextID,
+                                               isPublic: true, forceRefresh: forceRefresh) {
+            try await service.publicPlaylistTracks(id: playlistID)
+        }
+    }
+
+    func cachedPlaylistTracks(for playlist: MusicPlaylistSnapshot, contextID: String,
+                              isPublic: Bool = false, forceRefresh: Bool = false,
+                              load: @escaping @Sendable () async throws -> [MusicTrackSnapshot]) async throws -> [MusicTrackSnapshot] {
+        let key = CatalogPlaylistSnapshots.Key(namespace: playlistCacheNamespace, source: playlist.source,
+                                               playlistID: playlist.externalID, contextID: contextID, isPublic: isPublic)
+        return try await CatalogPlaylistSnapshots.value(for: key, forceRefresh: forceRefresh, load: load)
     }
 
     func clearRecentSearches() {
@@ -87,14 +105,14 @@ final class SearchState {
     private(set) var isLoading = false
     private(set) var refreshRevision = 0
 
+    @ObservationIgnored private let playlistCacheNamespace = UUID()
     @ObservationIgnored private let catalog: MusicCatalogService
     @ObservationIgnored private let searchableSources: Set<CatalogSource>
-    @ObservationIgnored private var lastLoadedRequest: SearchRequest?
     @ObservationIgnored private var loadingRequest: SearchRequest?
     @ObservationIgnored private var loadingID: UUID?
     @ObservationIgnored private var forcedReloadRequests: Set<SearchRequest> = []
-    @ObservationIgnored private var remoteResultCache = SearchPageCache<SearchRequest, [SourceSearchResult]>(limit: 24)
     @ObservationIgnored private var catalogPageCache = SearchPageCache<CatalogPageRequest, SourceSearchResult>(limit: 48)
+    @ObservationIgnored private var pageCacheLoadIDs: [CatalogPageRequest: UUID] = [:]
     @ObservationIgnored private var suggestionCache = SearchPageCache<SearchSuggestionLoadRequest, [MusicSearchSuggestion]>(limit: 24)
     @ObservationIgnored private var loadingSuggestionRequest: SearchSuggestionLoadRequest?
     @ObservationIgnored private var loadingSuggestionID: UUID?
@@ -180,24 +198,19 @@ final class SearchState {
             defaults.set(recentQueries, forKey: "search.recentQueries")
         }
 
-        let isSameQuery = normalizedQuery == submittedQuery
-        if isSameQuery {
-            let requested = SearchRequest(
-                query: normalizedQuery,
-                sources: activeSources
-            )
-            if !normalizedQuery.isEmpty, !requested.sources.isEmpty {
-                forcedReloadRequests.insert(requested)
-            }
-        } else {
-            submittedQuery = normalizedQuery
-        }
+        submittedQuery = normalizedQuery
 
         clearSearchSuggestions()
         if normalizedQuery.isEmpty {
             clearRemoteResults()
         }
 
+        refreshRevision &+= 1
+    }
+
+    func retrySearch() {
+        guard !submittedQuery.isEmpty, !activeSources.isEmpty else { return }
+        forcedReloadRequests.insert(request)
         refreshRevision &+= 1
     }
 
@@ -273,26 +286,29 @@ final class SearchState {
             return
         }
         let forceReload = forcedReloadRequests.remove(requested) != nil
-        if !forceReload, let cached = remoteResultCache[requested] {
-            remoteResults = cached
-            isLoading = false
-            lastLoadedRequest = requested
-            return
-        }
-        guard forceReload || requested != lastLoadedRequest else { return }
-
         let loadID = UUID()
-        lastLoadedRequest = nil
         loadingRequest = requested
         loadingID = loadID
-        isLoading = true
-        remoteResults = []
-        do {
-            try await Task.sleep(for: .milliseconds(350))
-        } catch {
-            finishLoading(requested, id: loadID)
-            return
+        // Cache successful sources independently. Revisiting a query or changing
+        // enabled sources must not refetch sources that already answered it.
+        var cached: [CatalogSource: SourceSearchResult] = [:]
+        for source in requested.sources {
+            let key = CatalogPageRequest(route: CatalogQueryRoute(query: requested.query, source: source), number: 1, limit: 20)
+            cached[source] = catalogPageCache[key]
         }
+        remoteResults = requested.sources.compactMap { cached[$0] }
+        let sourcesToLoad = requested.sources.filter { forceReload || cached[$0] == nil }
+        let pageLoadIDs = Dictionary(uniqueKeysWithValues: sourcesToLoad.map { source in
+            let key = CatalogPageRequest(route: CatalogQueryRoute(query: requested.query, source: source), number: 1, limit: 20)
+            return (source, beginPageLoad(key))
+        })
+        defer {
+            for (source, id) in pageLoadIDs {
+                let key = CatalogPageRequest(route: CatalogQueryRoute(query: requested.query, source: source), number: 1, limit: 20)
+                finishPageLoad(nil, for: key, id: id)
+            }
+        }
+        isLoading = !sourcesToLoad.isEmpty
         guard !Task.isCancelled,
               request == requested,
               loadingRequest == requested,
@@ -301,19 +317,29 @@ final class SearchState {
             return
         }
         let results = await withTaskGroup(of: [SourceSearchResult].self) { group in
-            for source in requested.sources {
+            for source in sourcesToLoad {
                 group.addTask { [catalog] in
                     await catalog.search(requested.query, sources: [source], page: 1, limit: 20)
                 }
             }
-            var completed: [SourceSearchResult] = []
+            var completed = cached
             for await page in group {
                 guard !Task.isCancelled, request == requested, loadingID == loadID else {
                     group.cancelAll()
                     break
                 }
-                completed.append(contentsOf: page)
-                remoteResults = requested.sources.compactMap { source in completed.first { $0.source == source } }
+                for result in page {
+                    if let id = pageLoadIDs[result.source] {
+                        let key = CatalogPageRequest(route: CatalogQueryRoute(query: requested.query, source: result.source), number: 1, limit: 20)
+                        finishPageLoad(result, for: key, id: id)
+                    }
+                    if result.errorMessage == nil {
+                        completed[result.source] = result
+                    } else if completed[result.source] == nil {
+                        completed[result.source] = result
+                    }
+                }
+                remoteResults = requested.sources.compactMap { completed[$0] }
             }
             return remoteResults
         }
@@ -325,8 +351,6 @@ final class SearchState {
             return
         }
         remoteResults = results
-        remoteResultCache[requested] = results
-        lastLoadedRequest = requested
         loadingRequest = nil
         loadingID = nil
         isLoading = false
@@ -337,7 +361,8 @@ final class SearchState {
     func page(
         for route: CatalogQueryRoute,
         number: Int,
-        limit: Int
+        limit: Int,
+        forceRefresh: Bool = false
     ) async -> SourceSearchResult? {
         guard !route.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               number > 0,
@@ -352,10 +377,12 @@ final class SearchState {
             number: number,
             limit: limit
         )
-        if let cached = catalogPageCache[pageRequest] {
+        if !forceRefresh, let cached = catalogPageCache[pageRequest] {
             return cached
         }
 
+        let loadID = beginPageLoad(pageRequest)
+        defer { finishPageLoad(nil, for: pageRequest, id: loadID) }
         let results = await catalog.search(
             route.query,
             sources: [route.source],
@@ -364,10 +391,22 @@ final class SearchState {
         )
         guard !Task.isCancelled else { return nil }
         let result = results.first { $0.source == route.source }
-        if let result, result.errorMessage == nil {
-            catalogPageCache[pageRequest] = result
-        }
+        finishPageLoad(result, for: pageRequest, id: loadID)
         return result
+    }
+
+    /// A disappearing page may leave a shared request running. Only the newest
+    /// fetch for this key can refill the cache after an explicit retry.
+    private func beginPageLoad(_ request: CatalogPageRequest) -> UUID {
+        let id = UUID()
+        pageCacheLoadIDs[request] = id
+        return id
+    }
+
+    private func finishPageLoad(_ result: SourceSearchResult?, for request: CatalogPageRequest, id: UUID) {
+        guard pageCacheLoadIDs[request] == id else { return }
+        pageCacheLoadIDs[request] = nil
+        if let result, result.errorMessage == nil { catalogPageCache[request] = result }
     }
 
     /// Loads a provider-native album page without changing the active search.
@@ -417,7 +456,6 @@ final class SearchState {
     func clearRemoteResults() {
         remoteResults = []
         isLoading = false
-        lastLoadedRequest = nil
         loadingRequest = nil
         loadingID = nil
     }

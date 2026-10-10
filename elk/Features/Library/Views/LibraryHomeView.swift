@@ -2,16 +2,9 @@ import SwiftUI
 import SwiftData
 
 struct LibraryHomeView: View {
-    @Query private var entries: [PlaylistEntry]
-    @Environment(LibraryCollectionStore.self) private var collectionStore
     @Environment(\.modelContext) private var context
     @State private var searchText = ""
-    private var albums: [LibraryAlbumGroup] {
-        let library = collectionStore.snapshotCache.snapshot(entries: entries, context: context)
-        return library.recentlyAddedAlbums.filter {
-            searchText.isEmpty || $0.title.localizedStandardContains(searchText)
-        }
-    }
+    @State private var presentation = LibraryHomePresentation()
 #if !os(macOS) && !os(iOS)
     @State private var isShowingAccounts = false
 #endif
@@ -33,10 +26,10 @@ struct LibraryHomeView: View {
                 }
             }
 
-            if !albums.isEmpty {
+            if !presentation.albums.isEmpty {
                 Section("最近添加") {
-                    ForEach(albums.prefix(8)) { album in
-                        NavigationLink(value: Route.libraryAlbum(album.id)) {
+                    ForEach(presentation.albums) { album in
+                        MusicArtworkNavigationLink(value: Route.libraryAlbum(album.id), matchesArtworkOnly: true) {
                             HStack(spacing: 12) {
                                 ArtworkView(
                                     seed: album.id,
@@ -45,6 +38,7 @@ struct LibraryHomeView: View {
                                     targetSize: 50
                                 )
                                 .frame(width: 50, height: 50)
+                                .musicArtworkSource()
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(MusicDisplayText.simplified(album.title))
                                     Text(MusicDisplayText.simplified(album.artistName))
@@ -58,6 +52,9 @@ struct LibraryHomeView: View {
             }
         }
         .navigationTitle("资料库")
+        .task(id: presentation.request(query: searchText, context: context)) {
+            await presentation.load(in: context, query: searchText)
+        }
 #if os(iOS)
         .listStyle(.plain)
         .environment(\.defaultMinListRowHeight, 58)

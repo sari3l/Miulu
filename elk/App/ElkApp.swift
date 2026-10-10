@@ -1,5 +1,6 @@
 import SwiftUI
 import SwiftData
+import OSLog
 
 @main
 struct ElkApp: App {
@@ -12,6 +13,11 @@ struct ElkApp: App {
     @State private var library: LibraryCollectionStore
     @State private var discovery: MusicDiscoveryStore
     @State private var unlockChannels = UnlockChannelStore.shared
+    @State private var isLibraryReady = false
+    @State private var startupError: String?
+    @State private var startupTask: Task<Void, Error>?
+    @State private var startupRevision = UUID()
+    @State private var startupURL: URL?
     @Environment(\.scenePhase) private var scenePhase
 #if os(macOS)
     private let desktopLyricsController: DesktopLyricsPanelController
@@ -24,9 +30,17 @@ struct ElkApp: App {
             joox: JooxMusicService.shared
         )
         let catalog = MusicCatalogService(registry: registry)
-        let library = LibraryCollectionStore(registry: registry)
-        let player = PlayerController(catalog: catalog, library: library)
         let accounts = MusicAccountStore(registry: registry)
+        let library = LibraryCollectionStore(registry: registry, accountSession: { source in
+            accounts.playlistMutationAccount(for: source).map {
+                .init(accountID: $0.id, version: accounts.sessionVersion(for: source))
+            }
+        }, commitTicket: { source, session in
+            accounts.libraryCommitTicket(for: source, accountID: session.accountID, version: session.version)
+        }, rosterCommitTicket: {
+            accounts.libraryRosterCommitTicket()
+        })
+        let player = PlayerController(catalog: catalog, library: library)
         let search = SearchState(catalog: catalog)
         let discovery = MusicDiscoveryStore(service: MusicDiscoveryService(registry: registry))
         _library = State(initialValue: library)
@@ -53,7 +67,9 @@ struct ElkApp: App {
             isStoredInMemoryOnly: false
         )
         do {
-            return try ModelContainer(for: schema, configurations: [configuration])
+            let container = try ModelContainer(for: schema, configurations: [configuration])
+            LibraryPersistence.configure(container.mainContext)
+            return container
         } catch {
             fatalError("Could not create the elk-v2 ModelContainer: \(error)")
         }
@@ -86,7 +102,15 @@ struct ElkApp: App {
         .windowResizability(.contentSize)
 #else
         WindowGroup {
+#if ELK_PLAYBACK_DEVICE_TEST
+            if ProcessInfo.processInfo.arguments.contains("--playback-device-probe") {
+                PlaybackDeviceProbeView()
+            } else {
+                mainContent
+            }
+#else
             mainContent
+#endif
         }
         .modelContainer(sharedModelContainer)
 #endif
@@ -94,13 +118,32 @@ struct ElkApp: App {
 
     private var mainContent: some View {
         AppThemeContainer {
-            ContentView()
-                .environment(player)
-                .environment(search)
-                .environment(accounts)
-                .environment(library)
-                .environment(discovery)
-                .environment(unlockChannels)
+            Group {
+                if isLibraryReady {
+                    ContentView(startupURL: startupURL)
+                        .environment(\.modelContext, sharedModelContainer.mainContext)
+                        .environment(player)
+                        .environment(search)
+                        .environment(accounts)
+                        .environment(library)
+                        .environment(discovery)
+                        .environment(unlockChannels)
+                } else {
+                    VStack(spacing: 16) {
+                        if let startupError {
+                            Text(startupError)
+                            Button("重试") { Task { await prepareLibrary() } }
+                        } else {
+                            ProgressView("正在准备资料库…")
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }
+            .task { await prepareLibrary() }
+            .onOpenURL { url in
+                if !isLibraryReady { startupURL = url }
+            }
         }
         .onChange(of: scenePhase, initial: true) { updateUnlockActivity(refresh: scenePhase == .active) }
         .onChange(of: player.isPlaying) { updateUnlockActivity() }
@@ -115,6 +158,47 @@ struct ElkApp: App {
                 }
             }
         }
+    }
+
+    @MainActor
+    private func prepareLibrary() async {
+        guard !isLibraryReady else { return }
+        if let startupTask {
+            _ = try? await startupTask.value
+            return
+        }
+        let revision = UUID()
+        startupRevision = revision
+        startupError = nil
+        let context = sharedModelContainer.mainContext
+        LibraryPersistence.configure(context)
+        // This app-owned task survives an individual window or scene waiter.
+        // No model-backed content is created until it has committed completely.
+        let task = Task { @MainActor in
+#if os(iOS)
+            guard let services = CarPlayServices.shared else { throw CancellationError() }
+            try await services.prepareLocalLibrary()
+#else
+            try await LibraryPersistence.withExclusiveAccess(in: context) {
+                try await BackgroundLibraryStartup.prepare(in: context.container)
+            }
+            try await library.bootstrap(in: context)
+            try await LibraryReadStore.reload(in: context)
+            player.attach(to: context)
+#endif
+        }
+        startupTask = task
+        do {
+            try await task.value
+            guard startupRevision == revision else { return }
+            isLibraryReady = true
+        } catch {
+            guard startupRevision == revision else { return }
+            startupError = "资料库暂时无法打开，请重试。"
+            Logger(subsystem: "app.eonsen.elk", category: "Startup")
+                .error("Unable to prepare library: \(error.localizedDescription, privacy: .private)")
+        }
+        if startupRevision == revision { startupTask = nil }
     }
 
     private func updateUnlockActivity(refresh: Bool = false) {

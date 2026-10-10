@@ -131,13 +131,13 @@ actor PyncmdArtworkCache {
 
     private let client: PyncmdClient
     private let session: URLSession
-    private let cacheDirectory: URL
-    private let diskLocation: ElkCacheDisk.Location
-    private let requestGate: PyncmdArtworkRequestGate
+    private let disk: ArtworkDiskStore
+    private let requestGate: ArtworkRequestGate
     private let memory = NSCache<NSString, NSData>()
     private var inFlight: [PyncmdArtworkRequest: PyncmdArtworkInFlight] = [:]
     private var failedUntil: [PyncmdArtworkRequest: Date] = [:]
-    private var generation = UUID()
+    private var generation: UUID
+    private var persistence: Task<Void, Never>?
 
     init(
         client: PyncmdClient = .shared,
@@ -147,16 +147,17 @@ actor PyncmdArtworkCache {
     ) {
         self.client = client
         self.session = session ?? Self.makeSession()
-        if let cacheDirectory {
-            self.cacheDirectory = cacheDirectory
-            self.diskLocation = .custom(cacheDirectory)
-        } else {
-            self.cacheDirectory = Self.defaultCacheDirectory()
-            self.diskLocation = .standard(.pyncmdArtwork)
-        }
-        self.requestGate = PyncmdArtworkRequestGate(
-            limit: maximumConcurrentRequests
+        let generation = UUID()
+        self.generation = generation
+        let directory = cacheDirectory ?? Self.defaultCacheDirectory()
+        self.disk = ArtworkDiskStore(
+            directory: directory,
+            location: cacheDirectory.map { .custom($0) } ?? .standard(.pyncmdArtwork),
+            maximumSize: Self.maximumDiskSize,
+            maximumCount: Self.maximumDiskFileCount,
+            generation: generation
         )
+        self.requestGate = ArtworkRequestGate(limit: maximumConcurrentRequests)
         memory.countLimit = 80
         memory.totalCostLimit = 80 * 1_024 * 1_024
     }
@@ -175,12 +176,6 @@ actor PyncmdArtworkCache {
             return cached as Data
         }
 
-        if let cached = loadDiskData(forKey: key) {
-            memory.setObject(cached as NSData, forKey: key as NSString, cost: cached.count)
-            failedUntil[request] = nil
-            return cached
-        }
-
         if retryFailedRequest {
             failedUntil[request] = nil
         }
@@ -191,37 +186,48 @@ actor PyncmdArtworkCache {
             failedUntil[request] = nil
         }
 
+        let consumerID = UUID()
         let pending: PyncmdArtworkInFlight
-        if let existing = inFlight[request] {
+        if var existing = inFlight[request] {
+            existing.consumers.insert(consumerID)
+            inFlight[request] = existing
             pending = existing
         } else {
-            let client = client
             let session = session
             let gate = requestGate
+            let disk = disk
+            let generation = generation
+            let client = client
             let task = Task {
-                try await gate.withPermit {
+                if let cached = await disk.data(
+                    forKey: key, generation: generation,
+                    validate: { Self.isValidImageData($0) }
+                ) {
+                    try Task.checkCancellation()
+                    return ArtworkDataResult(data: cached, needsPersistence: false)
+                }
+                let downloaded = try await gate.withPermit {
                     try Task.checkCancellation()
                     let artworkURL = try await client.artwork(
-                        source: request.source,
-                        id: request.id,
-                        size: request.size
+                        source: request.source, id: request.id, size: request.size
                     )
-                    return try await Self.downloadAndValidate(
-                        from: artworkURL,
-                        session: session
-                    )
+                    return try await Self.downloadAndValidate(from: artworkURL, session: session)
                 }
+                return ArtworkDataResult(data: downloaded, needsPersistence: true)
             }
             pending = PyncmdArtworkInFlight(
-                id: UUID(),
-                generation: generation,
-                task: task
+                id: UUID(), generation: generation, task: task, consumers: [consumerID]
             )
             inFlight[request] = pending
         }
 
         do {
-            let downloaded = try await pending.task.value
+            let result = try await withTaskCancellationHandler {
+                try await pending.task.value
+            } onCancel: {
+                Task { await self.cancelConsumer(consumerID, pendingID: pending.id, for: request) }
+            }
+            let downloaded = result.data
             guard generation == pending.generation else {
                 throw CancellationError()
             }
@@ -233,19 +239,19 @@ actor PyncmdArtworkCache {
                     forKey: key as NSString,
                     cost: downloaded.count
                 )
-                persist(downloaded, forKey: key)
+                if result.needsPersistence {
+                    let disk = disk
+                    let previous = persistence
+                    persistence = Task(priority: .utility) {
+                        await previous?.value
+                        await disk.store(downloaded, forKey: key, generation: pending.generation)
+                    }
+                }
             }
-            // The shared fetch is useful even when this particular view task
-            // was cancelled. Cache and release it before honoring cancellation
-            // so rapid query changes cannot strand completed in-flight tasks.
             try Task.checkCancellation()
             return downloaded
         } catch is CancellationError {
-            // Do not negatively cache cancellation. Another consumer can
-            // still use any data that was stored immediately before this check.
-            if isCurrent(pending, for: request) {
-                inFlight[request] = nil
-            }
+            cancelConsumer(consumerID, pendingID: pending.id, for: request)
             throw CancellationError()
         } catch {
             if isCurrent(pending, for: request) {
@@ -256,24 +262,33 @@ actor PyncmdArtworkCache {
         }
     }
 
-    func diskUsage() throws -> Int64 {
-        try ElkCacheDisk.usage(at: diskLocation)
+    private func cancelConsumer(_ consumerID: UUID, pendingID: UUID, for request: PyncmdArtworkRequest) {
+        guard var pending = inFlight[request], pending.id == pendingID else { return }
+        pending.consumers.remove(consumerID)
+        if pending.consumers.isEmpty {
+            inFlight[request] = nil
+            pending.task.cancel()
+        } else {
+            inFlight[request] = pending
+        }
     }
 
-    func clear() throws {
+    func diskUsage() async throws -> Int64 {
+        await persistence?.value
+        return try await disk.usage()
+    }
+
+    func clear() async throws {
         generation = UUID()
         let pending = Array(inFlight.values)
         inFlight.removeAll(keepingCapacity: false)
         failedUntil.removeAll(keepingCapacity: false)
         memory.removeAllObjects()
-        for request in pending {
-            request.task.cancel()
-        }
-        try ElkCacheDisk.removeContents(at: diskLocation)
+        persistence = nil
+        for request in pending { request.task.cancel() }
+        try await disk.clear(generation: generation)
     }
 
-    /// Warms unique artwork requests without allowing one failed image to stop
-    /// the rest of a result page. The caller owns this task's lifecycle.
     func prefetch(
         _ requests: [PyncmdArtworkRequest],
         maxConcurrent: Int = 3
@@ -308,95 +323,11 @@ actor PyncmdArtworkCache {
         }
     }
 
-    private func loadDiskData(forKey key: String) -> Data? {
-        let fileURL = fileURL(forKey: key)
-        guard let data = try? Data(contentsOf: fileURL, options: .mappedIfSafe) else {
-            return nil
-        }
-        guard Self.isValidImageData(data) else {
-            try? FileManager.default.removeItem(at: fileURL)
-            return nil
-        }
-        try? FileManager.default.setAttributes(
-            [.modificationDate: Date()],
-            ofItemAtPath: fileURL.path
-        )
-        return data
-    }
-
     private func isCurrent(
         _ pending: PyncmdArtworkInFlight,
         for request: PyncmdArtworkRequest
     ) -> Bool {
         generation == pending.generation && inFlight[request]?.id == pending.id
-    }
-
-    private func persist(_ data: Data, forKey key: String) {
-        do {
-            try FileManager.default.createDirectory(
-                at: cacheDirectory,
-                withIntermediateDirectories: true
-            )
-            try data.write(to: fileURL(forKey: key), options: .atomic)
-            pruneDiskCacheIfNeeded()
-        } catch {
-            // Disk cache failure must not hide an otherwise valid cover. The
-            // bounded memory cache still prevents repeated work this session.
-        }
-    }
-
-    private func pruneDiskCacheIfNeeded() {
-        let resourceKeys: Set<URLResourceKey> = [
-            .isRegularFileKey,
-            .fileSizeKey,
-            .contentModificationDateKey,
-        ]
-        guard let urls = try? FileManager.default.contentsOfDirectory(
-            at: cacheDirectory,
-            includingPropertiesForKeys: Array(resourceKeys),
-            options: [.skipsHiddenFiles]
-        ) else {
-            return
-        }
-
-        let entries = urls.compactMap { url -> DiskCacheEntry? in
-            guard let values = try? url.resourceValues(forKeys: resourceKeys),
-                  values.isRegularFile == true
-            else {
-                return nil
-            }
-            return DiskCacheEntry(
-                url: url,
-                size: max(values.fileSize ?? 0, 0),
-                lastAccessedAt: values.contentModificationDate ?? .distantPast
-            )
-        }
-        var remainingSize = entries.reduce(0) { $0 + $1.size }
-        var remainingCount = entries.count
-        guard remainingSize > Self.maximumDiskSize
-                || remainingCount > Self.maximumDiskFileCount
-        else {
-            return
-        }
-
-        for entry in entries.sorted(by: { $0.lastAccessedAt < $1.lastAccessedAt }) {
-            guard remainingSize > Self.maximumDiskSize
-                    || remainingCount > Self.maximumDiskFileCount
-            else {
-                break
-            }
-            do {
-                try FileManager.default.removeItem(at: entry.url)
-                remainingSize -= entry.size
-                remainingCount -= 1
-            } catch {
-                continue
-            }
-        }
-    }
-
-    private func fileURL(forKey key: String) -> URL {
-        cacheDirectory.appendingPathComponent(key, isDirectory: false)
     }
 
     private static func downloadAndValidate(
@@ -413,10 +344,15 @@ actor PyncmdArtworkCache {
         request.setValue("Elk/1.0", forHTTPHeaderField: "User-Agent")
 
         let data: Data
-        let response: URLResponse
         do {
-            (data, response) = try await session.data(for: request)
+            data = try await ArtworkDataLoader.data(for: request, session: session, maximumBytes: Self.maximumDataSize) { http in
+                http.url?.scheme?.lowercased() == "https" && (200..<300).contains(http.statusCode)
+            }
             try Task.checkCancellation()
+        } catch ArtworkDataLoaderError.invalidResponse {
+            throw PyncmdArtworkCacheError.invalidResponse
+        } catch ArtworkDataLoaderError.imageTooLarge {
+            throw PyncmdArtworkCacheError.imageTooLarge
         } catch is CancellationError {
             throw CancellationError()
         } catch let error as URLError where error.code == .cancelled {
@@ -425,15 +361,6 @@ actor PyncmdArtworkCache {
             throw PyncmdArtworkCacheError.downloadFailed
         }
 
-        guard let http = response as? HTTPURLResponse,
-              http.url?.scheme?.lowercased() == "https",
-              (200..<300).contains(http.statusCode)
-        else {
-            throw PyncmdArtworkCacheError.invalidResponse
-        }
-        if response.expectedContentLength > Int64(Self.maximumDataSize) {
-            throw PyncmdArtworkCacheError.imageTooLarge
-        }
         guard !data.isEmpty else {
             throw PyncmdArtworkCacheError.invalidImage
         }
@@ -446,7 +373,7 @@ actor PyncmdArtworkCache {
         return data
     }
 
-    private static func isValidImageData(_ data: Data) -> Bool {
+    nonisolated private static func isValidImageData(_ data: Data) -> Bool {
         guard !data.isEmpty,
               data.count <= maximumDataSize,
               let source = CGImageSourceCreateWithData(data as CFData, nil),
@@ -469,7 +396,7 @@ actor PyncmdArtworkCache {
         return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) != nil
     }
 
-    private static func positiveInteger(_ value: Any?) -> Int? {
+    nonisolated private static func positiveInteger(_ value: Any?) -> Int? {
         if let number = value as? NSNumber {
             let result = number.intValue
             return result > 0 ? result : nil
@@ -505,84 +432,9 @@ actor PyncmdArtworkCache {
     }
 }
 
-/// A cancellation-aware FIFO gate shared by visible loads and prefetches from
-/// one cache instance. The shared cache therefore provides a process-wide
-/// request limit, while tests can construct isolated caches with smaller limits.
-private actor PyncmdArtworkRequestGate {
-    private struct Waiter {
-        let id: UUID
-        let continuation: CheckedContinuation<Void, Error>
-    }
-
-    private let limit: Int
-    private var activeCount = 0
-    private var waiters: [Waiter] = []
-
-    init(limit: Int) {
-        self.limit = max(1, limit)
-    }
-
-    func withPermit<T: Sendable>(
-        _ operation: @Sendable () async throws -> T
-    ) async throws -> T {
-        try await acquire()
-        defer { release() }
-
-        // Cancellation can race with a queued continuation being resumed. In
-        // that case this check returns the transferred permit immediately.
-        try Task.checkCancellation()
-        return try await operation()
-    }
-
-    private func acquire() async throws {
-        try Task.checkCancellation()
-        guard activeCount >= limit else {
-            activeCount += 1
-            return
-        }
-
-        let id = UUID()
-        try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation {
-                (continuation: CheckedContinuation<Void, Error>) in
-                if Task.isCancelled {
-                    continuation.resume(throwing: CancellationError())
-                } else {
-                    waiters.append(Waiter(id: id, continuation: continuation))
-                }
-            }
-        } onCancel: {
-            Task { await self.cancelWaiter(id: id) }
-        }
-    }
-
-    private func cancelWaiter(id: UUID) {
-        guard let index = waiters.firstIndex(where: { $0.id == id }) else {
-            return
-        }
-        let waiter = waiters.remove(at: index)
-        waiter.continuation.resume(throwing: CancellationError())
-    }
-
-    private func release() {
-        if waiters.isEmpty {
-            activeCount = max(0, activeCount - 1)
-        } else {
-            // Keep activeCount unchanged while transferring this permit to the
-            // oldest waiter.
-            waiters.removeFirst().continuation.resume()
-        }
-    }
-}
-
-nonisolated private struct DiskCacheEntry {
-    let url: URL
-    let size: Int
-    let lastAccessedAt: Date
-}
-
 nonisolated private struct PyncmdArtworkInFlight: Sendable {
     let id: UUID
     let generation: UUID
-    let task: Task<Data, Error>
+    let task: Task<ArtworkDataResult, Error>
+    var consumers: Set<UUID>
 }

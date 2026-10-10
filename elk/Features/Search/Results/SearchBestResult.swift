@@ -1,7 +1,7 @@
 import SwiftData
 import SwiftUI
 
-enum BestSearchResult: Identifiable, Codable {
+nonisolated enum BestSearchResult: Identifiable, Codable, Sendable {
     case artist(MusicArtistSnapshot)
     case track(MusicTrackSnapshot)
     case album(MusicAlbumSnapshot)
@@ -57,6 +57,7 @@ struct BestSearchResultCard: View {
     @Environment(SearchState.self) private var search
     @Environment(\.modelContext) private var modelContext
     @State private var isHovering = false
+    @State private var artworkSourceID = UUID()
     @State private var isLoadingPlayback = false
     @State private var isShowingError = false
     @State private var errorMessage = ""
@@ -105,19 +106,39 @@ struct BestSearchResultCard: View {
             .accessibilityLabel("查看艺人\(artist.name)")
             .accessibilityHint("打开艺人详情")
         case .track:
+#if os(iOS)
+            Button {
+                if isCurrent {
+                    player.presentNowPlaying(from: artworkSourceID)
+                } else {
+                    player.selectAndPresentNowPlaying(from: artworkSourceID, perform: playbackAction)
+                }
+            } label: { mainControlHitArea }
+            .accessibilityLabel("打开\(title)的播放器")
+            .accessibilityHint(isCurrent ? "打开完整播放器" : "播放歌曲并打开完整播放器")
+#else
             Button(action: playbackAction) {
                 mainControlHitArea
             }
             .accessibilityLabel(playbackAccessibilityLabel)
             .accessibilityValue(playbackAccessibilityValue)
             .accessibilityHint(isCurrent ? "切换播放状态" : "播放歌曲")
+#endif
         case .album(let album):
-            NavigationLink(value: Route.catalogAlbum(album)) {
+            NavigationLink(value: albumRoute(album)) {
                 mainControlHitArea
             }
             .accessibilityLabel("查看专辑\(album.title)")
             .accessibilityHint("打开专辑详情")
         }
+    }
+
+    private func albumRoute(_ album: MusicAlbumSnapshot) -> Route {
+#if os(iOS)
+        .artwork(.catalogAlbum(album), sourceID: artworkSourceID)
+#else
+        .catalogAlbum(album)
+#endif
     }
 
     private var mainControlHitArea: some View {
@@ -152,6 +173,7 @@ struct BestSearchResultCard: View {
             .overlay { playbackArtworkOverlay }
             .compositingGroup()
             .clipShape(.rect(cornerRadius: 6))
+            .musicArtworkSource(id: artworkSourceID)
         case .album(let album):
             ArtworkView(
                 seed: String(describing: album.id),
@@ -163,6 +185,7 @@ struct BestSearchResultCard: View {
             .overlay { playbackArtworkOverlay }
             .compositingGroup()
             .clipShape(.rect(cornerRadius: 6))
+            .musicArtworkSource(id: artworkSourceID)
         }
     }
 
@@ -269,7 +292,7 @@ struct BestSearchResultCard: View {
             .disabled(!canPlay || isLoadingPlayback)
 
             Button {
-                Task { await play(album, shuffled: true) }
+                startAlbumPlayback(album, shuffled: true)
             } label: {
                 Label("随机播放", systemImage: "shuffle")
             }
@@ -360,7 +383,7 @@ struct BestSearchResultCard: View {
         case .track(let track):
             play(track)
         case .album(let album):
-            Task { await play(album, shuffled: false) }
+            startAlbumPlayback(album, shuffled: false)
         }
     }
 
@@ -373,20 +396,19 @@ struct BestSearchResultCard: View {
     }
 
     private func playNext(_ track: MusicTrackSnapshot) {
-        do {
-            let imported = try CatalogSearchImporter.track(from: track, in: modelContext)
-            try modelContext.save()
-            player.playNext(imported, context: modelContext)
-        } catch {
-            modelContext.rollback()
-            present(error)
-        }
+        let imported = CatalogSearchImporter.transientTrack(from: track)
+        player.playNext(imported, context: modelContext)
+    }
+
+    private func startAlbumPlayback(_ album: MusicAlbumSnapshot, shuffled: Bool) {
+        guard !isLoadingPlayback else { return }
+        isLoadingPlayback = true
+        let intent = player.beginPlaybackIntent()
+        Task { await play(album, shuffled: shuffled, intent: intent) }
     }
 
     @MainActor
-    private func play(_ album: MusicAlbumSnapshot, shuffled: Bool) async {
-        guard !isLoadingPlayback else { return }
-        isLoadingPlayback = true
+    private func play(_ album: MusicAlbumSnapshot, shuffled: Bool, intent: PlaybackIntent) async {
         defer { isLoadingPlayback = false }
 
         let resolvedSnapshots: [MusicTrackSnapshot]
@@ -399,9 +421,11 @@ struct BestSearchResultCard: View {
         } catch is CancellationError {
             return
         } catch {
+            guard player.isCurrentPlaybackIntent(intent), !Task.isCancelled else { return }
             present(error)
             return
         }
+        guard player.isCurrentPlaybackIntent(intent), !Task.isCancelled else { return }
         let snapshots = shuffled ? resolvedSnapshots.shuffled() : resolvedSnapshots
         guard !snapshots.isEmpty else {
             errorMessage = "当前音乐服务没有返回这张专辑的歌曲。"
@@ -410,7 +434,7 @@ struct BestSearchResultCard: View {
         }
 
         player.playCatalog(snapshots[0], in: snapshots, context: modelContext,
-                           originCatalogAlbumID: album.id, originTitle: album.title)
+                           originCatalogAlbumID: album.id, originTitle: album.title, playbackIntent: intent)
     }
 
     private func present(_ error: Error) {

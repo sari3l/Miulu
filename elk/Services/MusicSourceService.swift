@@ -472,6 +472,25 @@ nonisolated extension MusicAccountPlaylistService {
     }
 }
 
+/// A write belongs to one authenticated generation, not merely a provider
+/// actor. This value contains no credentials and must also bind compensation.
+nonisolated struct MusicPlaylistMutationContext: Equatable, Sendable {
+    let source: CatalogSource
+    let ownerAccountID: String
+    let sessionID: String
+}
+
+/// Optional write capability. Readers may still implement the original playlist
+/// service; the library rejects editing unless this binding is available.
+nonisolated protocol MusicAccountPlaylistMutationService: MusicAccountPlaylistService {
+    func playlistMutationContext(ownerAccountID: String) async throws -> MusicPlaylistMutationContext
+    func validatePlaylistMutationContext(_ context: MusicPlaylistMutationContext) async throws
+    func addTrack(id: String, providerType: Int?, to playlistID: String,
+                  context: MusicPlaylistMutationContext) async throws
+    func removeTrack(id: String, providerType: Int?, from playlistID: String,
+                     context: MusicPlaylistMutationContext) async throws
+}
+
 /// Optional account-scoped recommendations. This capability is intentionally
 /// separate from `MusicSourceService` because not every account provider has a
 /// stable recommendation endpoint.

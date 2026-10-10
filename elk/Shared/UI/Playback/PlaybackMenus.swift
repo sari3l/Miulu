@@ -114,7 +114,8 @@ struct CurrentTrackActionsMenu: View {
     @Environment(PlayerController.self) private var player
     @Environment(LibraryCollectionStore.self) private var library
     @Environment(\.modelContext) private var modelContext
-    @Query(sort: \Playlist.name) private var playlists: [Playlist]
+    @LibraryRead private var libraryRead: LibraryReadSnapshot
+    private var playlists: [LibraryPlaylistValue] { libraryRead.playlistsByName }
     @State private var errorMessage = ""
     @State private var isShowingError = false
 
@@ -220,25 +221,29 @@ struct CurrentTrackActionsMenu: View {
     }
 #endif
 
-    private var addDestinations: [Playlist] {
-        library.eligibleDestinations(for: track, playlists: playlists)
+    private var addDestinations: [LibraryPlaylistValue] {
+        library.eligibleDestinations(for: track, playlists: playlists, snapshot: libraryRead)
     }
 
     private func toggleFavorite() {
-        do {
-            try library.toggleFavorite(track, in: modelContext)
-        } catch {
-            modelContext.rollback()
-            present(error)
+        Task { @MainActor in
+            do {
+                try await library.toggleFavorite(track, in: modelContext)
+            } catch is CancellationError {
+                return
+            } catch {
+                present(error)
+            }
         }
     }
 
-    private func add(to playlist: Playlist) {
+    private func add(to playlist: LibraryPlaylistValue) {
         Task { @MainActor in
             do {
                 try await library.add(track, to: playlist, in: modelContext)
+            } catch is CancellationError {
+                return
             } catch {
-                modelContext.rollback()
                 present(error)
             }
         }

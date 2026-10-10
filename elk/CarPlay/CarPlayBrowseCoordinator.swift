@@ -1,10 +1,80 @@
+#if os(iOS) || ELK_CARPLAY_TEST
+import Foundation
+
+/// Value-only bridge between shared feed state and a single CarPlay status row.
+@MainActor
+enum CarPlayFeedPresentation {
+    struct SourceState {
+        let hasContent: Bool
+        let isWaiting: Bool
+        let error: String?
+    }
+
+    struct Notice: Equatable {
+        let title: String
+        let detail: String?
+        let canRetry: Bool
+    }
+
+    static func status(_ sources: [SourceState]) -> MusicDiscoverySectionStatus {
+        if sources.contains(where: \.hasContent) { return .content }
+        if sources.contains(where: \.isWaiting) { return .loading }
+        return sources.contains(where: { $0.error != nil }) ? .unavailable : .empty
+    }
+
+    static func notice(for status: MusicDiscoverySectionStatus, title: String,
+                       errors: [String] = []) -> Notice? {
+        switch status {
+        case .content:
+            return nil
+        case .loading:
+            return Notice(title: "\(title) · 正在加载…", detail: nil, canRetry: false)
+        case .unavailable:
+            return Notice(title: "\(title)暂不可用", detail: failureDetail(errors: errors), canRetry: true)
+        case .empty:
+            return Notice(title: "\(title)暂无内容", detail: "轻点重新加载", canRetry: true)
+        }
+    }
+
+    static func failureDetail(errors: [String]) -> String {
+        if errors.contains(MusicServiceError.loginRequired.localizedDescription)
+            || errors.contains(MusicServiceError.loginExpired.localizedDescription) {
+            return "请在 iPhone 上登录或重新登录音乐账号，然后轻点重试"
+        }
+        return "暂时无法加载，请稍后重试"
+    }
+
+    static func reload(_ kind: MusicDiscoveryFeedKind, using discovery: MusicDiscoveryStore) async {
+        await withTaskGroup(of: Void.self) { group in
+            for source in discovery.sources(for: kind) {
+                group.addTask { await discovery.load(.init(source: source, kind: kind), forceRefresh: true) }
+            }
+        }
+    }
+}
+
+@MainActor
+enum CarPlayPlaybackPresentation {
+    static func completion(for connection: UUID,
+                           currentConnection: @escaping @MainActor () -> UUID?,
+                           present: @escaping @MainActor () -> Void) -> @MainActor () -> Void {
+        {
+            guard currentConnection() == connection else { return }
+            present()
+        }
+    }
+}
+#endif
+
 #if os(iOS)
 import CarPlay
 import Observation
+import OSLog
 import UIKit
 
 @MainActor
 final class CarPlayBrowseCoordinator {
+    private static let logger = Logger(subsystem: "app.eonsen.elk", category: "CarPlayBrowse")
     struct Item {
         let title: String
         let subtitle: String
@@ -17,9 +87,8 @@ final class CarPlayBrowseCoordinator {
     let discover = CarPlayTemplateFactory.list("发现", symbol: "square.grid.2x2", emptyMessage: "正在加载音乐…")
     let radio = CarPlayTemplateFactory.list("广播", symbol: "dot.radiowaves.left.and.right", emptyMessage: "正在加载广播…")
     var templates: [CPListTemplate] { [home, discover, radio] }
-    var openLocalPlaylist: ((Playlist) -> Void)?
+    var openLocalPlaylist: ((LibraryPlaylistValue) -> Void)?
     var showNowPlaying: (() -> Void)?
-    var awaitCatalogPlayback: (() -> Void)?
     var configureNavigation: ((CPListTemplate) -> Void)?
     private let services: CarPlayServices
     private let content: CarPlayContentStore
@@ -125,14 +194,24 @@ final class CarPlayBrowseCoordinator {
                     rows.append(shelf("每日推荐", items: trackItems(recommendations.tracks, title: "每日推荐"), condensed: true))
                 }
             }
-            if let error = content.recommendationErrors[source] {
-                rows.append(retry("\(source.displayName)推荐暂不可用", detail: error) { [weak self] in self?.content.loadAccounts(force: true) })
-            }
+        }
+        let recommendationStates = CarPlayContentStore.accountSources.compactMap { source -> CarPlayFeedPresentation.SourceState? in
+            guard services.accounts.account(for: source) != nil else { return nil }
+            let value = content.recommendations[source]
+            let error = content.recommendationErrors[source]
+            return .init(hasContent: value.map { !$0.playlists.isEmpty || !$0.tracks.isEmpty } ?? false,
+                         isWaiting: value == nil && error == nil, error: error)
+        }
+        if case .unavailable = CarPlayFeedPresentation.status(recommendationStates),
+           let notice = CarPlayFeedPresentation.notice(for: .unavailable, title: "推荐",
+                                                       errors: recommendationStates.compactMap(\.error)) {
+            rows.append(noticeRow(notice) { [weak self] in self?.content.loadAccounts(force: true) })
         }
         if let second = editorial.dropFirst().first { appendEditorial(second, to: &rows) }
         if !local.playlists.isEmpty {
             rows.append(shelf("你的歌单", items: local.playlists.map { playlist in
-                Item(title: playlist.name, subtitle: "\(playlist.orderedTracks.count) 首", artwork: playlist.orderedTracks.first?.coverURL,
+                Item(title: playlist.name, subtitle: "\(local.playlistCards[playlist.localID]?.count ?? 0) 首",
+                     artwork: local.playlistCards[playlist.localID]?.artwork,
                      symbol: "music.note.list", select: { [weak self] in self?.openLocalPlaylist?(playlist) })
             }))
         }
@@ -160,6 +239,7 @@ final class CarPlayBrowseCoordinator {
         var rows: [any CPListTemplateItem] = []
         for kind in CarPlayContentStore.discoveryKinds {
             let sources = services.discovery.sources(for: kind)
+            guard !sources.isEmpty else { continue }
             let states = sources.map { services.discovery.state(for: .init(source: $0, kind: kind)) }
             let items: [Item]
             switch kind {
@@ -168,13 +248,10 @@ final class CarPlayBrowseCoordinator {
             case .newReleases: items = trackItems(interleaved(states.map { $0.feed.tracks }), title: kind.title)
             }
             if !items.isEmpty { rows.append(shelf(kind.title, items: items, condensed: kind == .newReleases)) }
-            if items.isEmpty && states.contains(where: { $0.isLoading || $0.loadedAt == nil && $0.errorMessage == nil }) {
-                rows.append(status("\(kind.title) · 正在加载…"))
-            }
-            for (source, state) in zip(sources, states) where state.errorMessage != nil || state.loadedAt != nil && state.feed.isEmpty {
-                rows.append(retry("\(source.displayName) · \(kind.title)", detail: state.errorMessage ?? "暂无内容，轻点重试") { [weak self] in
+            if let notice = CarPlayFeedPresentation.notice(for: services.discovery.sectionStatus(for: kind), title: kind.title) {
+                rows.append(noticeRow(notice) { [weak self] in
                     guard let self else { return }
-                    Task { await self.services.discovery.load(.init(source: source, kind: kind), forceRefresh: true) }
+                    Task { await CarPlayFeedPresentation.reload(kind, using: self.services.discovery) }
                 })
             }
         }
@@ -183,17 +260,18 @@ final class CarPlayBrowseCoordinator {
 
     private func refreshRadio() {
         var rows: [any CPListTemplateItem] = []
+        var states: [CarPlayFeedPresentation.SourceState] = []
         for source in CarPlayContentStore.accountSources {
             let state = content.radio[source] ?? CarPlayRadioFeed()
             for section in state.sections where !section.radios.isEmpty {
                 rows.append(shelf("\(section.title) · \(source.displayName)", items: section.radios.map(stationItem)))
             }
-            if state.isLoading { rows.append(status("\(source.displayName) · 正在加载广播…")) }
-            else if let error = state.error {
-                rows.append(retry("\(source.displayName)广播暂不可用", detail: error) { [weak self] in self?.content.loadAccounts(force: true) })
-            } else if state.sections.isEmpty {
-                rows.append(retry("\(source.displayName)暂无广播", detail: "轻点重新加载") { [weak self] in self?.content.loadAccounts(force: true) })
-            }
+            states.append(.init(hasContent: state.sections.contains { !$0.radios.isEmpty },
+                                isWaiting: state.isLoading, error: state.error))
+        }
+        if let notice = CarPlayFeedPresentation.notice(for: CarPlayFeedPresentation.status(states), title: "广播",
+                                                       errors: states.compactMap(\.error)) {
+            rows.append(noticeRow(notice) { [weak self] in self?.content.loadAccounts(force: true) })
         }
         radio.updateSections(rows.isEmpty ? [] : [CPListSection(items: Array(rows.prefix(CarPlayTemplateFactory.rowLimit)))])
     }
@@ -260,7 +338,13 @@ final class CarPlayBrowseCoordinator {
                                    playlistID: playlist.id) { [services = self?.services] in
                 guard let services else { throw CancellationError() }
                 if account { return try await services.accounts.playlistTracks(for: playlist) }
-                return try await services.search.publicPlaylistTracks(for: playlist)
+                let contextID = SearchState.playlistContextID(for: playlist.source, accounts: services.accounts)
+                let tracks = try await services.search.publicPlaylistTracks(for: playlist, contextID: contextID)
+                try Task.checkCancellation()
+                guard contextID == SearchState.playlistContextID(for: playlist.source, accounts: services.accounts) else {
+                    throw CancellationError()
+                }
+                return tracks
             }
         }
     }
@@ -305,9 +389,9 @@ final class CarPlayBrowseCoordinator {
         tracks.map { track in
             Item(title: track.title, subtitle: track.artists.joined(separator: " / "), artwork: track.pictureID) { [weak self] in
                 guard let self else { return }
-                awaitCatalogPlayback?()
                 services.player.playCatalog(track, in: tracks, context: services.context,
-                    originRemotePlaylistID: playlistID, originCatalogAlbumID: albumID, originTitle: title)
+                    originRemotePlaylistID: playlistID, originCatalogAlbumID: albumID, originTitle: title,
+                    onPrepared: playbackPreparedHandler())
             }
         }
     }
@@ -347,9 +431,13 @@ final class CarPlayBrowseCoordinator {
                 updateDetailHeader(template, content: content, tracks: tracks, playlistID: playlistID, albumID: albumID)
                 template.emptyViewTitleVariants = ["暂无可播放内容"]
                 template.updateSections(rows.isEmpty ? [] : [CPListSection(items: rows)])
+            } catch is CancellationError {
+                return
             } catch {
                 guard !Task.isCancelled, self.connection == connection, controller?.templates.contains(where: { $0 === template }) == true else { return }
-                template.updateSections([CPListSection(items: [retry("加载失败，轻点重试", detail: error.localizedDescription) { [weak self, weak template] in
+                Self.logger.error("Detail load failed: \(error.localizedDescription, privacy: .private)")
+                let detail = CarPlayFeedPresentation.failureDetail(errors: [error.localizedDescription])
+                template.updateSections([CPListSection(items: [retry("加载失败，轻点重试", detail: detail) { [weak self, weak template] in
                     guard let template else { return }
                     self?.loadTracks(template: template, content: content, playlistID: playlistID, albumID: albumID, load: load)
                 }])])
@@ -365,10 +453,17 @@ final class CarPlayBrowseCoordinator {
             let queue = shuffled ? tracks.shuffled() : tracks
             guard let first = queue.first else { return }
             services.player.isShuffled = shuffled
-            awaitCatalogPlayback?()
             services.player.playCatalog(first, in: queue, context: services.context,
-                originRemotePlaylistID: playlistID, originCatalogAlbumID: albumID, originTitle: content.title)
+                originRemotePlaylistID: playlistID, originCatalogAlbumID: albumID, originTitle: content.title,
+                onPrepared: playbackPreparedHandler())
         }
+    }
+
+    private func playbackPreparedHandler() -> @MainActor () -> Void {
+        CarPlayPlaybackPresentation.completion(for: connection, currentConnection: { [weak self] in
+            guard let self, controller != nil else { return nil }
+            return connection
+        }, present: { [weak self] in self?.showNowPlaying?() })
     }
 
     private func status(_ title: String) -> CPListItem {
@@ -379,6 +474,11 @@ final class CarPlayBrowseCoordinator {
 
     private func retry(_ title: String, detail: String, action: @escaping () -> Void) -> CPListItem {
         CarPlayTemplateFactory.action(title, detail: detail, symbol: "arrow.clockwise", perform: action)
+    }
+
+    private func noticeRow(_ notice: CarPlayFeedPresentation.Notice, action: @escaping () -> Void) -> CPListItem {
+        if notice.canRetry { return retry(notice.title, detail: notice.detail ?? "", action: action) }
+        return status(notice.title)
     }
 
     private func placeholder(_ symbol: String) -> UIImage { UIImage(systemName: symbol) ?? UIImage() }

@@ -15,9 +15,13 @@ actor SearchBrowseDirectory {
     private var categoriesCache: [CatalogSource: (date: Date, items: [SearchBrowseCategory])] = [:]
     private var categoryLoads: [CatalogSource: Task<[SearchBrowseCategory], Error>] = [:]
     private var artworkCache: [String: (expires: Date, url: String?)] = [:]
-    private var artworkLoads: [String: Task<String?, Never>] = [:]
-    private var artworkSlots = 0
-    private var artworkWaiters: [CheckedContinuation<Void, Never>] = []
+    private struct ArtworkLoad {
+        let id: UUID
+        let task: Task<String?, Never>
+        var consumers: Set<UUID>
+    }
+    private var artworkLoads: [String: ArtworkLoad] = [:]
+    private let artworkGate = ArtworkRequestGate(limit: 4)
 
     init(
         fetchCategories: @escaping @Sendable (CatalogSource) async throws -> [SearchBrowseCategory],
@@ -46,27 +50,49 @@ actor SearchBrowseDirectory {
     }
 
     func artwork(for category: SearchBrowseCategory) async -> String? {
+        guard !Task.isCancelled else { return nil }
         if let cached = artworkCache[category.id], cached.expires > .now { return cached.url }
-        if let task = artworkLoads[category.id] { return await task.value }
-        let task = Task {
-            await acquireArtworkSlot()
-            defer { releaseArtworkSlot() }
-            return try? await fetchArtwork(category)
+        let consumerID = UUID()
+        let load: ArtworkLoad
+        if var existing = artworkLoads[category.id] {
+            existing.consumers.insert(consumerID)
+            artworkLoads[category.id] = existing
+            load = existing
+        } else {
+            let gate = artworkGate
+            let fetchArtwork = fetchArtwork
+            let task = Task {
+                try? await gate.withPermit {
+                    try await fetchArtwork(category)
+                }
+            }
+            load = ArtworkLoad(id: UUID(), task: task, consumers: [consumerID])
+            artworkLoads[category.id] = load
         }
-        artworkLoads[category.id] = task
-        let url = await task.value
-        artworkLoads[category.id] = nil
-        artworkCache[category.id] = (.now.addingTimeInterval(url == nil ? 60 : 86_400), url)
+        let url = await withTaskCancellationHandler {
+            await load.task.value
+        } onCancel: {
+            Task { await self.cancelArtworkConsumer(consumerID, categoryID: category.id, loadID: load.id) }
+        }
+        guard !Task.isCancelled else {
+            cancelArtworkConsumer(consumerID, categoryID: category.id, loadID: load.id)
+            return nil
+        }
+        if artworkLoads[category.id]?.id == load.id {
+            artworkLoads[category.id] = nil
+            artworkCache[category.id] = (.now.addingTimeInterval(url == nil ? 60 : 86_400), url)
+        }
         return url
     }
 
-    private func acquireArtworkSlot() async {
-        if artworkSlots < 4 { artworkSlots += 1 }
-        else { await withCheckedContinuation { artworkWaiters.append($0) } }
-    }
-
-    private func releaseArtworkSlot() {
-        if artworkWaiters.isEmpty { artworkSlots -= 1 }
-        else { artworkWaiters.removeFirst().resume() }
+    private func cancelArtworkConsumer(_ consumerID: UUID, categoryID: String, loadID: UUID) {
+        guard var load = artworkLoads[categoryID], load.id == loadID else { return }
+        load.consumers.remove(consumerID)
+        if load.consumers.isEmpty {
+            artworkLoads[categoryID] = nil
+            load.task.cancel()
+        } else {
+            artworkLoads[categoryID] = load
+        }
     }
 }

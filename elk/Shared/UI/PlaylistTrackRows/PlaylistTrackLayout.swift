@@ -9,7 +9,7 @@ struct PlaylistTrackLayout: Equatable {
 
     let content: Content
 
-    init(playlist: Playlist) {
+    init(playlist: LibraryPlaylistValue) {
         content = playlist.kind == .favorites ? .favorites : .regular
     }
 

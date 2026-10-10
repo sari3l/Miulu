@@ -121,12 +121,11 @@ private struct LyricsDocumentView: View {
 private struct TimedLyricsView: View {
     @Environment(PlayerController.self) private var player
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var nowPlayingScrollPosition = ScrollPosition(idType: LyricsLine.ID.self)
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var nowPlayingScrollPosition: ScrollPosition
     @State private var rowMotion = LyricsRowMotion()
     @State private var rowMotionTargetID: LyricsLine.ID?
-    @State private var rowHeights: [LyricsLine.ID: CGFloat] = [:]
-    @State private var inspectorRegularRowHeights: [LyricsLine.ID: CGFloat] = [:]
-    @State private var inspectorActiveRowHeights: [LyricsLine.ID: CGFloat] = [:]
+    @State private var rowMeasurements = LyricsRowMeasurements()
     @State private var isCatchingUpScroll = false
     @State private var catchUpTrigger = 0
     @State private var scrollFollow = LyricsScrollFollowState()
@@ -134,6 +133,17 @@ private struct TimedLyricsView: View {
     let lines: [LyricsLine]
     let activeLineID: LyricsLine.ID?
     let presentation: LyricsPresentation
+
+    init(lines: [LyricsLine], activeLineID: LyricsLine.ID?, presentation: LyricsPresentation) {
+        self.lines = lines
+        self.activeLineID = activeLineID
+        self.presentation = presentation
+        // Let the first layout begin with its target. Reopening mid-song does
+        // not need an empty position followed by another onAppear mutation.
+        _nowPlayingScrollPosition = State(initialValue: activeLineID.map {
+            ScrollPosition(id: $0, anchor: LyricsScrollBehavior.nowPlayingAnchor)
+        } ?? ScrollPosition(idType: LyricsLine.ID.self))
+    }
 
     var body: some View {
         let activeIndex = activeLineID.flatMap { activeID in
@@ -151,6 +161,9 @@ private struct TimedLyricsView: View {
                 )
             }
         }
+        .onChange(of: lines) { _, lines in
+            rowMeasurements.retain(lineIDs: Set(lines.map(\.id)))
+        }
     }
 
     private func nowPlayingLyrics(
@@ -161,11 +174,13 @@ private struct TimedLyricsView: View {
             presentation.lineSpacing,
             min(96, geometry.size.height / 6.4 - 30)
         )
+        let layoutContext = measurementContext(width: geometry.size.width)
 
         return ScrollView(.vertical, showsIndicators: false) {
             lyricsStack(
                 activeIndex: activeIndex,
                 spacing: lineSpacing,
+                layoutContext: layoutContext,
                 nowPlayingViewportHeight: geometry.size.height,
                 onSeek: { line in
                     seek(to: line) {
@@ -200,15 +215,13 @@ private struct TimedLyricsView: View {
             )
         }
 #endif
-        .onAppear {
-            if let activeLineID { nowPlayingScrollPosition.scrollTo(id: activeLineID) }
-        }
         .onChange(of: activeLineID) { oldID, newID in
             guard newID != oldID, let newID else { return }
             positionNowPlaying(
                 from: oldID,
                 to: newID,
                 spacing: lineSpacing,
+                layoutContext: layoutContext,
                 viewportHeight: geometry.size.height
             )
         }
@@ -233,7 +246,8 @@ private struct TimedLyricsView: View {
         in geometry: GeometryProxy,
         activeIndex: Int?
     ) -> some View {
-        ScrollViewReader { proxy in
+        let layoutContext = measurementContext(width: geometry.size.width)
+        return ScrollViewReader { proxy in
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: presentation.lineSpacing) {
                     Color.clear
@@ -241,7 +255,7 @@ private struct TimedLyricsView: View {
                         .id(LyricsScrollMarker.top)
                         .accessibilityHidden(true)
 
-                    lyricsRows(activeIndex: activeIndex) { line in
+                    lyricsRows(activeIndex: activeIndex, layoutContext: layoutContext) { line in
                         seek(to: line) {
                             scrollInspector(to: line.id, using: proxy, animated: true)
                         }
@@ -259,6 +273,7 @@ private struct TimedLyricsView: View {
                     from: oldID,
                     to: newID,
                     using: proxy,
+                    layoutContext: layoutContext,
                     viewportHeight: geometry.size.height
                 )
             }
@@ -283,6 +298,7 @@ private struct TimedLyricsView: View {
         from oldID: LyricsLine.ID?,
         to newID: LyricsLine.ID,
         spacing: CGFloat,
+        layoutContext: LyricsRowLayoutContext,
         viewportHeight: CGFloat
     ) {
         guard !scrollFollow.isManuallyBrowsing else { return }
@@ -302,6 +318,7 @@ private struct TimedLyricsView: View {
             to: newID,
             spacing: spacing,
             anchor: LyricsScrollBehavior.nowPlayingAnchor,
+            layoutContext: layoutContext,
             viewportHeight: viewportHeight,
             requiresScrollableInspectorLines: false
         ) else {
@@ -317,6 +334,7 @@ private struct TimedLyricsView: View {
         from oldID: LyricsLine.ID?,
         to newID: LyricsLine.ID?,
         using proxy: ScrollViewProxy,
+        layoutContext: LyricsRowLayoutContext,
         viewportHeight: CGFloat
     ) {
         guard !scrollFollow.isManuallyBrowsing else { return }
@@ -332,6 +350,7 @@ private struct TimedLyricsView: View {
             to: newID,
             spacing: presentation.lineSpacing,
             anchor: LyricsScrollBehavior.inspectorAnchor,
+            layoutContext: layoutContext,
             viewportHeight: viewportHeight,
             requiresScrollableInspectorLines: true
         ) else {
@@ -524,6 +543,7 @@ private struct TimedLyricsView: View {
         to newID: LyricsLine.ID?,
         spacing: CGFloat,
         anchor: UnitPoint,
+        layoutContext: LyricsRowLayoutContext,
         viewportHeight: CGFloat,
         requiresScrollableInspectorLines: Bool
     ) -> LyricsRowMotion? {
@@ -537,13 +557,13 @@ private struct TimedLyricsView: View {
               !requiresScrollableInspectorLines
                 || oldIndex >= LyricsScrollBehavior.leadingVisibleLineCount
                     && newIndex >= LyricsScrollBehavior.leadingVisibleLineCount,
-              let oldHeight = rowHeights[oldID],
-              let newHeight = rowHeights[newID]
+              let oldHeight = rowMeasurements.height(for: lines[oldIndex], in: layoutContext),
+              let newHeight = rowMeasurements.height(for: lines[newIndex], in: layoutContext)
         else { return nil }
 
         if requiresScrollableInspectorLines {
-            guard inspectorRowHasStableHeight(oldID),
-                  inspectorRowHasStableHeight(newID) else { return nil }
+            guard rowMeasurements.hasStableInspectorHeight(for: lines[oldIndex], in: layoutContext),
+                  rowMeasurements.hasStableInspectorHeight(for: lines[newIndex], in: layoutContext) else { return nil }
         }
 
         let travel: CGFloat
@@ -596,20 +616,34 @@ private struct TimedLyricsView: View {
     private func lyricsStack(
         activeIndex: Int?,
         spacing: CGFloat,
+        layoutContext: LyricsRowLayoutContext,
         nowPlayingViewportHeight: CGFloat,
         onSeek: @escaping (LyricsLine) -> Void
     ) -> some View {
-        VStack(alignment: .leading, spacing: spacing) {
+#if os(iOS)
+        LazyVStack(alignment: .leading, spacing: spacing) {
             lyricsRows(
                 activeIndex: activeIndex,
+                layoutContext: layoutContext,
                 nowPlayingViewportHeight: nowPlayingViewportHeight,
                 onSeek: onSeek
             )
         }
+#else
+        VStack(alignment: .leading, spacing: spacing) {
+            lyricsRows(
+                activeIndex: activeIndex,
+                layoutContext: layoutContext,
+                nowPlayingViewportHeight: nowPlayingViewportHeight,
+                onSeek: onSeek
+            )
+        }
+#endif
     }
 
     private func lyricsRows(
         activeIndex: Int?,
+        layoutContext: LyricsRowLayoutContext,
         nowPlayingViewportHeight: CGFloat? = nil,
         onSeek: @escaping (LyricsLine) -> Void
     ) -> some View {
@@ -622,18 +656,15 @@ private struct TimedLyricsView: View {
                 nowPlayingViewportHeight: nowPlayingViewportHeight,
                 onSeek: { onSeek(line) }
             )
-            .onGeometryChange(for: CGFloat.self) { geometry in
-                geometry.size.height
-            } action: { height in
-                guard height > 0,
-                      abs((rowHeights[line.id] ?? 0) - height) > 0.5 else { return }
-                rowHeights[line.id] = height
+            .onGeometryChange(for: LyricsRowGeometry.self) { geometry in
+                LyricsRowGeometry(height: geometry.size.height, line: line, context: layoutContext)
+            } action: { measurement in
+                rowMeasurements.record(measurement.height, for: measurement.line, in: measurement.context)
             }
             .background {
                 if presentation == .inspector {
-                    InspectorLyricsLineHeightProbes(line: line) { regular, active in
-                        inspectorRegularRowHeights[line.id] = regular
-                        inspectorActiveRowHeights[line.id] = active
+                    InspectorLyricsLineHeightProbes(line: line, layoutContext: layoutContext) { regular, active in
+                        rowMeasurements.recordInspector(regular: regular, active: active, for: line, in: layoutContext)
                     }
                 }
             }
@@ -649,10 +680,8 @@ private struct TimedLyricsView: View {
         }
     }
 
-    private func inspectorRowHasStableHeight(_ lineID: LyricsLine.ID) -> Bool {
-        guard let regularHeight = inspectorRegularRowHeights[lineID],
-              let activeHeight = inspectorActiveRowHeights[lineID] else { return false }
-        return abs(regularHeight - activeHeight) <= 0.5
+    private func measurementContext(width: CGFloat) -> LyricsRowLayoutContext {
+        LyricsRowLayoutContext(width: width, dynamicTypeSize: dynamicTypeSize, isInspector: presentation == .inspector)
     }
 }
 
@@ -795,28 +824,29 @@ private struct NowPlayingLyricsTopFadeMask: View {
 
 private struct InspectorLyricsLineHeightProbes: View {
     let line: LyricsLine
+    let layoutContext: LyricsRowLayoutContext
     let onChange: (_ regularHeight: CGFloat, _ activeHeight: CGFloat) -> Void
 
-    @State private var regularHeight: CGFloat = 0
-    @State private var activeHeight: CGFloat = 0
+    @State private var regularMeasurement: LyricsRowGeometry?
+    @State private var activeMeasurement: LyricsRowGeometry?
 
     var body: some View {
         ZStack(alignment: .topLeading) {
             probe(originalWeight: .regular, translatedWeight: .regular)
-                .onGeometryChange(for: CGFloat.self) { geometry in
-                    geometry.size.height
-                } action: { height in
-                    guard height > 0 else { return }
-                    regularHeight = height
+                .onGeometryChange(for: LyricsRowGeometry.self) { geometry in
+                    LyricsRowGeometry(height: geometry.size.height, line: line, context: layoutContext)
+                } action: { measurement in
+                    guard measurement.height.isFinite, measurement.height > 0 else { return }
+                    regularMeasurement = measurement
                     reportIfReady()
                 }
 
             probe(originalWeight: .bold, translatedWeight: .semibold)
-                .onGeometryChange(for: CGFloat.self) { geometry in
-                    geometry.size.height
-                } action: { height in
-                    guard height > 0 else { return }
-                    activeHeight = height
+                .onGeometryChange(for: LyricsRowGeometry.self) { geometry in
+                    LyricsRowGeometry(height: geometry.size.height, line: line, context: layoutContext)
+                } action: { measurement in
+                    guard measurement.height.isFinite, measurement.height > 0 else { return }
+                    activeMeasurement = measurement
                     reportIfReady()
                 }
         }
@@ -845,8 +875,11 @@ private struct InspectorLyricsLineHeightProbes: View {
     }
 
     private func reportIfReady() {
-        guard regularHeight > 0, activeHeight > 0 else { return }
-        onChange(regularHeight, activeHeight)
+        guard let regularMeasurement, let activeMeasurement,
+              regularMeasurement.context == layoutContext,
+              activeMeasurement.context == layoutContext,
+              regularMeasurement.line == line, activeMeasurement.line == line else { return }
+        onChange(regularMeasurement.height, activeMeasurement.height)
     }
 }
 

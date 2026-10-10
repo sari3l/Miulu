@@ -4,27 +4,23 @@ import SwiftUI
 /// A local listening mix is available without provider login; never label a
 /// public new-release feed as an account's personalized recommendation.
 struct HomeListeningSection: View {
-    let libraryTracks: [Track]
+    @LibraryRead private var libraryRead: LibraryReadSnapshot
+    private var libraryRecords: [LibraryTrackValue] { libraryRead.tracksByAddedAt }
     @Environment(PlayerController.self) private var player
     @Environment(SearchState.self) private var search
+    @Environment(MusicAccountStore.self) private var accounts
     @Environment(MusicDiscoveryStore.self) private var discovery
     @Environment(\.modelContext) private var context
-    @Query private var recentEntries: [PlaylistEntry]
+    private var recentEntries: [LibraryEntryValue] { libraryRead.recentEntries }
     @State private var isLoading = false
     @State private var errorMessage: String?
     @State private var playTask: Task<Void, Never>?
 
-    init(libraryTracks: [Track]) {
-        self.libraryTracks = libraryTracks
-        let predicate = #Predicate<PlaylistEntry> { $0.playlist?.kindRaw == "recentlyPlayed" }
-        _recentEntries = Query(filter: predicate)
-    }
-
     private var queue: [Track] {
         let recent = recentEntries.sorted {
             ($0.lastPlayedAt ?? $0.addedAt) > ($1.lastPlayedAt ?? $1.addedAt)
-        }.prefix(60).compactMap(\.resolvedTrack)
-        return HomeListeningQueue.tracks(recent: recent, library: libraryTracks)
+        }.prefix(60).compactMap { $0.resolvedTrack(in: libraryRead) }
+        return HomeListeningQueue.tracks(recent: recent, library: libraryRecords.lazy.filter(\.isInLibrary).map { $0.projection(in: libraryRead) })
     }
 
     private var starterPlaylists: [MusicPlaylistSnapshot] {
@@ -33,11 +29,24 @@ struct HomeListeningSection: View {
         }
     }
 
-    private var title: String { queue.isEmpty ? "随心听" : "专属电台" }
-    private var subtitle: String {
-        queue.isEmpty ? "从精选歌单开始，遇见喜欢的音乐" : "从最近播放与收藏中，随机重逢好音乐"
+    private var hasLocalMusic: Bool {
+        recentEntries.contains { $0.recordingID != nil } || libraryRecords.contains(where: \.isInLibrary)
     }
-    private var artwork: String? { queue.first?.coverURL ?? starterPlaylists.first?.artworkURL }
+    private var title: String { hasLocalMusic ? "专属电台" : "随心听" }
+    private var subtitle: String {
+        hasLocalMusic ? "从最近播放与收藏中，随机重逢好音乐" : "从精选歌单开始，遇见喜欢的音乐"
+    }
+    private var artwork: String? {
+        // A card only needs one cover, not a materialized playback queue.
+        let recent = recentEntries.filter { $0.recordingID != nil }.max {
+            ($0.lastPlayedAt ?? $0.addedAt) < ($1.lastPlayedAt ?? $1.addedAt)
+        }
+        if let recent {
+            return recent.resolvedArtworkURL(in: libraryRead) ?? starterPlaylists.first?.artworkURL
+        }
+        let record = libraryRecords.first(where: \.isInLibrary)
+        return record?.artworkURL ?? record?.albumID.flatMap { libraryRead.albumsByID[$0]?.artworkURL } ?? starterPlaylists.first?.artworkURL
+    }
 
     var body: some View {
         Button(action: startListening) {
@@ -81,11 +90,11 @@ struct HomeListeningSection: View {
             .contentShape(.rect(cornerRadius: 20))
         }
         .buttonStyle(.plain)
-        .disabled(isLoading || (queue.isEmpty && starterPlaylists.isEmpty))
+        .disabled(isLoading || (!hasLocalMusic && starterPlaylists.isEmpty))
         .accessibilityLabel("播放\(title)，\(subtitle)")
         .padding(.horizontal, 20)
-        .task(id: queue.isEmpty) {
-            guard queue.isEmpty else { return }
+        .task(id: hasLocalMusic) {
+            guard !hasLocalMusic else { return }
             await withTaskGroup(of: Void.self) { group in
                 for source in discovery.sources {
                     group.addTask { await discovery.load(MusicDiscoveryRequest(source: source, kind: .playlists)) }
@@ -106,16 +115,25 @@ struct HomeListeningSection: View {
         }
         guard let playlist = starterPlaylists.randomElement() else { return }
         isLoading = true
+        let intent = player.beginPlaybackIntent()
         playTask = Task { @MainActor in
             defer { isLoading = false }
             do {
-                let tracks = try await search.publicPlaylistTracks(for: playlist).shuffled()
+                let accountContextID = SearchState.playlistContextID(for: playlist.source, accounts: accounts)
+                let tracks = try await search.publicPlaylistTracks(for: playlist, contextID: accountContextID).shuffled()
+                guard accountContextID == SearchState.playlistContextID(for: playlist.source, accounts: accounts) else {
+                    throw CancellationError()
+                }
                 try Task.checkCancellation()
+                guard player.isCurrentPlaybackIntent(intent) else { throw CancellationError() }
                 guard let first = tracks.first else { throw MusicServiceError.streamUnavailable }
                 player.playCatalog(first, in: tracks, context: context,
-                                   originRemotePlaylistID: playlist.id, originTitle: "随心听")
+                                   originRemotePlaylistID: playlist.id, originTitle: "随心听", playbackIntent: intent)
             } catch is CancellationError {
-            } catch { errorMessage = error.localizedDescription }
+            } catch {
+                guard player.isCurrentPlaybackIntent(intent), !Task.isCancelled else { return }
+                errorMessage = error.localizedDescription
+            }
         }
     }
 }

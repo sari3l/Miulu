@@ -4,6 +4,13 @@ import Foundation
 struct PlayerChromeCheck {
     @MainActor
     static func main() async throws {
+        for height: CGFloat in [667, 844, 874] {
+            precondition(!IOSPlayerDismissalPolicy.shouldDismiss(offset: 70, predictedOffset: 70, height: height), "Short slow handle drag must return to full screen")
+            precondition(IOSPlayerDismissalPolicy.shouldDismiss(offset: 300, predictedOffset: 300, height: height), "Long handle drag must dismiss even after holding still")
+            precondition(IOSPlayerDismissalPolicy.shouldDismiss(offset: 80, predictedOffset: 500, height: height), "Deliberate downward flick can finish a dismissal")
+            precondition(!IOSPlayerDismissalPolicy.shouldDismiss(offset: 3, predictedOffset: 500, height: height), "Small accidental movement cannot dismiss")
+            precondition(!IOSPlayerDismissalPolicy.shouldDismiss(offset: 0, predictedOffset: -500, height: height), "Upward motion cannot dismiss")
+        }
         let chrome = IOSPlaybackChromeState(idleDelay: .milliseconds(160))
         chrome.setAutoHideEnabled(true)
         try await Task.sleep(for: .milliseconds(240))
@@ -15,14 +22,6 @@ struct PlayerChromeCheck {
         chrome.setInteracting(.menu, active: true, revealsControls: false)
         precondition(!chrome.isVisible, "A metadata menu must not reveal the hidden controls")
         chrome.setInteracting(.menu, active: false, revealsControls: false)
-
-        precondition(IOSPlayerDismissalPolicy.offset(vertical: 73) == 73,
-                     "The player must follow downward finger movement exactly")
-        precondition(IOSPlayerDismissalPolicy.offset(vertical: 20) == 20)
-        precondition(IOSPlayerDismissalPolicy.offset(vertical: -80) == 0)
-        precondition(!IOSPlayerDismissalPolicy.shouldDismiss(offset: 40, predictedOffset: 60, height: 800))
-        precondition(IOSPlayerDismissalPolicy.shouldDismiss(offset: 190, predictedOffset: 190, height: 800))
-        precondition(IOSPlayerDismissalPolicy.shouldDismiss(offset: 35, predictedOffset: 400, height: 800))
 
         chrome.wake()
         precondition(chrome.isVisible, "A downward lyric swipe should reveal controls immediately")
@@ -57,6 +56,6 @@ struct PlayerChromeCheck {
         try await Task.sleep(for: .milliseconds(240))
         precondition(!chrome.isVisible, "Reopening starts without stale interaction holds")
         chrome.stop()
-        print("PASS: idle hide, scoped wake, metadata isolation, drag thresholds, overlapping interactions, deadlines, AirPlay and teardown")
+        print("PASS: dismissal intent, idle hide, scoped wake, metadata isolation, overlapping interactions, deadlines, AirPlay and teardown")
     }
 }

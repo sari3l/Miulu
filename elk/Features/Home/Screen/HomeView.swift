@@ -7,32 +7,25 @@ struct HomeView: View {
     @Environment(MusicAccountStore.self) private var accounts
     @Environment(MusicDiscoveryStore.self) private var discovery
     @Environment(\.modelContext) private var modelContext
-    @Query private var playlists: [Playlist]
-    @Query(filter: #Predicate<PlaylistEntry> { $0.playlist?.kindRaw == "recentlyPlayed" })
-    private var recentEntries: [PlaylistEntry]
-    @Query(sort: \LocalTrackRecord.addedAt, order: .reverse) private var trackRecords: [LocalTrackRecord]
-    private var tracks: [Track] { trackRecords.filter(\.isInLibrary).map { $0.projection() } }
-    @Query(sort: \LocalAlbumRecord.addedAt, order: .reverse) private var albumRecords: [LocalAlbumRecord]
-    private var albums: [Album] { albumRecords.filter { $0.tracks.contains(where: \.isInLibrary) }.map { $0.projection(includeTracks: true) } }
-    @State private var recommendationStates: [
-        CatalogSource: HomeSourceRecommendationState
-    ] = [:]
-    @State private var recentTrackSnapshot: [Track]?
+    @LibraryRead private var libraryRead: LibraryReadSnapshot
+    private var playlists: [LibraryPlaylistValue] {
+        libraryRead.playlistsByName.filter { $0.ownership != .local || $0.source != .mock || $0.kind != .recentlyPlayed }
+    }
+    private var recentEntries: [LibraryEntryValue] { libraryRead.recentEntries }
+    private var favoriteEntries: [LibraryEntryValue] { libraryRead.favoriteEntries }
+    private var favoriteAlbums: [LibraryAlbumValue] { libraryRead.favoriteAlbums }
+#if os(macOS)
+    private var albumRecords: [LibraryAlbumValue] { libraryRead.albums }
+#endif
+    @State private var recommendations = HomeRecommendationContent()
     @State private var playbackErrorMessage = ""
     @State private var isShowingPlaybackError = false
     @Environment(SearchState.self) private var search
-    @Query(filter: #Predicate<LocalArtistRecord> { $0.isFavorite }) private var favoriteArtists: [LocalArtistRecord]
+    private var favoriteArtists: [LibraryArtistValue] { libraryRead.favoriteArtists }
     @State private var editorial = HomeEditorialContent()
     @State private var artistContent = HomeArtistContent()
-
-    init() {
-        let predicate = #Predicate<Playlist> {
-            $0.ownershipRaw != "local"
-                || $0.sourceRaw != "mock"
-                || $0.kindRaw != "recentlyPlayed"
-        }
-        _playlists = Query(filter: predicate, sort: \Playlist.name)
-    }
+    @State private var artistProfileGeneration = UUID()
+    @State private var isPreparingArtistProfile = false
 
     var body: some View {
         ScrollView {
@@ -50,7 +43,7 @@ struct HomeView: View {
                     HomeEditorialSectionView(section: picks, retry: retryEditorial)
                 }
                 HomeRecentlyPlayedContainer()
-                HomeListeningSection(libraryTracks: tracks)
+                HomeListeningSection()
                 featuredSection
 
                 if let scene = editorial.sections.dropFirst().first {
@@ -114,13 +107,13 @@ struct HomeView: View {
             }
         }
 #if DEBUG
-        .task(id: diagnosticFingerprint) {
-            CatalogResponseDiagnostics.homeLibrarySnapshot(diagnostics)
+        .task {
+            // Full-library diagnostics are opt-in and never a body/task ID.
+            if ProcessInfo.processInfo.environment["ELK_HOME_DIAGNOSTICS"] == "1" {
+                CatalogResponseDiagnostics.homeLibrarySnapshot(diagnostics)
+            }
         }
 #endif
-        .task {
-            captureRecentTrackSnapshot()
-        }
         .task(id: recommendationTaskID(for: .netease)) {
             await loadRecommendations(
                 for: .netease,
@@ -153,9 +146,8 @@ struct HomeView: View {
         // failure must not cover those feeds or prevent scrolling to their retry.
         return false
 #else
-        guard personalizedRecommendationSources.isEmpty, featuredRecommendations.isEmpty,
-              newestAlbums.isEmpty,
-              recentEntries.isEmpty, homePlaylists.isEmpty, tracks.isEmpty,
+        guard !isPreparingArtistProfile, personalizedRecommendationSources.isEmpty, featuredRecommendations.isEmpty,
+              recentEntries.isEmpty, homePlaylists.isEmpty,
               artistContent.profile.interests.isEmpty else { return false }
         return editorial.isUnavailable
 #endif
@@ -170,13 +162,18 @@ struct HomeView: View {
 
     // Observe only the first signal arriving, not every play-count tick.
     private var hasArtistSignals: Bool {
-        !recentEntries.isEmpty || !favoriteArtists.isEmpty || trackRecords.contains(where: \.isFavorite)
-            || albumRecords.contains(where: \.isFavorite)
+        !recentEntries.isEmpty || !favoriteArtists.isEmpty || !favoriteEntries.isEmpty || !favoriteAlbums.isEmpty
     }
 
     private func loadArtistContent(forceRefresh: Bool = false) async {
-        let profile = HomeArtistProfile.snapshot(recent: recentEntries, favoriteArtists: favoriteArtists,
-                                               tracks: trackRecords, albums: albumRecords)
+        let generation = UUID()
+        artistProfileGeneration = generation
+        isPreparingArtistProfile = true
+        defer { if generation == artistProfileGeneration { isPreparingArtistProfile = false } }
+        guard let profile = try? await HomeArtistProfile.snapshotAsync(
+            recent: recentEntries, favoriteArtists: favoriteArtists,
+            favoriteEntries: favoriteEntries, albums: favoriteAlbums, library: libraryRead
+        ), !Task.isCancelled, generation == artistProfileGeneration else { return }
         await artistContent.load(profile: profile, using: search, forceRefresh: forceRefresh)
     }
 
@@ -187,19 +184,19 @@ struct HomeView: View {
     private var featuredRecommendations: [HomeFeaturedRecommendation] {
         HomeDiscoveryComposer.featuredRecommendations(
             playlists: playlists,
-            recentTracks: recentTrackSnapshot ?? [],
-            albums: albums,
-            tracks: tracks,
+            recentTracks: [],
+            albums: [],
+            tracks: [],
             recommendationStates: activeRecommendationStates,
             loggedInSources: personalizedRecommendationSources,
             includeLibraryFallback: false
         )
     }
 
-    private var homePlaylists: [Playlist] {
+    private var homePlaylists: [LibraryPlaylistValue] {
         playlists.filter {
             $0.kind != .recentlyPlayed && $0.kind != .radio
-                && ($0.kind != .favorites || !$0.orderedTracks.isEmpty)
+                && ($0.kind != .favorites || !$0.entryIDs.isEmpty)
         }
             .sorted { lhs, rhs in
                 if lhs.isFavorite != rhs.isFavorite { return lhs.isFavorite }
@@ -240,19 +237,28 @@ struct HomeView: View {
         })
     }
 
+#if os(macOS)
     private var newestAlbums: [Album] {
-        Array(
-            albums
-                .filter { HomeDiscoveryItem(album: $0).artworkURL != nil }
+        func hasArtwork(_ reference: String?) -> Bool {
+            reference?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+        }
+        return Array(
+            albumRecords
+                .filter { album in
+                    album.trackIDs.contains { libraryRead.tracksByID[$0]?.isInLibrary == true }
+                        && (hasArtwork(album.artworkURL) || album.trackIDs.contains { hasArtwork(libraryRead.tracksByID[$0]?.artworkURL) })
+                }
                 .sorted { lhs, rhs in
                     let lhsDate = lhs.releaseDate ?? lhs.addedAt
                     let rhsDate = rhs.releaseDate ?? rhs.addedAt
                     if lhsDate != rhsDate { return lhsDate > rhsDate }
                     return lhs.localID.uuidString < rhs.localID.uuidString
                 }
-                .prefix(12)
+                .prefix(12).map { $0.projection(in: libraryRead, includeTracks: true) }
         )
     }
+
+#endif
 
     private var neteaseAccountID: String? {
         accounts.account(for: .netease)?.id
@@ -262,21 +268,22 @@ struct HomeView: View {
         accounts.account(for: .qq)?.id
     }
 
+#if DEBUG
     private var diagnostics: [HomeSourceDiagnostic] {
-        HomeSourceDiagnostic.make(
+        let trackRecords = libraryRead.tracks
+        let albumRecords = libraryRead.albums
+        return HomeSourceDiagnostic.make(
             playlists: playlists,
-            tracks: tracks,
-            albums: albums
+            tracks: trackRecords.filter(\.isInLibrary).map { $0.projection(in: libraryRead) },
+            albums: albumRecords.filter { $0.trackIDs.contains { libraryRead.tracksByID[$0]?.isInLibrary == true } }.map { $0.projection(in: libraryRead) }
         )
     }
 
-    private var diagnosticFingerprint: String {
-        diagnostics.map(\.fingerprint).joined(separator: "|")
-    }
+#endif
 
     private func play(_ track: Track) {
         let recentPlaylist = recentPlaylistForPlayback()
-        let recentTracks = recentPlaylist?.orderedEntries.compactMap(\.resolvedTrack) ?? []
+        let recentTracks = recentPlaylist?.orderedTracks(in: libraryRead) ?? []
         let sameSourceRecentTracks = recentTracks.filter { $0.source == track.source }
         let queue = sameSourceRecentTracks.contains(where: { $0.localID == track.localID })
             ? sameSourceRecentTracks
@@ -289,24 +296,9 @@ struct HomeView: View {
         )
     }
 
-    private func recentPlaylistForPlayback() -> Playlist? {
-        var descriptor = FetchDescriptor<Playlist>(
-            predicate: #Predicate {
-                $0.ownershipRaw == "local"
-                    && $0.sourceRaw == "mock"
-                    && $0.kindRaw == "recentlyPlayed"
-            },
-            sortBy: [SortDescriptor(\Playlist.createdAt)]
-        )
-        descriptor.fetchLimit = 1
-        return try? modelContext.fetch(descriptor).first
-    }
-
-    private func captureRecentTrackSnapshot() {
-        guard recentTrackSnapshot == nil else { return }
-        recentTrackSnapshot = recentPlaylistForPlayback()?
-            .orderedEntries
-            .compactMap(\.resolvedTrack) ?? []
+    private func recentPlaylistForPlayback() -> LibraryPlaylistValue? {
+        libraryRead.playlists.filter { $0.ownership == .local && $0.source == .mock && $0.kind == .recentlyPlayed }
+            .min { $0.createdAt < $1.createdAt }
     }
 
     private func play(_ album: Album) {
@@ -323,7 +315,7 @@ struct HomeView: View {
         )
     }
 
-    private func play(_ playlist: Playlist) {
+    private func play(_ playlist: LibraryPlaylistValue) {
         if player.queueOriginPlaylistID == playlist.localID {
             if !player.isPlaying, player.progress >= 0.999 {
                 player.restartCurrentTrack()
@@ -333,17 +325,21 @@ struct HomeView: View {
             return
         }
 
+        let intent = player.beginPlaybackIntent()
         Task { @MainActor in
             do {
                 if playlist.ownership == .account,
-                   playlist.orderedTracks.isEmpty || playlist.lastSyncedAt == nil {
+                   playlist.entryIDs.isEmpty || playlist.lastSyncedAt == nil {
                     try await library.refreshAccountPlaylist(
                         playlist,
                         context: modelContext,
                         forceRefresh: true
                     )
                 }
-                let queue = playlist.orderedTracks
+                let snapshot = LibraryReadStore.shared(in: modelContext).snapshot
+                guard let id = snapshot.resolve(.playlist, id: playlist.localID), let current = snapshot.playlistsByID[id] else { throw CancellationError() }
+                let queue = current.orderedTracks(in: snapshot)
+                guard player.isCurrentPlaybackIntent(intent), !Task.isCancelled else { return }
                 guard let first = queue.first else {
                     throw MusicServiceError.streamUnavailable
                 }
@@ -351,12 +347,13 @@ struct HomeView: View {
                     first,
                     in: queue,
                     context: modelContext,
-                    originPlaylist: playlist
+                    originPlaylist: playlist,
+                    playbackIntent: intent
                 )
             } catch is CancellationError {
                 return
             } catch {
-                modelContext.rollback()
+                guard player.isCurrentPlaybackIntent(intent), !Task.isCancelled else { return }
                 playbackErrorMessage = error.localizedDescription
                 isShowingPlaybackError = true
             }
@@ -380,19 +377,21 @@ struct HomeView: View {
         )
     }
 
-    private func play(_ playlist: MusicPlaylistSnapshot) async throws {
+    private func play(_ playlist: MusicPlaylistSnapshot, intent: PlaybackIntent) async throws {
         let snapshots = try await accounts.playlistTracks(for: playlist)
-        let queue = try importTracks(snapshots)
+        try Task.checkCancellation()
+        guard player.isCurrentPlaybackIntent(intent) else { throw CancellationError() }
+        let queue = importTracks(snapshots)
         guard let first = queue.first else {
             throw MusicServiceError.streamUnavailable
         }
-        try modelContext.save()
         player.play(
             first,
             in: queue,
             context: modelContext,
             originRemotePlaylistID: playlist.id,
-            originTitle: playlist.title
+            originTitle: playlist.title,
+            playbackIntent: intent
         )
     }
 
@@ -413,65 +412,18 @@ struct HomeView: View {
         sessionVersion: UInt64,
         forceRefresh: Bool = false
     ) async {
-        guard let accountID else {
-            recommendationStates[source] = HomeSourceRecommendationState()
-            return
-        }
-
-        var state = recommendationState(for: source)
-        if state.loadedAccountID != accountID
-            || state.loadedSessionVersion != sessionVersion {
-            state = HomeSourceRecommendationState(
-                loadedAccountID: accountID,
-                loadedSessionVersion: sessionVersion
-            )
-        }
-        guard state.phase != .loading else { return }
-
-        state.phase = .loading
-        recommendationStates[source] = state
-        do {
-            let recommendations = try await accounts.homeRecommendations(
-                for: source,
-                forceRefresh: forceRefresh
-            )
-            try Task.checkCancellation()
-            guard recommendationAccountID(for: source) == accountID,
-                  accounts.sessionVersion(for: source) == sessionVersion else {
-                return
-            }
-            let importedTracks = transientTracks(Array(recommendations.tracks.prefix(30)))
-
-            let playlists = recommendations.playlists.map(HomeRecommendedPlaylist.init)
-            recommendationStates[source] = HomeSourceRecommendationState(
-                phase: playlists.isEmpty && importedTracks.isEmpty ? .empty : .loaded,
-                playlists: playlists,
-                tracks: importedTracks,
-                loadedAccountID: accountID,
-                loadedSessionVersion: sessionVersion
-            )
-        } catch is CancellationError {
-            return
-        } catch {
-            guard recommendationAccountID(for: source) == accountID,
-                  accounts.sessionVersion(for: source) == sessionVersion else {
-                return
-            }
-            var failedState = recommendationState(for: source)
-            failedState.phase = .failed(error.localizedDescription)
-            recommendationStates[source] = failedState
-        }
+        await recommendations.load(for: source, accountID: accountID, sessionVersion: sessionVersion,
+            isCurrentContext: {
+                recommendationAccountID(for: source) == accountID
+                    && accounts.sessionVersion(for: source) == sessionVersion
+            }, fetch: {
+                try await accounts.homeRecommendations(for: source, forceRefresh: forceRefresh)
+            })
     }
 
-    private func recommendationState(
-        for source: CatalogSource
-    ) -> HomeSourceRecommendationState {
-        guard let state = recommendationStates[source],
-              state.loadedAccountID == recommendationAccountID(for: source),
-              state.loadedSessionVersion == accounts.sessionVersion(for: source) else {
-            return HomeSourceRecommendationState()
-        }
-        return state
+    private func recommendationState(for source: CatalogSource) -> HomeSourceRecommendationState {
+        recommendations.state(for: source, accountID: recommendationAccountID(for: source),
+                              sessionVersion: accounts.sessionVersion(for: source))
     }
 
     private func recommendationAccountID(for source: CatalogSource) -> String? {
@@ -483,38 +435,16 @@ struct HomeView: View {
         return "\(accountID):\(accounts.sessionVersion(for: source))"
     }
 
-    private func importTracks(_ snapshots: [MusicTrackSnapshot]) throws -> [Track] {
+    private func importTracks(_ snapshots: [MusicTrackSnapshot]) -> [Track] {
         var imported: [Track] = []
         for snapshot in snapshots {
-            let track = try CatalogSearchImporter.track(from: snapshot, in: modelContext)
+            let track = CatalogSearchImporter.transientTrack(from: snapshot)
             let playbackID = track.playbackID
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             guard !playbackID.isEmpty || track.streamURL?.isEmpty == false else { continue }
             imported.append(track)
         }
         return imported
-    }
-
-    private func transientTracks(_ snapshots: [MusicTrackSnapshot]) -> [Track] {
-        snapshots.compactMap { snapshot in
-            let playbackID = snapshot.playbackID
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !playbackID.isEmpty else { return nil }
-            return Track(
-                source: snapshot.source,
-                providerID: snapshot.catalogID,
-                playbackID: playbackID,
-                providerType: snapshot.providerType,
-                name: snapshot.title,
-                artistNames: snapshot.artists,
-                albumID: snapshot.albumSnapshot?.providerID,
-                albumName: snapshot.album,
-                pictureID: snapshot.artworkReference,
-                lyricID: snapshot.lyricID,
-                duration: snapshot.duration,
-                isInLibrary: false
-            )
-        }
     }
 
     private var greeting: String {

@@ -1,6 +1,3 @@
-import CoreImage
-import CoreImage.CIFilterBuiltins
-import ImageIO
 import SwiftUI
 
 struct MusicAccountsPopover: View {
@@ -464,11 +461,13 @@ struct MusicLoginSheet: View {
                 )
                 try Task.checkCancellation()
 
-                guard let image = QRCodeRenderer.image(for: newTicket.qrCode) else {
+                let rendered = await QRCodeRenderer.shared.image(for: newTicket.qrCode)
+                try Task.checkCancellation()
+                guard let rendered else {
                     throw MusicServiceError.requestFailed("无法读取登录二维码")
                 }
 
-                qrCodeImage = image
+                qrCodeImage = rendered.image
 
                 var consecutivePollingErrors = 0
                 while !Task.isCancelled {
@@ -587,36 +586,6 @@ private struct AccountAvatar: View {
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(source.accountTint)
         }
-    }
-}
-
-private enum QRCodeRenderer {
-    private static let context = CIContext(options: [.useSoftwareRenderer: false])
-
-    static func image(for payload: MusicQRCodePayload) -> CGImage? {
-        switch payload {
-        case .text(let value):
-            return textQRCode(value)
-        case .imageData(let data):
-            return decodedImage(data)
-        }
-    }
-
-    private static func textQRCode(_ value: String) -> CGImage? {
-        let filter = CIFilter.qrCodeGenerator()
-        filter.message = Data(value.utf8)
-        filter.correctionLevel = "M"
-
-        guard let output = filter.outputImage else { return nil }
-        let scaled = output.transformed(by: CGAffineTransform(scaleX: 12, y: 12))
-        return context.createCGImage(scaled, from: scaled.extent)
-    }
-
-    private static func decodedImage(_ data: Data) -> CGImage? {
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else {
-            return nil
-        }
-        return CGImageSourceCreateImageAtIndex(source, 0, nil)
     }
 }
 

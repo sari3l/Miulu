@@ -5,10 +5,10 @@ import Foundation
 /// The URL session does not own a cookie store. The actor merges cookies from
 /// every response. Only jars containing the authenticated MUSIC_U credential
 /// are persisted, exclusively through the source-specific Keychain entry.
-actor NeteaseMusicService: MusicSourceService, MusicHomeRecommendationService,
+actor NeteaseMusicService: MusicSourceService, MusicAccountPlaylistMutationService, MusicHomeRecommendationService,
     MusicRadioService, MusicCategorizedSearchSourceService,
     MusicSearchSuggestionSourceService, MusicPublicPlaylistSourceService, MusicCatalogDetailService,
-    MusicDiscoverySourceService
+    MusicDiscoverySourceService, CatalogSnapshotContextProviding
 {
     static let shared = NeteaseMusicService()
 
@@ -25,11 +25,13 @@ actor NeteaseMusicService: MusicSourceService, MusicHomeRecommendationService,
 
     private let session: URLSession
     private var cookieJar: [String: String] = [:]
+    private var needsCookiePersistence = false
     private var didLoadStoredSession = false
     private var sessionLoadTask: Task<[String: String], Error>?
     private var sessionRevision = 0
     private var needsAccountValidation = false
     private var activeLoginToken: String?
+    private var playlistMutationOwner: (sessionID: String, accountID: String)?
     // Keep only successful stable-ID matches. Missing artwork is deliberately
     // uncached so a later search can retry the optional enrichment request.
     private let artistArtworkURLCache: NSCache<NSNumber, NSString> = {
@@ -38,6 +40,11 @@ actor NeteaseMusicService: MusicSourceService, MusicHomeRecommendationService,
         return cache
     }()
     private var artistArtworkLookupOffset = 0
+    private var detailSnapshotCredential: String?
+    private var detailSnapshotSession = UUID()
+    private let detailSnapshots = CatalogSnapshotLoader<String, [MusicTrackSnapshot]>(
+        maximumCost: 10_000, cost: { $0.count }
+    )
 
     init(session: URLSession? = nil) {
         let configuration = session?.configuration ?? URLSessionConfiguration.ephemeral
@@ -51,22 +58,70 @@ actor NeteaseMusicService: MusicSourceService, MusicHomeRecommendationService,
     }
 
     func artistContent(id: String, page: Int, limit: Int) async throws -> MusicArtistContent {
+        try Task.checkCancellation()
         guard let artistID = positiveInt64(id) else { throw MusicServiceError.sourceUnavailable }
         let pageSize = min(max(limit, 1), 100)
-        let (offset, overflow) = (max(page, 1) - 1).multipliedReportingOverflow(by: pageSize)
+        let requestedPage = max(page, 1)
+        let (offset, overflow) = (requestedPage - 1).multipliedReportingOverflow(by: pageSize)
         guard !overflow else { throw MusicServiceError.invalidResponse }
-        let songsData = try await weapi(path: "/v1/artist/\(artistID)", payload: [:])
-        let songs: NeteaseArtistDetailResponse = try await decodeBusinessResponse(songsData, authenticatedRequest: false)
-        let albumsData = try await weapi(path: "/artist/albums/\(artistID)", payload: ["limit": pageSize, "offset": offset, "total": true])
-        let albums: NeteaseArtistAlbumsResponse = try await decodeBusinessResponse(albumsData, authenticatedRequest: false)
-        let allTracks = (songs.hotSongs ?? []).compactMap(catalogTrack(from:))
-        let tracks = Array(allTracks.dropFirst(offset).prefix(pageSize))
+        let revision = sessionRevision
+        let context = detailSessionID()
+        // The hot-song endpoint returns the complete set, whereas albums are
+        // genuinely paged. Reuse the former and start both independent reads.
+        async let allTracks = artistHotTracks(id: artistID, revision: revision, context: context)
+        async let albumPage = artistAlbumPage(id: artistID, page: requestedPage,
+                                              limit: pageSize, offset: offset, revision: revision, context: context)
+        let (all, albums) = try await (allTracks, albumPage)
+        try Task.checkCancellation()
+        guard sessionRevision == revision, detailSessionID() == context else { throw CancellationError() }
+        let tracks = Array(all.dropFirst(offset).prefix(pageSize))
         return MusicArtistContent(
-            tracks: MusicCatalogPage(items: tracks, page: page, pageSize: pageSize,
-                                     totalCount: allTracks.count, hasMore: offset < allTracks.count && tracks.count < allTracks.count - offset),
-            albums: MusicCatalogPage(items: (albums.hotAlbums ?? []).compactMap(catalogAlbum(from:)),
-                                     page: page, pageSize: pageSize, totalCount: nil, hasMore: albums.more ?? false)
+            tracks: MusicCatalogPage(items: tracks, page: requestedPage, pageSize: pageSize,
+                                     totalCount: all.count, hasMore: offset < all.count && tracks.count < all.count - offset),
+            albums: albums
         )
+    }
+
+    private func artistHotTracks(id: Int64, revision: Int, context: UUID) async throws -> [MusicTrackSnapshot] {
+        try await detailSnapshots.value(for: "artist:\(id):\(revision):\(context)") {
+            try await self.loadArtistHotTracks(id: id, revision: revision, context: context)
+        }
+    }
+
+    private func loadArtistHotTracks(id: Int64, revision: Int, context: UUID) async throws -> [MusicTrackSnapshot] {
+        guard sessionRevision == revision, detailSessionID() == context else { throw CancellationError() }
+        let data = try await weapi(path: "/v1/artist/\(id)", payload: [:])
+        let response: NeteaseArtistDetailResponse = try await decodeBusinessResponse(data, authenticatedRequest: false)
+        try Task.checkCancellation()
+        guard sessionRevision == revision, detailSessionID() == context else { throw CancellationError() }
+        return (response.hotSongs ?? []).compactMap(catalogTrack(from:))
+    }
+
+    private func artistAlbumPage(id: Int64, page: Int, limit: Int, offset: Int,
+                                 revision: Int, context: UUID) async throws -> MusicCatalogPage<MusicAlbumSnapshot> {
+        guard sessionRevision == revision, detailSessionID() == context else { throw CancellationError() }
+        let data = try await weapi(path: "/artist/albums/\(id)", payload: ["limit": limit, "offset": offset, "total": true])
+        let response: NeteaseArtistAlbumsResponse = try await decodeBusinessResponse(data, authenticatedRequest: false)
+        try Task.checkCancellation()
+        guard sessionRevision == revision, detailSessionID() == context else { throw CancellationError() }
+        return MusicCatalogPage(items: (response.hotAlbums ?? []).compactMap(catalogAlbum(from:)),
+                                page: page, pageSize: limit, totalCount: nil, hasMore: response.more ?? false)
+    }
+
+    // A QR login or initial restore can replace MUSIC_U without advancing the
+    // operation revision. Use a disposable identifier so cache keys never retain
+    // credentials and an anonymous response cannot cross that transition.
+    func catalogSnapshotContextID() -> String {
+        "\(sessionRevision):\(detailSessionID())"
+    }
+
+    private func detailSessionID() -> UUID {
+        let credential = cookieJar["MUSIC_U"]
+        if credential != detailSnapshotCredential {
+            detailSnapshotCredential = credential
+            detailSnapshotSession = UUID()
+        }
+        return detailSnapshotSession
     }
 
     func artistTracks(id: String, page: Int, limit: Int) async throws -> MusicCatalogPage<MusicTrackSnapshot> {
@@ -88,17 +143,34 @@ actor NeteaseMusicService: MusicSourceService, MusicHomeRecommendationService,
     }
 
     func albumTracks(id: String, page: Int, limit: Int) async throws -> MusicCatalogPage<MusicTrackSnapshot> {
+        try Task.checkCancellation()
         guard let albumID = positiveInt64(id) else { throw MusicServiceError.sourceUnavailable }
-        let data = try await weapi(path: "/v1/album/\(albumID)", payload: [:])
-        let response: NeteaseAlbumDetailResponse = try await decodeBusinessResponse(data, authenticatedRequest: false)
-        let all = (response.songs ?? []).compactMap(catalogTrack(from:))
         let pageSize = min(max(limit, 1), 100)
-        let (offset, overflow) = (max(page, 1) - 1).multipliedReportingOverflow(by: pageSize)
+        let requestedPage = max(page, 1)
+        let (offset, overflow) = (requestedPage - 1).multipliedReportingOverflow(by: pageSize)
         guard !overflow else { throw MusicServiceError.invalidResponse }
+        let revision = sessionRevision
+        let context = detailSessionID()
+        let all = try await detailSnapshots.value(for: "album:\(albumID):\(revision):\(context)") {
+            try await self.loadAlbumTracks(id: albumID, revision: revision, context: context)
+        }
+        try Task.checkCancellation()
+        guard sessionRevision == revision, detailSessionID() == context else { throw CancellationError() }
         let items = Array(all.dropFirst(offset).prefix(pageSize))
-        return MusicCatalogPage(items: items, page: page, pageSize: pageSize,
+        return MusicCatalogPage(items: items, page: requestedPage, pageSize: pageSize,
                                 totalCount: all.count, hasMore: offset < all.count && items.count < all.count - offset)
     }
+
+    private func loadAlbumTracks(id: Int64, revision: Int, context: UUID) async throws -> [MusicTrackSnapshot] {
+        guard sessionRevision == revision, detailSessionID() == context else { throw CancellationError() }
+        let data = try await weapi(path: "/v1/album/\(id)", payload: [:])
+        let response: NeteaseAlbumDetailResponse = try await decodeBusinessResponse(data, authenticatedRequest: false)
+        try Task.checkCancellation()
+        guard sessionRevision == revision, detailSessionID() == context else { throw CancellationError() }
+        return (response.songs ?? []).compactMap(catalogTrack(from:))
+    }
+
+    func clearDetailCache() async { await detailSnapshots.clear() }
 
     func clearArtworkCache() {
         artistArtworkURLCache.removeAllObjects()
@@ -224,6 +296,7 @@ actor NeteaseMusicService: MusicSourceService, MusicHomeRecommendationService,
         )
         guard logoutRevision == sessionRevision else { throw CancellationError() }
         cookieJar.removeAll(keepingCapacity: false)
+        needsCookiePersistence = false
         didLoadStoredSession = true
         sessionLoadTask = nil
     }
@@ -244,6 +317,7 @@ actor NeteaseMusicService: MusicSourceService, MusicHomeRecommendationService,
         let changed = stored != cookieJar
         needsAccountValidation = needsAccountValidation || changed
         cookieJar = stored
+        needsCookiePersistence = false
         didLoadStoredSession = true
         sessionLoadTask = nil
         return needsAccountValidation
@@ -955,8 +1029,11 @@ actor NeteaseMusicService: MusicSourceService, MusicHomeRecommendationService,
             data,
             authenticatedRequest: true
         )
-        return (response.playlist ?? []).compactMap { playlist in
-            guard let id = playlist.id, id > 0 else { return nil }
+        // This is an authoritative account snapshot: missing/null payloads or
+        // unrecognized business status must not look like a cleared account.
+        guard businessCode(in: data) == 200 else { throw MusicServiceError.invalidResponse }
+        return try response.playlist.map { playlist in
+            guard let id = playlist.id, id > 0 else { throw MusicServiceError.invalidResponse }
             let ownerID = playlist.creator?.userID.map(String.init) ?? ""
             let subtitle = cleanText(playlist.creator?.nickname)
             return MusicPlaylistSnapshot(
@@ -1306,6 +1383,42 @@ actor NeteaseMusicService: MusicSourceService, MusicHomeRecommendationService,
         }
     }
 
+    func playlistMutationContext(ownerAccountID: String) async throws -> MusicPlaylistMutationContext {
+        try await requireAuthenticatedSession()
+        let sessionID = catalogSnapshotContextID()
+        if playlistMutationOwner?.sessionID != sessionID {
+            let account = try await fetchAccount()
+            try Task.checkCancellation()
+            guard catalogSnapshotContextID() == sessionID, let account else { throw CancellationError() }
+            playlistMutationOwner = (sessionID, account.id)
+        }
+        let context = MusicPlaylistMutationContext(source: source, ownerAccountID: ownerAccountID, sessionID: sessionID)
+        try validateMutationBinding(context)
+        return context
+    }
+
+    func validatePlaylistMutationContext(_ context: MusicPlaylistMutationContext) async throws {
+        try validateMutationBinding(context)
+    }
+
+    private func validateMutationBinding(_ context: MusicPlaylistMutationContext) throws {
+        try Task.checkCancellation()
+        guard context.source == source, hasAuthenticatedSession,
+              context.sessionID == catalogSnapshotContextID(),
+              playlistMutationOwner?.sessionID == context.sessionID,
+              playlistMutationOwner?.accountID == context.ownerAccountID else { throw CancellationError() }
+    }
+
+    func addTrack(id: String, providerType: Int?, to playlistID: String,
+                  context: MusicPlaylistMutationContext) async throws {
+        try await mutateTrack(id: id, playlistID: playlistID, operation: "add", binding: context)
+    }
+
+    func removeTrack(id: String, providerType: Int?, from playlistID: String,
+                     context: MusicPlaylistMutationContext) async throws {
+        try await mutateTrack(id: id, playlistID: playlistID, operation: "del", binding: context)
+    }
+
     func addTrack(id: String, to playlistID: String) async throws {
         try await mutateTrack(id: id, playlistID: playlistID, operation: "add")
     }
@@ -1580,16 +1693,20 @@ actor NeteaseMusicService: MusicSourceService, MusicHomeRecommendationService,
         )
     }
 
-    private func mutateTrack(id: String, playlistID: String, operation: String) async throws {
+    private func mutateTrack(id: String, playlistID: String, operation: String,
+                             binding: MusicPlaylistMutationContext? = nil) async throws {
         try Task.checkCancellation()
+        if let binding { try validateMutationBinding(binding) }
         guard let trackID = positiveInt64(id),
               let playlistID = positiveInt64(playlistID) else {
             throw MusicServiceError.requestFailed("网易云歌曲或歌单 ID 无效")
         }
         try await requireAuthenticatedSession()
+        if let binding { try validateMutationBinding(binding) }
 
         let attempts = operation == "add" ? 2 : 1
         for attempt in 0..<attempts {
+            if let binding { try validateMutationBinding(binding) }
             let requestRevision = sessionRevision
             let trackIDs = operation == "add" && attempt == 1
                 ? "[\(trackID),\(trackID)]"
@@ -1604,6 +1721,7 @@ actor NeteaseMusicService: MusicSourceService, MusicHomeRecommendationService,
                 ]
             )
             guard requestRevision == sessionRevision else { throw CancellationError() }
+            if let binding { try validateMutationBinding(binding) }
             if operation == "add", attempt == 0, businessCode(in: data) == 512 {
                 try Task.checkCancellation()
                 continue
@@ -1612,6 +1730,7 @@ actor NeteaseMusicService: MusicSourceService, MusicHomeRecommendationService,
                 data,
                 authenticatedRequest: true
             )
+            if let binding { try validateMutationBinding(binding) }
             return
         }
     }
@@ -1854,20 +1973,21 @@ actor NeteaseMusicService: MusicSourceService, MusicHomeRecommendationService,
             fields[name] = String(describing: item.value)
         }
         let cookies = HTTPCookie.cookies(withResponseHeaderFields: headers, for: responseURL)
-        guard !cookies.isEmpty else { return }
+        guard !cookies.isEmpty || needsCookiePersistence else { return }
 
         let hadAuthenticatedSession = hasAuthenticatedSession
+        var changed = false
         let now = Date()
         for cookie in cookies {
             if cookie.value.isEmpty || cookie.expiresDate.map({ $0 <= now }) == true {
-                cookieJar.removeValue(forKey: cookie.name)
-            } else {
+                if cookieJar.removeValue(forKey: cookie.name) != nil { changed = true }
+            } else if cookieJar[cookie.name] != cookie.value {
                 cookieJar[cookie.name] = cookie.value
+                changed = true
             }
         }
-        if hadAuthenticatedSession || hasAuthenticatedSession {
-            try await persistCookieJar()
-        }
+        if changed, hadAuthenticatedSession || hasAuthenticatedSession { needsCookiePersistence = true }
+        if needsCookiePersistence { try await persistCookieJar() }
     }
 
     private func absorbCookieString(_ rawValue: String) async throws {
@@ -1880,14 +2000,15 @@ actor NeteaseMusicService: MusicSourceService, MusicHomeRecommendationService,
             let value = pair[pair.index(after: separator)...]
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             guard !name.isEmpty else { continue }
-            changed = true
             if value.isEmpty || value == "\"\"" {
-                cookieJar.removeValue(forKey: name)
-            } else {
+                if cookieJar.removeValue(forKey: name) != nil { changed = true }
+            } else if cookieJar[name] != value {
                 cookieJar[name] = value
+                changed = true
             }
         }
-        if changed { try await persistCookieJar() }
+        if changed { needsCookiePersistence = true }
+        if needsCookiePersistence { try await persistCookieJar() }
     }
 
     private func loadStoredSessionIfNeeded() async throws {
@@ -1910,6 +2031,7 @@ actor NeteaseMusicService: MusicSourceService, MusicHomeRecommendationService,
             try Task.checkCancellation()
             if revision == sessionRevision, !didLoadStoredSession {
                 cookieJar = storedSession
+                needsCookiePersistence = false
                 didLoadStoredSession = true
                 sessionLoadTask = nil
                 if !hasAuthenticatedSession, !storedSession.isEmpty {
@@ -1942,19 +2064,25 @@ actor NeteaseMusicService: MusicSourceService, MusicHomeRecommendationService,
     }
 
     private func persistCookieJar() async throws {
+        let snapshot = cookieJar
+        let revision = sessionRevision
         do {
             // Anonymous API cookies are useful for the current process but do
             // not represent an account and must never become stored login data.
-            if !hasAuthenticatedSession {
-                _ = try await KeychainSessionStore.shared.delete(
-                    for: .netease, mutationRevision: UInt64(sessionRevision)
+            let accepted: Bool
+            if snapshot["MUSIC_U"]?.isEmpty != false {
+                accepted = try await KeychainSessionStore.shared.delete(
+                    for: .netease, mutationRevision: UInt64(revision)
                 )
             } else {
-                _ = try await KeychainSessionStore.shared.save(
-                    cookieJar, for: .netease, mutationRevision: UInt64(sessionRevision)
+                accepted = try await KeychainSessionStore.shared.save(
+                    snapshot, for: .netease, mutationRevision: UInt64(revision)
                 )
             }
+            guard accepted else { throw CancellationError() }
+            if sessionRevision == revision, cookieJar == snapshot { needsCookiePersistence = false }
         } catch {
+            if error is CancellationError { throw CancellationError() }
             throw MusicServiceError.requestFailed("无法安全保存网易云登录信息：\(error.localizedDescription)")
         }
     }
@@ -2505,7 +2633,7 @@ nonisolated private struct NeteaseLyricValue: Decodable {
 }
 
 nonisolated private struct NeteaseAccountPlaylistsResponse: Decodable {
-    let playlist: [NeteaseAccountPlaylist]?
+    let playlist: [NeteaseAccountPlaylist]
 }
 
 nonisolated private struct NeteaseAccountPlaylist: Decodable {

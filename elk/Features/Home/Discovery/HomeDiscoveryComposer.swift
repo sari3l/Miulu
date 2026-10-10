@@ -10,7 +10,7 @@ enum HomeDiscoveryComposer {
     private static let visibleSources: [CatalogSource] = [.netease, .qq, .joox, .mock]
 
     static func featuredRecommendations(
-        playlists: [Playlist],
+        playlists: [LibraryPlaylistValue],
         recentTracks: [Track],
         albums: [Album],
         tracks: [Track],
@@ -25,10 +25,7 @@ enum HomeDiscoveryComposer {
         let syncedPlaylistKeys = Set(
             playlists
                 .filter { $0.ownership == .account }
-                .compactMap {
-                    HomeFeaturedRecommendation(item: HomeDiscoveryItem(playlist: $0))
-                        .catalogDeduplicationKey
-                }
+                .compactMap { HomeFeaturedRecommendation.playlistDeduplicationKey($0) }
         )
 
         var queuedTrackKeys = Set<String>()
@@ -105,7 +102,7 @@ enum HomeDiscoveryComposer {
     }
 
     private static func localFeaturedRecommendations(
-        playlists: [Playlist],
+        playlists: [LibraryPlaylistValue],
         recentTracks: [Track],
         albums: [Album],
         tracks: [Track]
@@ -183,7 +180,7 @@ enum HomeDiscoveryComposer {
     }
 
     static func musicServiceCollections(
-        playlists: [Playlist],
+        playlists: [LibraryPlaylistValue],
         recentTracks: [Track],
         albums: [Album],
         tracks: [Track]
@@ -221,11 +218,11 @@ enum HomeDiscoveryComposer {
         }
     }
 
-    private static func isDiscoverable(_ playlist: Playlist) -> Bool {
+    private static func isDiscoverable(_ playlist: LibraryPlaylistValue) -> Bool {
         !playlist.isSystemCollection && playlist.kind != .radio
     }
 
-    private static func playlistRecency(_ lhs: Playlist, _ rhs: Playlist) -> Bool {
+    private static func playlistRecency(_ lhs: LibraryPlaylistValue, _ rhs: LibraryPlaylistValue) -> Bool {
         let lhsDate = lhs.lastSyncedAt ?? lhs.createdAt
         let rhsDate = rhs.lastSyncedAt ?? rhs.createdAt
         if lhsDate != rhsDate { return lhsDate > rhsDate }
@@ -267,7 +264,7 @@ nonisolated struct HomeSourceDiagnostic: Hashable, Sendable {
 
     @MainActor
     static func make(
-        playlists: [Playlist],
+        playlists: [LibraryPlaylistValue],
         tracks: [Track],
         albums: [Album]
     ) -> [HomeSourceDiagnostic] {

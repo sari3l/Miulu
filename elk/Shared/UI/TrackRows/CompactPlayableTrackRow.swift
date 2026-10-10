@@ -113,7 +113,20 @@ struct CompactPlayableTrackRow<AddControl: View, ActionsControl: View>: View {
         )
     }
 
+    @ViewBuilder
     private var artworkControl: some View {
+#if os(iOS)
+        IOSNowPlayingArtworkButton(title: name, isCurrent: isCurrent, play: play) {
+            ArtworkView(seed: artworkSeed, url: artworkURL, cornerRadius: 5,
+                        showsNote: false, targetSize: 52)
+                .frame(width: 52, height: 52)
+        }
+#else
+        legacyArtworkControl
+#endif
+    }
+
+    private var legacyArtworkControl: some View {
         ArtworkView(
             seed: artworkSeed,
             url: artworkURL,

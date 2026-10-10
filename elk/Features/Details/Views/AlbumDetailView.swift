@@ -3,23 +3,33 @@ import SwiftData
 
 struct AlbumDetailView: View {
     let localID: UUID
-    @Query private var albums: [LocalAlbumRecord]
+    @LibraryRead private var libraryRead: LibraryReadSnapshot
+    @Environment(\.modelContext) private var readContext
+    private var albums: [LibraryAlbumValue] {
+        libraryRead.resolve(.album, id: localID).flatMap { libraryRead.albumsByID[$0] }.map { [$0] } ?? []
+    }
+    @State private var presentation = LocalLibraryDetailPresentation()
 
     init(localID: UUID) {
         self.localID = localID
-        let id = localID
-        _albums = Query(filter: #Predicate<LocalAlbumRecord> { $0.localID == id })
     }
 
     var body: some View {
-        if let album = albums.first?.projection(includeTracks: true) {
-            LocalAlbumDetailContent(
-                album: album, title: album.name, artistName: album.artistName,
-                artworkURL: album.pictureID, seed: albumArtworkSeed(album),
-                tracks: album.orderedTracks
-            )
-        } else {
-            ContentUnavailableView("找不到专辑", systemImage: "square.stack")
+        Group {
+            if let album = presentation.album, album.localID == albums.first?.localID {
+                LocalAlbumDetailContent(
+                    album: album, title: album.name, artistName: album.artistName,
+                    artworkURL: album.pictureID, seed: albumArtworkSeed(album),
+                    tracks: presentation.tracks, snapshotID: presentation.snapshotID
+                )
+            } else if albums.isEmpty {
+                ContentUnavailableView("找不到专辑", systemImage: "square.stack")
+            } else {
+                ProgressView("正在载入专辑…")
+            }
+        }
+        .task(id: albums.first.map { presentation.key(albumID: $0.localID, context: readContext) }) {
+            if let record = albums.first { await presentation.load(albumID: record.localID, context: readContext) }
         }
     }
 }
@@ -31,11 +41,13 @@ struct LocalAlbumDetailContent: View {
     let artworkURL: String?
     let seed: String
     let tracks: [Track]
-    var fallbackFavoriteRecord: LocalAlbumRecord? = nil
+    let snapshotID: UUID
+    var fallbackFavoriteRecord: LibraryAlbumValue? = nil
     var fullAlbums: [MusicAlbumSnapshot] = []
     @Environment(PlayerController.self) private var player
     @Environment(\.modelContext) private var modelContext
     @State private var detailHeaderHeight: CGFloat = 0
+    @State private var derived = LocalTrackDerivedPresentation()
 
     var body: some View {
         let layout = PlaylistTrackLayout(content: .album)
@@ -66,7 +78,7 @@ struct LocalAlbumDetailContent: View {
             }
 #endif
 
-            ForEach(Array(tracks.enumerated()), id: \.element.localID) { index, track in
+            ForEach(tracks.enumerated(), id: \.element.localID) { index, track in
                 TrackRow(
                     track: track,
                     index: index + 1,
@@ -91,9 +103,7 @@ struct LocalAlbumDetailContent: View {
             if !tracks.isEmpty {
                 TrackCollectionSummary(
                     trackCount: tracks.count,
-                    totalDuration: tracks.reduce(0) {
-                        $0 + max(0, $1.duration)
-                    }
+                    totalDuration: derived.isCurrent(snapshotID: snapshotID, context: modelContext) ? derived.totalDuration : 0
                 )
                 .listRowInsets(EdgeInsets())
                 .listRowSeparator(.hidden)
@@ -109,11 +119,14 @@ struct LocalAlbumDetailContent: View {
             }
 
             RelatedArtistsSection(
-                artists: RelatedArtistItem.localArtists(in: tracks)
+                artists: derived.isCurrent(snapshotID: snapshotID, context: modelContext) ? derived.artists : []
             )
             .listRowInsets(EdgeInsets())
             .listRowSeparator(.hidden)
             .listRowBackground(RelatedArtistsSection.backgroundColor)
+        }
+        .task(id: derived.key(snapshotID: snapshotID, context: modelContext)) {
+            await derived.load(tracks, snapshotID: snapshotID, context: modelContext)
         }
         .listStyle(.plain)
         .contentMargins(.horizontal, 0, for: .scrollContent)
@@ -137,9 +150,9 @@ struct LocalAlbumDetailContent: View {
 #endif
             ToolbarSpacer(.flexible, placement: .primaryAction)
             ToolbarItem(placement: .primaryAction) {
-                if let fallbackFavoriteRecord {
+                if let fallbackFavoriteRecord = fallbackFavoriteRecord ?? album?.displayValue {
                     LibraryFavoriteButton(
-                        isFavorite: Binding(get: { fallbackFavoriteRecord.isFavorite }, set: { fallbackFavoriteRecord.isFavorite = $0 }),
+                        target: .album(fallbackFavoriteRecord.localID), isFavorite: fallbackFavoriteRecord.isFavorite,
                         name: title, usesToolbarStyle: true
                     )
                 } else if let album {

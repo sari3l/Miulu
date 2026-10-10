@@ -2,7 +2,7 @@ import SwiftUI
 import SwiftData
 
 struct CreateLocalPlaylistSheet: View {
-    var onCreated: (Playlist) -> Void = { _ in }
+    var onCreated: (LibraryPlaylistValue) -> Void = { _ in }
 
     @Environment(LibraryCollectionStore.self) private var library
     @Environment(\.modelContext) private var modelContext
@@ -11,6 +11,8 @@ struct CreateLocalPlaylistSheet: View {
     @State private var descriptionText = ""
     @State private var errorMessage = ""
     @State private var isShowingError = false
+    @State private var isSaving = false
+    @State private var operation: Task<Void, Never>?
 
     var body: some View {
         NavigationStack {
@@ -23,6 +25,7 @@ struct CreateLocalPlaylistSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") {
+                        operation?.cancel()
                         dismiss()
                     }
                 }
@@ -30,13 +33,15 @@ struct CreateLocalPlaylistSheet: View {
                     Button("创建") {
                         create()
                     }
-                    .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(isSaving || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
         }
 #if os(macOS)
         .frame(width: 420, height: 220)
 #endif
+        .onDisappear { operation?.cancel() }
+        .onChange(of: ObjectIdentifier(modelContext)) { operation?.cancel() }
         .alert("无法创建播放列表", isPresented: $isShowingError) {
             Button("好", role: .cancel) {}
         } message: {
@@ -45,23 +50,36 @@ struct CreateLocalPlaylistSheet: View {
     }
 
     private func create() {
-        do {
-            let playlist = try library.createLocalPlaylist(
-                name: name,
-                description: descriptionText,
-                in: modelContext
-            )
-            onCreated(playlist)
-            dismiss()
-        } catch {
-            errorMessage = error.localizedDescription
-            isShowingError = true
+        guard !isSaving else { return }
+        let requestedName = name, requestedDescription = descriptionText
+        isSaving = true
+        operation = Task { @MainActor in
+            defer { isSaving = false }
+            do {
+                let playlist = try await library.createLocalPlaylist(
+                    name: requestedName, description: requestedDescription, in: modelContext
+                )
+                try Task.checkCancellation()
+                onCreated(playlist)
+                dismiss()
+            } catch is CancellationError { return }
+            catch {
+                guard !Task.isCancelled else { return }
+                errorMessage = error.localizedDescription
+                isShowingError = true
+            }
         }
     }
+
 }
 
 struct EditLocalPlaylistSheet: View {
-    let playlist: Playlist
+    let playlist: LibraryPlaylistValue
+    @LibraryRead private var libraryRead: LibraryReadSnapshot
+    @State private var hasLoadedDraft = false
+    private var currentTarget: LibraryPlaylistValue? {
+        libraryRead.resolve(.playlist, id: playlist.localID).flatMap { libraryRead.playlistsByID[$0] }
+    }
 
     @Environment(LibraryCollectionStore.self) private var library
     @Environment(\.modelContext) private var modelContext
@@ -70,10 +88,16 @@ struct EditLocalPlaylistSheet: View {
     @State private var descriptionText = ""
     @State private var errorMessage = ""
     @State private var isShowingError = false
+    @State private var isSaving = false
+    @State private var operation: Task<Void, Never>?
 
     var body: some View {
         NavigationStack {
             Form {
+                if currentTarget == nil {
+                    Text("此播放列表已删除。你的编辑内容仍保留，但无法存储到原播放列表。")
+                        .foregroundStyle(.secondary)
+                }
                 TextField("名称", text: $name)
                 TextField("描述（可选）", text: $descriptionText, axis: .vertical)
                     .lineLimit(2...4)
@@ -82,6 +106,7 @@ struct EditLocalPlaylistSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") {
+                        operation?.cancel()
                         dismiss()
                     }
                 }
@@ -89,17 +114,22 @@ struct EditLocalPlaylistSheet: View {
                     Button("存储") {
                         save()
                     }
-                    .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(isSaving || currentTarget == nil || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
         }
-        .task(id: playlist.localID) {
+        .task {
+            guard !hasLoadedDraft else { return }
+            hasLoadedDraft = true
             name = playlist.name
             descriptionText = playlist.descriptionText
         }
 #if os(macOS)
         .frame(width: 420, height: 220)
 #endif
+        .onDisappear { operation?.cancel() }
+        .onChange(of: ObjectIdentifier(modelContext)) { operation?.cancel() }
+        .onChange(of: playlist.localID) { operation?.cancel() }
         .alert("无法编辑播放列表", isPresented: $isShowingError) {
             Button("好", role: .cancel) {}
         } message: {
@@ -108,18 +138,23 @@ struct EditLocalPlaylistSheet: View {
     }
 
     private func save() {
-        do {
-            try library.updateLocalPlaylist(
-                playlist,
-                name: name,
-                description: descriptionText,
-                in: modelContext
-            )
-            dismiss()
-        } catch {
-            modelContext.rollback()
-            errorMessage = error.localizedDescription
-            isShowingError = true
+        guard !isSaving, let target = currentTarget else { return }
+        let requestedName = name, requestedDescription = descriptionText
+        isSaving = true
+        operation = Task { @MainActor in
+            defer { isSaving = false }
+            do {
+                try await library.updateLocalPlaylist(
+                    target, name: requestedName, description: requestedDescription, in: modelContext
+                )
+                try Task.checkCancellation()
+                dismiss()
+            } catch is CancellationError { return }
+            catch {
+                guard !Task.isCancelled else { return }
+                errorMessage = error.localizedDescription
+                isShowingError = true
+            }
         }
     }
 }

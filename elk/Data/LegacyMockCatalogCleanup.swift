@@ -1,65 +1,68 @@
 import Foundation
 import SwiftData
 
-@MainActor
-enum LegacyMockCatalogCleanup {
-    static func run(in context: ModelContext) throws {
-        do {
-            let mockSource = CatalogSource.mock.rawValue
-            let playlists = try context.fetch(
-                FetchDescriptor<Playlist>(
-                    predicate: #Predicate { $0.sourceRaw == mockSource }
-                ))
-            let tracks = try context.fetch(
-                FetchDescriptor<Track>(
-                    predicate: #Predicate { $0.sourceRaw == mockSource }
-                ))
-            let albums = try context.fetch(
-                FetchDescriptor<Album>(
-                    predicate: #Predicate { $0.sourceRaw == mockSource }
-                ))
-            let artists = try context.fetch(
-                FetchDescriptor<Artist>(
-                    predicate: #Predicate { $0.sourceRaw == mockSource }
-                ))
-            let genres = try context.fetch(FetchDescriptor<Genre>())
-
-            let legacyTracks = tracks.filter(isLegacyTrack)
-            let legacyTrackIDs = Set(legacyTracks.map(\.localID))
-            let legacyPlaylists = playlists.filter {
-                isLegacyPlaylist($0, legacyTrackIDs: legacyTrackIDs)
-            }
-            let legacyAlbums = albums.filter {
-                isLegacyAlbum($0)
-                    && $0.tracks.allSatisfy { legacyTrackIDs.contains($0.localID) }
-            }
-            let legacyAlbumIDs = Set(legacyAlbums.map(\.localID))
-            let legacyArtists = artists.filter {
-                isLegacyArtist($0)
-                    && $0.tracks.allSatisfy { legacyTrackIDs.contains($0.localID) }
-                    && $0.albums.allSatisfy { legacyAlbumIDs.contains($0.localID) }
-            }
-            let legacyGenres = genres.filter(isLegacyGenre)
-            let didChange =
-                !legacyPlaylists.isEmpty
-                || !legacyTracks.isEmpty
-                || !legacyAlbums.isEmpty
-                || !legacyArtists.isEmpty
-                || !legacyGenres.isEmpty
-
-            guard didChange else { return }
-
-            // Delete relationship owners before their referenced catalog objects.
-            legacyPlaylists.forEach(context.delete)
-            legacyTracks.forEach(context.delete)
-            legacyAlbums.forEach(context.delete)
-            legacyArtists.forEach(context.delete)
-            legacyGenres.forEach(context.delete)
-            try context.save()
-        } catch {
-            context.rollback()
-            throw error
+nonisolated enum LegacyMockCatalogCleanup {
+    @MainActor
+    static func run(in context: ModelContext) async throws {
+        try await LibraryPersistence.write(in: context) {
+            try runWithExclusiveAccess(in: context, saveChanges: false)
         }
+    }
+
+    /// The caller owns the database write lease and this context's executor.
+    /// Startup uses its private context and commits the entire migration once.
+    static func runWithExclusiveAccess(in context: ModelContext, saveChanges: Bool = true) throws {
+        let mockSource = CatalogSource.mock.rawValue
+        let playlists = try context.fetch(
+            FetchDescriptor<Playlist>(
+                predicate: #Predicate { $0.sourceRaw == mockSource }
+            ))
+        let tracks = try context.fetch(
+            FetchDescriptor<Track>(
+                predicate: #Predicate { $0.sourceRaw == mockSource }
+            ))
+        let albums = try context.fetch(
+            FetchDescriptor<Album>(
+                predicate: #Predicate { $0.sourceRaw == mockSource }
+            ))
+        let artists = try context.fetch(
+            FetchDescriptor<Artist>(
+                predicate: #Predicate { $0.sourceRaw == mockSource }
+            ))
+        let genres = try context.fetch(FetchDescriptor<Genre>())
+
+        let legacyTracks = tracks.filter(isLegacyTrack)
+        let legacyTrackIDs = Set(legacyTracks.map(\.localID))
+        let legacyPlaylists = playlists.filter {
+            isLegacyPlaylist($0, legacyTrackIDs: legacyTrackIDs)
+        }
+        let legacyAlbums = albums.filter {
+            isLegacyAlbum($0)
+                && $0.tracks.allSatisfy { legacyTrackIDs.contains($0.localID) }
+        }
+        let legacyAlbumIDs = Set(legacyAlbums.map(\.localID))
+        let legacyArtists = artists.filter {
+            isLegacyArtist($0)
+                && $0.tracks.allSatisfy { legacyTrackIDs.contains($0.localID) }
+                && $0.albums.allSatisfy { legacyAlbumIDs.contains($0.localID) }
+        }
+        let legacyGenres = genres.filter(isLegacyGenre)
+        let didChange =
+            !legacyPlaylists.isEmpty
+            || !legacyTracks.isEmpty
+            || !legacyAlbums.isEmpty
+            || !legacyArtists.isEmpty
+            || !legacyGenres.isEmpty
+
+        guard didChange else { return }
+
+        // Delete relationship owners before their referenced catalog objects.
+        legacyPlaylists.forEach(context.delete)
+        legacyTracks.forEach(context.delete)
+        legacyAlbums.forEach(context.delete)
+        legacyArtists.forEach(context.delete)
+        legacyGenres.forEach(context.delete)
+        if saveChanges { try context.save() }
     }
 
     private static func isLegacyPlaylist(

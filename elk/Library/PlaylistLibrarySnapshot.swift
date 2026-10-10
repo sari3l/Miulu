@@ -2,92 +2,29 @@ import Foundation
 import Observation
 import SwiftData
 
-/// Membership comes from saved playlists, never from cached catalog models.
+/// Compatibility display snapshot. All source membership comes from immutable DTOs.
 struct PlaylistLibrarySnapshot {
-    let tracks: [Track]
-    let addedDates: [String: Date]
-    let albums: [LibraryAlbumGroup]
-    let artists: [LibraryArtistGroup]
-    let recentlyAddedTracks: [Track]
-    let recentlyAddedAlbums: [LibraryAlbumGroup]
+    var tracks: [Track] = []
+    var addedDates: [String: Date] = [:]
+    var albums: [LibraryAlbumGroup] = []
+    var artists: [LibraryArtistGroup] = []
+    var recentlyAddedTracks: [Track] = []
+    var recentlyAddedAlbums: [LibraryAlbumGroup] = []
 
-    init(entries: [PlaylistEntry]) {
-        // Prefer the release's source policy among saved variants, retaining
-        // the earliest entry as the tie-breaker within a source.
-        var unique: [String: (track: Track, date: Date, entryID: UUID)] = [:]
-        var dates: [String: Date] = [:]
-        for entry in entries {
-            guard let playlist = entry.playlist,
-                  playlist.kind == .playlist || playlist.kind == .favorites,
-                  let track = entry.resolvedTrack else { continue }
-            let identity = track.libraryIdentity
-            let date = entry.addedAt
-            let entryID = entry.localID
-            if let previous = unique[identity] {
-                let priority = CatalogSourcePriority.weight(track.source)
-                let previousPriority = CatalogSourcePriority.weight(previous.track.source)
-                if priority > previousPriority || (priority == previousPriority &&
-                    (date < previous.date || (date == previous.date && entryID.uuidString < previous.entryID.uuidString))) {
-                    unique[identity] = (track, date, entryID)
-                }
-            } else {
-                unique[identity] = (track, date, entryID)
-            }
-            dates[identity] = max(dates[identity] ?? .distantPast, date)
-        }
-        // Read SwiftData properties once, never from the sorting comparator.
-        let rows = unique.map { identity, value in
-            (track: value.track, name: value.track.name, id: value.track.localID.uuidString,
-             date: dates[identity] ?? .distantPast)
-        }
-        tracks = rows.sorted {
-            let order = $0.name.localizedStandardCompare($1.name)
-            return order == .orderedSame ? $0.id < $1.id : order == .orderedAscending
-        }.map(\.track)
-        addedDates = dates
-        albums = Self.albums(in: tracks)
-        artists = Self.artists(in: tracks)
-        recentlyAddedTracks = rows.sorted {
-            if $0.date != $1.date { return $0.date > $1.date }
-            let order = $0.name.localizedStandardCompare($1.name)
-            return order == .orderedSame ? $0.id < $1.id : order == .orderedAscending
-        }.map(\.track)
-        let datedAlbums: [(album: LibraryAlbumGroup, date: Date)] = albums.map { album in
-            let date = album.tracks.compactMap { dates[$0.libraryIdentity] }.max() ?? Date.distantPast
-            return (album: album, date: date)
-        }
-        recentlyAddedAlbums = datedAlbums.sorted {
-            $0.date == $1.date ? $0.album.id < $1.album.id : $0.date > $1.date
-        }.map(\.album)
-    }
-
-    static func albums(in tracks: [Track]) -> [LibraryAlbumGroup] {
-        Dictionary(grouping: tracks, by: { LibraryAlbumGroup.key($0) }).map { id, tracks in
+    /// Display-only compatibility utility; persistent inputs are never accepted.
+    @MainActor static func albums(in tracks: [Track]) -> [LibraryAlbumGroup] {
+        var groups: [String: [Track]] = [:]
+        for track in tracks { groups[LibraryAlbumGroup.key(track), default: []].append(track) }
+        return groups.map { id, tracks in
             LibraryAlbumGroup(id: id, tracks: tracks.sorted {
                 if $0.discNumber != $1.discNumber { return $0.discNumber < $1.discNumber }
                 if $0.trackNumber != $1.trackNumber { return $0.trackNumber < $1.trackNumber }
                 return $0.name.localizedStandardCompare($1.name) == .orderedAscending
             })
-        }.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
-    }
-
-    private static func artists(in tracks: [Track]) -> [LibraryArtistGroup] {
-        var groups: [String: LibraryArtistGroup] = [:]
-        var seenTracks: [String: Set<String>] = [:]
-        for track in tracks {
-            let credits: [(String, String, String?)] = track.artists.isEmpty
-                ? track.artistNames.map { ("\(track.sourceRaw):name:\($0)", $0, nil) }
-                : track.artists.map { ($0.identityRecord?.localID.uuidString ?? "\($0.sourceRaw):\($0.providerID)", $0.name, $0.artworkURL) }
-            for (id, name, artwork) in credits {
-                if groups[id] == nil {
-                    groups[id] = LibraryArtistGroup(id: id, name: MusicDisplayText.simplified(name), sourceArtworkURL: artwork, record: track.artists.first { ($0.identityRecord?.localID.uuidString ?? "\($0.sourceRaw):\($0.providerID)") == id }?.identityRecord, tracks: [])
-                }
-                if seenTracks[id, default: []].insert(track.sourceIdentity).inserted {
-                    groups[id]?.tracks.append(track)
-                }
-            }
+        }.sorted {
+            let order = $0.title.localizedStandardCompare($1.title)
+            return order == .orderedSame ? $0.id < $1.id : order == .orderedAscending
         }
-        return groups.values.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 }
 
@@ -95,7 +32,7 @@ struct LibraryArtistGroup: Identifiable {
     let id: String
     let name: String
     let sourceArtworkURL: String?
-    let record: LocalArtistRecord?
+    let record: LibraryArtistValue?
     var artworkURL: String? { record?.artworkURL ?? sourceArtworkURL }
     var tracks: [Track]
 }
@@ -106,21 +43,22 @@ struct LibraryAlbumGroup: Identifiable {
     var album: Album? { tracks.first?.album }
     var title: String { album?.name ?? tracks.first?.albumName.nonempty ?? "未知专辑" }
     var artistName: String { MusicDisplayText.simplified(album?.artistName ?? tracks.first?.artistName ?? "未知艺人") }
-    var artworkURL: String? { album?.identityRecord?.artworkURL ?? album?.pictureID ?? tracks.first?.coverURL }
+    var artworkURL: String? { album?.displayValue?.artworkURL ?? album?.pictureID ?? tracks.first?.coverURL }
     var details: String { [album?.genreName ?? "", album?.yearText ?? ""].filter { !$0.isEmpty }.joined(separator: " · ") }
 
     static func key(_ track: Track) -> String {
-        if let local = track.album?.identityRecord { return local.localID.uuidString }
-        if let album = track.album { return "\(album.sourceRaw):album:\(album.providerID)" }
-        if let id = track.albumID, !id.hasPrefix("display:") { return "\(track.sourceRaw):album:\(id)" }
-        return "\(track.sourceRaw):album-name:\(track.albumName):\(track.artistName)"
+        if let value = track.displayValue {
+            return value.albumID?.uuidString
+                ?? "\(track.sourceRaw):album-name:\(value.albumName):\(track.artistName)"
+        }
+        return LibraryIdentityKey.albumGroupKey(track)
     }
 
-    var fullAlbums: [MusicAlbumSnapshot] {
-        if let record = album?.entityRecord {
+    @MainActor var fullAlbums: [MusicAlbumSnapshot] {
+        if let record = album?.displayValue {
             return record.providerIDs.map { id in
                 MusicAlbumSnapshot(source: id.source, providerID: id.providerID, title: record.title,
-                                   artworkURL: record.artworkURL, releaseDate: record.releaseDate)
+                    artworkURL: record.artworkURL, releaseDate: record.releaseDate)
             }
         }
         var seen = Set<CatalogEntityID>()
@@ -155,58 +93,213 @@ func libraryTrackMatches(_ track: Track, query: String) -> Bool {
 
 extension Track {
     var libraryPlayCount: Int {
+        if let value = displayValue { return value.playCount }
         if let record = identityRecord, !record.title.isEmpty { return record.playCount }
         return (identityRecord?.variants ?? [self]).reduce(0) { $0 + $1.playCount }
     }
-    var libraryIdentity: String { identityRecord?.localID.uuidString ?? sourceIdentity }
-    var playbackVariants: [Track] {
+    var libraryIdentity: String { displayValue?.localID.uuidString ?? identityRecord?.localID.uuidString ?? sourceIdentity }
+    @MainActor var playbackVariants: [Track] {
+        if let value = displayValue {
+            let snapshot = LibraryReadSnapshot(tracks: [value], albums: [album?.displayValue].compactMap { $0 },
+                artists: artists.compactMap(\.displayValue))
+            return value.providerReferences.map { value.projection(in: snapshot, reference: $0) }
+        }
         if let record = entityRecord { return record.providerReferences.map { record.projection(reference: $0) } }
         return CatalogSourcePriority.ordered(localRecord?.variants ?? [self], by: \.source)
     }
 }
 
-/// Shared across library pages, scoped to one ModelContext. Entry membership is
-/// checked separately because inserting/deleting an entry isn't a property edit.
-@MainActor
-@Observable
+/// Legacy callers can request the same DTO-backed index without owning models.
+@MainActor @Observable
 final class PlaylistLibraryCache {
-    private var revision: UInt64 = 0
-    @ObservationIgnored private var cached: PlaylistLibrarySnapshot?
-    @ObservationIgnored private var entryIDs = Set<PersistentIdentifier>()
-    @ObservationIgnored private weak var context: ModelContext?
-    @ObservationIgnored private var invalidation = LibrarySnapshotInvalidation()
-    @ObservationIgnored private(set) var buildCount = 0
+    private let browse = LibraryBrowseCache()
+    private(set) var buildCount = 0
+    var isInvalidated: Bool { browse.index == nil }
+    func invalidateAfterExternalCommit() { browse.invalidateAfterExternalCommit() }
 
-    func snapshot(entries: [PlaylistEntry], context: ModelContext) -> PlaylistLibrarySnapshot {
-        _ = revision
-        let ids = Set(entries.map(\.persistentModelID))
-        if self.context === context, ids == entryIDs, !invalidation.isInvalid, let cached {
-            return cached
-        }
-        let token = LibrarySnapshotInvalidation()
-        let snapshot = withObservationTracking {
-            PlaylistLibrarySnapshot(entries: entries)
-        } onChange: { [weak self] in
-            // Invalidate synchronously, so reads immediately after a mutation
-            // cannot reuse stale data. Notify views after the model setter ends.
-            token.invalidate()
-            Task { @MainActor [weak self] in
-                self?.revision &+= 1
+    func snapshot(context: ModelContext) async -> PlaylistLibrarySnapshot? {
+        guard await browse.load(in: context), let index = browse.index else { return nil }
+        let version = browse.version
+        let worker = Task.detached(priority: .userInitiated) {
+            let request = LibraryBrowseRequest(kind: .songs, field: "added", descending: true)
+            let recentTracks = try index.select(request).tracks
+            let recentAlbums = index.albumIDs.sorted {
+                let lhs = index.albumTracks[$0, default: []].compactMap { index.tracks[$0]?.addedAt }.max() ?? .distantPast
+                let rhs = index.albumTracks[$1, default: []].compactMap { index.tracks[$0]?.addedAt }.max() ?? .distantPast
+                return lhs == rhs ? $0 < $1 : lhs > rhs
             }
+            return (recentTracks, recentAlbums)
         }
-        self.context = context
-        entryIDs = ids
-        invalidation = token
-        cached = snapshot
-        buildCount += 1
-        return snapshot
+        do {
+            let (recentTracks, recentAlbums) = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
+            var result = PlaylistLibrarySnapshot(), albums: [String: LibraryAlbumGroup] = [:]
+            var budget = LibraryBrowseBudget()
+            for id in index.trackIDs {
+                if let track = browse.tracks[id] { result.tracks.append(track) }
+                result.addedDates[id] = index.tracks[id]?.addedAt
+                try await budget.checkpoint()
+            }
+            for id in index.albumIDs {
+                var tracks: [Track] = []
+                for trackID in index.albumTracks[id, default: []] {
+                    if let track = browse.tracks[trackID] { tracks.append(track) }
+                    try await budget.checkpoint()
+                }
+                let group = LibraryAlbumGroup(id: id, tracks: tracks)
+                albums[id] = group; result.albums.append(group)
+            }
+            for id in index.artistIDs {
+                guard let value = index.artists[id] else { continue }
+                var tracks: [Track] = []
+                for trackID in index.artistTracks[id, default: []] {
+                    if let track = browse.tracks[trackID] { tracks.append(track) }
+                    try await budget.checkpoint()
+                }
+                result.artists.append(.init(id: id, name: value.name, sourceArtworkURL: value.artwork,
+                    record: browse.artistRecords[id], tracks: tracks))
+            }
+            for id in recentTracks {
+                if let track = browse.tracks[id] { result.recentlyAddedTracks.append(track) }
+                try await budget.checkpoint()
+            }
+            result.recentlyAddedAlbums = recentAlbums.compactMap { albums[$0] }
+            guard !Task.isCancelled, browse.version == version, browse.isCurrent(in: context) else { return nil }
+            buildCount = browse.buildCount
+            return result
+        } catch { return nil }
     }
+
 }
 
-private nonisolated final class LibrarySnapshotInvalidation: @unchecked Sendable {
-    private let lock = NSLock()
-    private var invalid = false
+/// Pure read-side algorithms shared by Home, browse, cards and CarPlay. Nothing
+/// here reaches a SwiftData context or persistent model relationship.
+nonisolated enum LibraryReadDerivation {
+    struct Selection: Sendable {
+        let entries: [String: LibraryEntryValue]
+        let values: [LibraryBrowseTrackValue]
+    }
 
-    var isInvalid: Bool { lock.withLock { invalid } }
-    func invalidate() { lock.withLock { invalid = true } }
+    static func preferredEntries(_ snapshot: LibraryReadSnapshot, favoritesOnly: Bool = false) throws
+        -> (entries: [String: LibraryEntryValue], dates: [String: Date]) {
+        var selected: [String: LibraryEntryValue] = [:]
+        var dates: [String: Date] = [:]
+        var priorities: [String: Int] = [:]
+        for (offset, entry) in snapshot.entries.enumerated() {
+            if offset.isMultiple(of: 64) { try Task.checkCancellation() }
+            guard let playlistID = entry.playlistID, let playlist = snapshot.playlistsByID[playlistID],
+                  favoritesOnly ? playlist.kind == .favorites : (playlist.kind == .playlist || playlist.kind == .favorites),
+                  let rawID = entry.recordingID, let recordingID = snapshot.resolve(.track, id: rawID),
+                  let track = snapshot.tracksByID[recordingID] else { continue }
+            let id = recordingID.uuidString
+            let priority = CatalogSourcePriority.weight((entry.providerReference ?? track.providerReferences.first)?.id.source ?? .mock)
+            dates[id] = max(dates[id] ?? .distantPast, entry.addedAt)
+            if let old = selected[id], let oldPriority = priorities[id],
+               oldPriority > priority || (oldPriority == priority &&
+                (old.addedAt < entry.addedAt || (old.addedAt == entry.addedAt && old.localID.uuidString < entry.localID.uuidString))) { continue }
+            selected[id] = entry; priorities[id] = priority
+        }
+        return (selected, dates)
+    }
+
+    static func library(_ snapshot: LibraryReadSnapshot, favoritesOnly: Bool = false) throws -> Selection {
+        let (selected, dates) = try preferredEntries(snapshot, favoritesOnly: favoritesOnly)
+        let fallbackAlbums = Dictionary(snapshot.albums.filter { $0.matchKey.hasPrefix("library-group:") }
+            .map { (String($0.matchKey.dropFirst("library-group:".count)), $0) }, uniquingKeysWith: { first, _ in first })
+        var values: [LibraryBrowseTrackValue] = []
+        for (id, entry) in selected {
+            try Task.checkCancellation()
+            guard let rawID = entry.recordingID, let recordingID = snapshot.resolve(.track, id: rawID),
+                  let track = snapshot.tracksByID[recordingID] else { continue }
+            values.append(browseValue(track, reference: entry.providerReference, addedAt: dates[id] ?? .distantPast, in: snapshot, fallbackAlbums: fallbackAlbums))
+        }
+        return Selection(entries: selected, values: values)
+    }
+
+    static func artistName(_ track: LibraryTrackValue, in snapshot: LibraryReadSnapshot) -> String {
+        let names = track.artistNames.isEmpty ? track.artistIDs.compactMap { snapshot.artistsByID[$0]?.name } : track.artistNames
+        if !names.isEmpty { return names.joined(separator: " / ") }
+        return track.albumID.flatMap { snapshot.albumsByID[$0]?.artistID }
+            .flatMap { snapshot.artistsByID[$0]?.name } ?? "未知艺人"
+    }
+
+    static func artist(_ value: LibraryArtistValue, source: CatalogSource? = nil) -> MusicArtistSnapshot {
+        let endpoint = value.providerIDs.first { $0.source == source } ?? value.providerIDs.first
+        var result = MusicArtistSnapshot(source: endpoint?.source ?? .mock, providerID: endpoint?.providerID ?? "display:\(value.localID)",
+            name: value.name, artworkURL: value.artworkURL)
+        result.alternateIDs = value.providerIDs.filter { $0 != result.id }
+        return result
+    }
+
+    static func musicTrack(_ value: LibraryTrackValue, reference: CatalogTrackReference? = nil,
+                           in snapshot: LibraryReadSnapshot) -> MusicTrackSnapshot {
+        value.catalogSnapshot(reference: reference,
+            artists: value.artistIDs.compactMap { snapshot.artistsByID[$0] },
+            album: value.albumID.flatMap { snapshot.albumsByID[$0] })
+    }
+
+    static func duration(_ track: LibraryTrackValue) -> Double {
+        if track.duration.isFinite, track.duration > 0 { return track.duration }
+        return track.providerReferences.first { $0.duration.isFinite && $0.duration > 0 }?.duration ?? 0
+    }
+
+    static func browseValue(_ track: LibraryTrackValue, reference: CatalogTrackReference?, addedAt: Date,
+                            in snapshot: LibraryReadSnapshot,
+                            fallbackAlbums: [String: LibraryAlbumValue] = [:]) -> LibraryBrowseTrackValue {
+        let endpoint = reference ?? track.providerReferences.first
+        let source = endpoint?.id.source ?? .mock
+        let artistText = artistName(track, in: snapshot)
+        let album = track.albumID.flatMap { snapshot.albumsByID[$0] }
+        let albumID = album?.localID.uuidString ?? "\(source.rawValue):album-name:\(track.albumName):\(artistText)"
+        let title = album?.title ?? (track.albumName.isEmpty ? "未知专辑" : track.albumName)
+        let albumArtist = album?.artistID.flatMap { snapshot.artistsByID[$0]?.name } ?? artistText
+        let year = album?.releaseDate.map { String(Calendar.current.component(.year, from: $0)) } ?? ""
+        let albumValue = LibraryBrowseAlbumValue(id: albumID, title: title, artist: MusicDisplayText.simplified(albumArtist),
+            artwork: album?.artworkURL ?? track.artworkURL,
+            details: [album?.genreName ?? "", year].filter { !$0.isEmpty }.joined(separator: " · "),
+            releaseDate: album?.releaseDate ?? .distantPast, favorite: (album ?? fallbackAlbums[albumID])?.isFavorite == true,
+            origins: Set([album?.localID].compactMap { $0 }))
+        let artists: [LibraryBrowseArtistValue] = track.artistIDs.isEmpty
+            ? track.artistNames.map { .init(id: "\(source.rawValue):name:\($0)", name: MusicDisplayText.simplified($0), artwork: nil, favorite: false) }
+            : track.artistIDs.compactMap { snapshot.artistsByID[$0] }.map {
+                .init(id: $0.localID.uuidString, name: MusicDisplayText.simplified($0.name), artwork: $0.artworkURL, favorite: $0.isFavorite)
+            }
+        let fullAlbums = album?.providerIDs.map { endpoint in
+            MusicAlbumSnapshot(source: endpoint.source, providerID: endpoint.providerID, title: title,
+                artworkURL: album?.artworkURL ?? track.artworkURL, releaseDate: album?.releaseDate)
+        } ?? []
+        return LibraryBrowseTrackValue(id: track.localID.uuidString, modelID: track.localID,
+            sourceID: "\(source.rawValue):\(endpoint?.playbackID ?? "")", title: track.title, artist: artistText,
+            albumName: track.albumName, genre: track.genreName, duration: duration(track), plays: track.playCount,
+            addedAt: addedAt, favorite: track.isFavorite, disc: track.discNumber, number: track.trackNumber,
+            album: albumValue, artists: artists, fullAlbums: fullAlbums)
+    }
+
+    static func relatedArtists(_ ids: [UUID], in snapshot: LibraryReadSnapshot) -> [RelatedArtistValue] {
+        var recordings: [UUID: Set<UUID>] = [:]
+        var fallback: [String: (artist: MusicArtistSnapshot, recordings: Set<UUID>)] = [:]
+        for rawID in ids {
+            guard !Task.isCancelled else { return [] }
+            guard let id = snapshot.resolve(.track, id: rawID), let track = snapshot.tracksByID[id] else { continue }
+            let artistIDs = track.artistIDs.isEmpty
+                ? track.albumID.flatMap { snapshot.albumsByID[$0]?.artistID }.map { [$0] } ?? [] : track.artistIDs
+            for artistID in artistIDs { recordings[artistID, default: []].insert(id) }
+            if artistIDs.isEmpty {
+                let source = track.providerReferences.first?.id.source ?? .mock
+                for name in track.artistNames where !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    let value = RelatedArtistValue.fallback(name: name, source: source)
+                    let key = RelatedArtistValue.groupingKey(value)
+                    var existing = fallback[key] ?? (value, [])
+                    existing.recordings.insert(id); fallback[key] = existing
+                }
+            }
+        }
+        let canonical: [RelatedArtistValue] = recordings.compactMap { id, tracks in
+            guard let value = snapshot.artistsByID[id] else { return nil }
+            let music = artist(value)
+            return RelatedArtistValue(id: id.uuidString, artist: music, appearanceCount: tracks.count,
+                localArtistID: music.source == .mock ? id : nil)
+        }
+        let names = fallback.map { RelatedArtistValue(id: $0.key, artist: $0.value.artist, appearanceCount: $0.value.recordings.count) }
+        return RelatedArtistValue.sorted(canonical + names)
+    }
 }

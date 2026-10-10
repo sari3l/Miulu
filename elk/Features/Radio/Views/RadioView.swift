@@ -9,7 +9,6 @@ struct RadioView: View {
     @Environment(MusicAccountStore.self) private var accounts
     @Environment(\.modelContext) private var modelContext
     @Environment(RadioContentStore.self) private var content
-    @State private var playbackRequestID: UUID?
 
     var body: some View {
         ScrollView {
@@ -48,51 +47,17 @@ struct RadioView: View {
         }
     }
 
-    private func play(_ station: MusicRadioStationSnapshot) async throws {
-        let requestID = UUID()
-        playbackRequestID = requestID
-        do {
-            let snapshots = try await accounts.radioTracks(for: station)
-            try Task.checkCancellation()
-            guard playbackRequestID == requestID else {
-                throw CancellationError()
-            }
-            let queue = try importTracks(
-                Array(snapshots.prefix(Self.maximumRadioQueueLength))
-            )
-            guard let first = queue.first else {
-                throw MusicServiceError.streamUnavailable
-            }
-
-            try modelContext.save()
-            player.play(
-                first,
-                in: queue,
-                context: modelContext,
-                originRemotePlaylistID: station.id,
-                originTitle: station.title
-            )
-            playbackRequestID = nil
-        } catch {
-            if playbackRequestID == requestID {
-                modelContext.rollback()
-                playbackRequestID = nil
-            }
-            throw error
+    private func play(_ station: MusicRadioStationSnapshot, intent: PlaybackIntent) async throws {
+        let snapshots = try await accounts.radioTracks(for: station)
+        try Task.checkCancellation()
+        guard player.isCurrentPlaybackIntent(intent) else { throw CancellationError() }
+        let queue = snapshots.prefix(Self.maximumRadioQueueLength).filter {
+            !$0.playbackID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
-    }
-
-    private func importTracks(_ snapshots: [MusicTrackSnapshot]) throws -> [Track] {
-        var imported: [Track] = []
-        for snapshot in snapshots {
-            try Task.checkCancellation()
-            let track = try CatalogSearchImporter.track(from: snapshot, in: modelContext)
-            let playbackID = track.playbackID
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !playbackID.isEmpty || track.streamURL?.isEmpty == false else { continue }
-            imported.append(track)
-        }
-        return imported
+        guard let first = queue.first else { throw MusicServiceError.streamUnavailable }
+        player.playCatalog(first, in: queue, context: modelContext,
+                           originRemotePlaylistID: station.id, originTitle: station.title,
+                           playbackIntent: intent)
     }
 
     private func sourceState(for source: CatalogSource) -> RadioSourceState {
@@ -128,7 +93,7 @@ private struct RadioProviderSection: View {
     let state: RadioSourceState
     let retry: () -> Void
     let login: () -> Void
-    let playStation: (MusicRadioStationSnapshot) async throws -> Void
+    let playStation: (MusicRadioStationSnapshot, PlaybackIntent) async throws -> Void
 
     var body: some View {
         LazyVStack(alignment: .leading, spacing: 18) {

@@ -13,6 +13,7 @@ struct ArtworkView: View {
     var showsNote: Bool = true
     var fallbackSystemImage: String? = nil
     var targetSize: CGFloat = 160
+    var placeholderTargetSize: CGFloat? = nil
 
     @Environment(\.displayScale) private var displayScale
     @State private var loadedArtwork: LoadedArtwork?
@@ -93,7 +94,7 @@ struct ArtworkView: View {
     }
 
     private var placeholderSymbolSize: CGFloat {
-        min(32, max(11, targetSize * 0.16))
+        min(32, max(11, (placeholderTargetSize ?? targetSize) * 0.16))
     }
 
     private func displayedImage(for request: ArtworkImageRequest) -> CGImage? {
@@ -101,7 +102,7 @@ struct ArtworkView: View {
            loadedArtwork.cacheKey == request.cacheKey {
             return loadedArtwork.image
         }
-        return ArtworkImagePipeline.shared.cachedImage(for: request)
+        return ArtworkImagePipeline.shared.cachedPreviewImage(for: request)
     }
 
     private func artworkImage(_ image: CGImage) -> some View {
@@ -364,7 +365,7 @@ struct CachedRemoteImage<Placeholder: View>: View {
            loadedArtwork.cacheKey == request.cacheKey {
             return loadedArtwork.image
         }
-        return ArtworkImagePipeline.shared.cachedImage(for: request)
+        return ArtworkImagePipeline.shared.cachedPreviewImage(for: request)
     }
 
     private func loadImage(for request: ArtworkImageRequest) async {

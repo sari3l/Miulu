@@ -7,11 +7,15 @@ enum QueueInspectorPresentation: Equatable {
 }
 
 private enum QueuePanelMode: Equatable {
+    case shuffle
+    case repeatPlayback
     case autoplay
     case automix
 
     var title: String {
         switch self {
+        case .shuffle: "随机播放"
+        case .repeatPlayback: "循环播放"
         case .autoplay: "自动连播"
         case .automix: "自动过渡"
         }
@@ -19,6 +23,8 @@ private enum QueuePanelMode: Equatable {
 
     var subtitle: String {
         switch self {
+        case .shuffle: "随机播放队列中的歌曲"
+        case .repeatPlayback: "循环播放当前列表或歌曲"
         case .autoplay: "将播放类似歌曲"
         case .automix: "让歌曲之间自然衔接"
         }
@@ -28,9 +34,16 @@ private enum QueuePanelMode: Equatable {
 
 private struct QueuePanelModeIcon: View {
     let mode: QueuePanelMode
+    var repeatsOne = false
 
     var body: some View {
         switch mode {
+        case .shuffle:
+            Image(systemName: "shuffle")
+                .font(.system(size: 18, weight: .semibold))
+        case .repeatPlayback:
+            Image(systemName: repeatsOne ? "repeat.1" : "repeat")
+                .font(.system(size: 18, weight: .semibold))
         case .autoplay:
             Image(systemName: "infinity")
                 .font(.system(size: 18, weight: .semibold))
@@ -62,7 +75,8 @@ struct QueueInspectorView: View {
     @State private var isUserScrolling = false
     @State private var upcomingRowHeight: CGFloat = 48
     @State private var upcomingHeaderHeight: CGFloat = 0
-    @Query(sort: \Playlist.name) private var playlists: [Playlist]
+    @LibraryRead private var libraryRead: LibraryReadSnapshot
+    private var playlists: [LibraryPlaylistValue] { libraryRead.playlistsByName }
 
     init(
         presentation: QueueInspectorPresentation = .inspector,
@@ -77,13 +91,14 @@ struct QueueInspectorView: View {
         VStack(spacing: 0) {
             modeControls
 
-            Divider()
-                .overlay(dividerColor)
+#if !os(iOS)
+            Divider().overlay(dividerColor)
+#endif
 
             GeometryReader { geometry in
                 ScrollViewReader { proxy in
                     ScrollView {
-                        LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
+                        LazyVStack(spacing: 0, pinnedViews: pinnedHeaders) {
                             if !hasVisibleSections {
                                 ContentUnavailableView(
                                     "播放队列为空",
@@ -307,6 +322,10 @@ struct QueueInspectorView: View {
 
     private var modeControls: some View {
         HStack(spacing: 8) {
+#if os(iOS)
+            modeButton(.shuffle)
+            modeButton(.repeatPlayback)
+#endif
             modeButton(.autoplay)
             modeButton(.automix)
         }
@@ -321,6 +340,10 @@ struct QueueInspectorView: View {
         return Button {
             withAnimation(.easeInOut(duration: 0.18)) {
                 switch mode {
+                case .shuffle:
+                    player.isShuffled.toggle()
+                case .repeatPlayback:
+                    player.cycleRepeat()
                 case .autoplay:
                     player.setAutoplayEnabled(
                         !isEnabled,
@@ -333,15 +356,17 @@ struct QueueInspectorView: View {
             }
         } label: {
             HStack(spacing: 7) {
-                QueuePanelModeIcon(mode: mode)
+                QueuePanelModeIcon(mode: mode, repeatsOne: player.repeatMode == .one)
+#if !os(iOS)
                 if presentation == .nowPlaying {
                     Text(mode.title)
                         .font(.body.weight(.semibold))
                 }
+#endif
             }
             .frame(maxWidth: .infinity)
-            .frame(height: 36)
-            .contentShape(Capsule())
+            .frame(height: modeControlHeight)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .foregroundStyle(modeForegroundStyle(isEnabled: isEnabled))
@@ -354,16 +379,46 @@ struct QueueInspectorView: View {
             }
         }
         .accessibilityLabel(mode.title)
-        .accessibilityValue(isEnabled ? "已开启" : "已关闭")
+        .accessibilityValue(mode == .repeatPlayback ? repeatDescription : isEnabled ? "已开启" : "已关闭")
         .accessibilityAddTraits(isEnabled ? .isSelected : [])
         .help(mode.title)
+#if os(iOS)
+        .disabled(player.currentTrack == nil)
+        .opacity(player.currentTrack == nil ? 0.45 : 1)
+#endif
     }
 
     private func isModeEnabled(_ mode: QueuePanelMode) -> Bool {
         switch mode {
+        case .shuffle: player.isShuffled
+        case .repeatPlayback: player.repeatMode != .off
         case .autoplay: player.isAutoplayEnabled
         case .automix: player.isAutomixEnabled
         }
+    }
+
+    private var repeatDescription: String {
+        switch player.repeatMode {
+        case .off: "已关闭"
+        case .all: "列表循环"
+        case .one: "单曲循环"
+        }
+    }
+
+    private var modeControlHeight: CGFloat {
+#if os(iOS)
+        44
+#else
+        36
+#endif
+    }
+
+    private var pinnedHeaders: PinnedScrollableViews {
+#if os(iOS)
+        []
+#else
+        [.sectionHeaders]
+#endif
     }
 
     private func modeBackgroundStyle(isEnabled: Bool) -> Color {
@@ -399,6 +454,9 @@ struct QueueInspectorView: View {
 
     @ViewBuilder
     private var panelBackground: some View {
+#if os(iOS)
+        Color.clear
+#else
         switch presentation {
         case .inspector:
             Rectangle()
@@ -406,6 +464,7 @@ struct QueueInspectorView: View {
         case .nowPlaying:
             Color.black.opacity(0.08)
         }
+#endif
     }
 }
 
@@ -416,9 +475,10 @@ private enum InspectorQueuePlacement {
 }
 
 private struct InspectorQueueRow: View {
+    @LibraryRead private var libraryRead: LibraryReadSnapshot
     let track: Track
     let placement: InspectorQueuePlacement
-    let playlists: [Playlist]
+    let playlists: [LibraryPlaylistValue]
 
     @Environment(PlayerController.self) private var player
     @Environment(LibraryCollectionStore.self) private var library
@@ -533,8 +593,8 @@ private struct InspectorQueueRow: View {
         }
     }
 
-    private var addDestinations: [Playlist] {
-        library.eligibleDestinations(for: track, playlists: playlists)
+    private var addDestinations: [LibraryPlaylistValue] {
+        library.eligibleDestinations(for: track, playlists: playlists, snapshot: libraryRead)
     }
 
     private func play() {
@@ -553,20 +613,24 @@ private struct InspectorQueueRow: View {
     }
 
     private func toggleFavorite() {
-        do {
-            try library.toggleFavorite(track, in: modelContext)
-        } catch {
-            modelContext.rollback()
-            present(error)
+        Task { @MainActor in
+            do {
+                try await library.toggleFavorite(track, in: modelContext)
+            } catch is CancellationError {
+                return
+            } catch {
+                present(error)
+            }
         }
     }
 
-    private func add(to playlist: Playlist) {
+    private func add(to playlist: LibraryPlaylistValue) {
         Task { @MainActor in
             do {
                 try await library.add(track, to: playlist, in: modelContext)
+            } catch is CancellationError {
+                return
             } catch {
-                modelContext.rollback()
                 present(error)
             }
         }

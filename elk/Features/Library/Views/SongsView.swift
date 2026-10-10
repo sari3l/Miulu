@@ -2,7 +2,7 @@ import SwiftUI
 import SwiftData
 
 struct SongsView: View {
-    @Query private var entries: [PlaylistEntry]
+    @State private var presentation = LibraryBrowsePresentation()
     @Environment(PlayerController.self) private var player
     @Environment(LibraryCollectionStore.self) private var library
     @Environment(\.modelContext) private var context
@@ -11,40 +11,13 @@ struct SongsView: View {
     @State private var sortDirection = LibrarySortDirection.ascending
     @State private var favoritesOnly = false
 
-    private var tracks: [Track] {
-        let snapshot = library.snapshotCache.snapshot(entries: entries, context: context)
-        let candidates = snapshot.tracks.filter {
-            (!favoritesOnly || $0.isFavorite) && libraryTrackMatches($0, query: searchText)
-        }
-        // Read model properties once rather than in the sorting comparator.
-        let rows = candidates.map { track in
-            (track: track, name: track.name, id: track.localID.uuidString,
-             artist: sort == .artist ? track.artistName : "",
-             album: sort == .album ? track.albumName : "",
-             duration: sort == .duration ? track.displayDuration : 0,
-             plays: sort == .plays ? track.libraryPlayCount : 0,
-             added: sort == .added ? snapshot.addedDates[track.libraryIdentity] ?? track.addedAt : .distantPast,
-             favorite: sort == .favorite && track.isFavorite ? 1 : 0)
-        }
-        return rows.sorted { lhs, rhs in
-            let comparison: ComparisonResult
-            switch sort {
-            case .title: comparison = lhs.name.localizedStandardCompare(rhs.name)
-            case .artist: comparison = lhs.artist.localizedStandardCompare(rhs.artist)
-            case .album: comparison = lhs.album.localizedStandardCompare(rhs.album)
-            case .duration: comparison = libraryCompare(lhs.duration, rhs.duration)
-            case .plays: comparison = libraryCompare(lhs.plays, rhs.plays)
-            case .added: comparison = libraryCompare(lhs.added, rhs.added)
-            case .favorite: comparison = libraryCompare(lhs.favorite, rhs.favorite)
-            }
-            if comparison != .orderedSame { return sortDirection.includes(comparison) }
-            let titleOrder = lhs.name.localizedStandardCompare(rhs.name)
-            return titleOrder == .orderedSame ? lhs.id < rhs.id : titleOrder == .orderedAscending
-        }.map(\.track)
+    private var request: LibraryBrowseRequest {
+        LibraryBrowseRequest(kind: .songs, query: searchText, favoritesOnly: favoritesOnly,
+            field: sort.rawValue, descending: sortDirection == .descending)
     }
 
     var body: some View {
-        let tracks = tracks
+        let tracks = presentation.tracks
         Group {
 #if os(macOS)
             Table(tracks) {
@@ -78,12 +51,16 @@ struct SongsView: View {
 #endif
         }
         .overlay {
-            if tracks.isEmpty {
+            if presentation.isLoading && tracks.isEmpty { ProgressView() }
+            else if tracks.isEmpty {
                 ContentUnavailableView("没有匹配的歌曲", systemImage: "music.note",
                                        description: Text("添加到歌单中的歌曲会显示在这里。"))
             }
         }
         .navigationTitle("歌曲")
+        .task(id: presentation.key(cache: library.browseCache, context: context, request: request)) {
+            await presentation.load(cache: library.browseCache, context: context, request: request)
+        }
         .librarySearch($searchText, prompt: "在歌曲中查找")
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
@@ -95,7 +72,7 @@ struct SongsView: View {
     }
 }
 
-private enum LibrarySongSort: LibrarySortOption {
+private enum LibrarySongSort: String, LibrarySortOption {
     case title, plays, duration, added, favorite, artist, album
 
     var title: String {
@@ -112,6 +89,7 @@ private enum LibrarySongSort: LibrarySortOption {
 }
 
 struct LibrarySongTitleCell: View {
+    @LibraryRead private var libraryRead: LibraryReadSnapshot
     let track: Track
     let queue: [Track]
     var queueTitle = "歌曲"
@@ -163,16 +141,37 @@ struct LibrarySongTitleCell: View {
             let sourceContext: PlaybackSourceContext = originAlbum.map { .collection($0.source) } ?? .automatic
             player.playNext(track, context: context, preferredSource: sourceContext.preferredSource(for: track.source))
         }
-        if track.playbackVariants.count > 1 {
-            Menu("使用来源播放") {
-                ForEach(track.playbackVariants, id: \.sourceIdentity) { variant in
-                    Button(variant.source.displayName) { play(variant, preferredSource: variant.source) }
-                }
+        sourceActions
+        Button(track.isFavorite ? "取消喜欢" : "喜欢", systemImage: "star") {
+            Task { @MainActor in
+                do { try await library.toggleFavorite(track, in: context) }
+                catch is CancellationError { return }
+                catch { errorMessage = error.localizedDescription }
             }
         }
-        Button(track.isFavorite ? "取消喜欢" : "喜欢", systemImage: "star") {
-            do { try library.toggleFavorite(track, in: context) }
-            catch { context.rollback(); errorMessage = error.localizedDescription }
+    }
+
+    @ViewBuilder private var sourceActions: some View {
+        if let record = track.displayValue {
+            let references = record.providerReferences
+            if references.count > 1 {
+                Menu("使用来源播放") {
+                    ForEach(references, id: \.searchID) { reference in
+                        Button(reference.id.source.displayName) {
+                            play(record.projection(in: libraryRead, reference: reference), preferredSource: reference.id.source)
+                        }
+                    }
+                }
+            }
+        } else {
+            let variants = CatalogSourcePriority.ordered(track.playbackVariants, by: \.source)
+            if variants.count > 1 {
+                Menu("使用来源播放") {
+                    ForEach(variants, id: \.sourceIdentity) { variant in
+                        Button(variant.source.displayName) { play(variant, preferredSource: variant.source) }
+                    }
+                }
+            }
         }
     }
 
@@ -193,8 +192,11 @@ private struct LibrarySongFavoriteCell: View {
 
     var body: some View {
         Button {
-            do { try library.toggleFavorite(track, in: context) }
-            catch { errorMessage = error.localizedDescription }
+            Task { @MainActor in
+                do { try await library.toggleFavorite(track, in: context) }
+                catch is CancellationError { return }
+                catch { errorMessage = error.localizedDescription }
+            }
         } label: {
             Image(systemName: track.isFavorite ? "star.fill" : "star")
                 .foregroundStyle(.tint)

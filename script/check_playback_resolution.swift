@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 nonisolated enum PlaybackRoute: Equatable, Sendable { case official, unlock }
 nonisolated struct PyncmdArtworkRequest {
@@ -23,7 +24,7 @@ nonisolated struct CatalogLyricsRequest {
         precondition(value.request.playbackID == id && value.query.playbackID == id, "Each request must use its own provider ID")
     }
 
-    static func main() {
+    static func main() async throws {
         let qq = song(.qq, "qq")
         let netease = song(.netease, "netease", artist: "周杰倫")
         let joox = song(.joox, "joox", duration: 0)
@@ -55,7 +56,6 @@ nonisolated struct CatalogLyricsRequest {
         // have the other official endpoint before any unlock endpoint.
         precondition(known.hasRemainingSteps && !known.didAttemptUnlock)
         attempt(&known, source: .netease, route: .official, id: netease.playbackID)
-        attempt(&known, source: .qq, route: .unlock, id: qq.playbackID)
         attempt(&known, source: .netease, route: .unlock, id: netease.playbackID)
         guard case .attempt(let unknownDuration) = known.next() else { preconditionFailure() }
         precondition(unknownDuration.request.source == .joox && unknownDuration.query.duration == 226)
@@ -65,7 +65,6 @@ nonisolated struct CatalogLyricsRequest {
         attempt(&explicit, source: .netease, route: .official, id: netease.playbackID)
         attempt(&explicit, source: .qq, route: .official, id: qq.playbackID)
         attempt(&explicit, source: .netease, route: .unlock, id: netease.playbackID)
-        attempt(&explicit, source: .qq, route: .unlock, id: qq.playbackID)
         attempt(&explicit, source: .joox, route: .unlock, id: joox.playbackID)
         precondition(explicit.next() == nil)
         var following = PlaybackResolutionPlan(recording: recording, officialSources: [.netease, .qq])
@@ -89,7 +88,6 @@ nonisolated struct CatalogLyricsRequest {
             // URL and runtime failures consume the same remaining plan.
             attempt(&collection, source: .qq, route: .official, id: qq.playbackID)
             attempt(&collection, source: .netease, route: .unlock, id: netease.playbackID)
-            attempt(&collection, source: .qq, route: .unlock, id: qq.playbackID)
             attempt(&collection, source: .joox, route: .unlock, id: joox.playbackID)
             precondition(collection.next() == nil)
         }
@@ -108,7 +106,6 @@ nonisolated struct CatalogLyricsRequest {
         attempt(&fallbackOnlyOriginal, source: .joox, route: .unlock, id: joox.playbackID)
         attempt(&fallbackOnlyOriginal, source: .qq, route: .official, id: qq.playbackID)
         attempt(&fallbackOnlyOriginal, source: .netease, route: .official, id: netease.playbackID)
-        attempt(&fallbackOnlyOriginal, source: .qq, route: .unlock, id: qq.playbackID)
         attempt(&fallbackOnlyOriginal, source: .netease, route: .unlock, id: netease.playbackID)
         precondition(fallbackOnlyOriginal.next() == nil, "A fallback-only collection source is attempted once before other providers")
 
@@ -128,7 +125,6 @@ nonisolated struct CatalogLyricsRequest {
         var disabledOriginal = PlaybackResolutionPlan(recording: merged, officialSources: [.qq, .netease],
             preferredSource: .netease, availableSources: [.qq])
         attempt(&disabledOriginal, source: .qq, route: .official, id: qq.playbackID)
-        attempt(&disabledOriginal, source: .qq, route: .unlock, id: qq.playbackID)
         precondition(disabledOriginal.next() == nil, "An explicit collection cannot enable a disabled source")
 
         var single = PlaybackResolutionPlan(recording: qq, officialSources: [.netease, .qq])
@@ -140,8 +136,8 @@ nonisolated struct CatalogLyricsRequest {
         single.includeDiscovered([song(.netease, "cover", artist: "其他歌手"), song(.netease, "live", title: "夜曲 (Live)"),
                                   song(.netease, "different", duration: 250), netease, netease])
         attempt(&single, source: .netease, route: .official, id: netease.playbackID)
-        attempt(&single, source: .qq, route: .unlock, id: qq.playbackID)
         attempt(&single, source: .netease, route: .unlock, id: netease.playbackID)
+        attempt(&single, source: .qq, route: .unlock, id: qq.playbackID)
         precondition(single.next() == nil, "Every endpoint/route can only be attempted once")
 
         var failedSearch = PlaybackResolutionPlan(recording: qq, officialSources: [.netease, .qq])
@@ -162,7 +158,6 @@ nonisolated struct CatalogLyricsRequest {
         precondition(secondSource == .netease)
         jooxOnly.includeDiscovered([netease])
         attempt(&jooxOnly, source: .netease, route: .official, id: netease.playbackID)
-        attempt(&jooxOnly, source: .qq, route: .unlock, id: qq.playbackID)
         attempt(&jooxOnly, source: .netease, route: .unlock, id: netease.playbackID)
         attempt(&jooxOnly, source: .joox, route: .unlock, id: joox.playbackID)
         precondition(jooxOnly.next() == nil)
@@ -194,6 +189,98 @@ nonisolated struct CatalogLyricsRequest {
         var local = PlaybackResolutionPlan(recording: song(.mock, "local"), officialSources: [.netease, .qq], cachedURL: localURL)
         guard case .attempt(let localAttempt) = local.next() else { preconditionFailure() }
         precondition(localAttempt.cachedURL == localURL && local.next() == nil, "Local files never trigger remote discovery")
+        checkMetadataFallback(qq: qq, netease: netease, joox: joox)
+        try await checkProviderTransport(qq: qq)
         print("PASS: collection source before weighted fallback, search weights, merged provenance, missing/disabled original sources, sparse mappings, sequential discovery, official sources before unlock, anonymous eligibility, strict recording match, provider IDs/type/duration, runtime continuation and finite exhaustion")
+    }
+
+    static func checkMetadataFallback(qq: MusicTrackSnapshot, netease: MusicTrackSnapshot, joox: MusicTrackSnapshot) {
+        var discovered = PlaybackResolutionPlan(recording: qq, officialSources: [.qq])
+        attempt(&discovered, source: .qq, route: .official, id: qq.playbackID)
+        discovered.includeDiscovered([joox])
+        attempt(&discovered, source: .joox, route: .unlock, id: joox.playbackID)
+        precondition(discovered.next() == nil, "A discovered native Joox mapping must remove the pending QQ metadata search")
+
+        var duplicateQQ = qq
+        duplicateQQ.alternateProviders = song(.qq, "alternate-qq").providerReferences + netease.providerReferences
+        var missing = PlaybackResolutionPlan(recording: duplicateQQ, officialSources: [])
+        attempt(&missing, source: .netease, route: .unlock, id: netease.playbackID)
+        attempt(&missing, source: .qq, route: .unlock, id: qq.playbackID)
+        missing.includeDiscovered([song(.qq, "late-qq")])
+        precondition(missing.next() == nil && !missing.hasRemainingSteps,
+                     "Missing Joox mappings permit only one metadata lookup after known IDs, even with multiple QQ mappings")
+
+        var disabledJoox = PlaybackResolutionPlan(recording: duplicateQQ, officialSources: [], availableSources: [.qq, .netease])
+        attempt(&disabledJoox, source: .netease, route: .unlock, id: netease.playbackID)
+        precondition(disabledJoox.next() == nil, "QQ metadata fallback must not silently re-enable a disabled Joox source")
+    }
+
+    static func checkProviderTransport(qq: MusicTrackSnapshot) async throws {
+        let jooxID = "native+joox/id==&x%2B"
+        let nativeJoox = MusicTrackSnapshot(source: .joox, catalogID: "joox-catalog-id", playbackID: jooxID,
+            title: "夜曲", artists: ["周杰倫"], album: "十一月的蕭邦", pictureID: nil, lyricID: nil, duration: 0)
+        let merged = UnifiedCatalogIdentity.tracks([qq, nativeJoox])[0]
+        precondition(merged.source == .qq && merged.providerReferences.count == 2)
+        let restored = try JSONDecoder().decode(MusicTrackSnapshot.self, from: JSONEncoder().encode(merged))
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ProviderProtocol.self]
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        let client = PyncmdClient(session: session)
+
+        for response in [#"{"url":"https://audio.example/nocturne.mp3","br":320,"size":9000000}"#,
+                         #"{"url":"","br":-1,"size":0}"#,
+                         #"{"detail":"Upstream track unavailable"}"#] {
+            ProviderProtocol.install(id: jooxID, response: response)
+            var plan = PlaybackResolutionPlan(recording: restored, officialSources: [.qq], availableSources: [.qq, .joox])
+            // Consuming a failed QQ official/VIP attempt must use the saved Joox
+            // endpoint next, without any pyncmd search or unified/catalog ID.
+            attempt(&plan, source: .qq, route: .official, id: qq.playbackID)
+            guard case .attempt(let fallback) = plan.next() else { preconditionFailure() }
+            precondition(fallback.query.source == .joox && fallback.query.playbackID == jooxID)
+            do {
+                let result = try await UnblockService.resolve(fallback.query, bitrate: 320, client: client)
+                precondition(result.bitrate == 320 && response.contains("https://"))
+            } catch UnblockService.ResolutionError.sourceFailed(let source, let reason) {
+                precondition(source == .joox && !response.contains("https://"), "A valid stream must resolve successfully")
+                precondition(reason == (response.contains("detail")
+                    ? "Upstream track unavailable" : PyncmdError.streamUnavailable.localizedDescription))
+            }
+            precondition(ProviderProtocol.requestCount == 1 && plan.next() == nil && !plan.hasRemainingSteps,
+                         "Known Joox playback must neither re-search nor repeat the same endpoint after failure")
+        }
+        print("PASS: merged QQ metadata → native Joox source/ID on the wire; empty URL and upstream errors preserved; no duplicate search")
+    }
+}
+
+private final class ProviderProtocol: URLProtocol, @unchecked Sendable {
+    private struct State: Sendable {
+        var id = ""
+        var response = ""
+        var requestCount = 0
+    }
+    private static let state = Mutex(State())
+    static var requestCount: Int { state.withLock { $0.requestCount } }
+    static func install(id: String, response: String) {
+        state.withLock { $0 = State(id: id, response: response) }
+    }
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() { }
+    override func startLoading() {
+        let body = Self.state.withLock { state in
+            let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)!.percentEncodedQuery!
+            let decoded = URLComponents(string: "https://fixture/?" + query.replacingOccurrences(of: "+", with: "%20"))!
+            let params = Dictionary(uniqueKeysWithValues: decoded.queryItems!.map { ($0.name, $0.value ?? "") })
+            precondition(params["types"] == "url" && params["source"] == "joox" && params["id"] == state.id)
+            precondition(request.value(forHTTPHeaderField: "Cookie") == nil)
+            state.requestCount += 1
+            return state.response
+        }
+        let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil,
+                                       headerFields: ["Content-Type": "application/json"])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(body.utf8))
+        client?.urlProtocolDidFinishLoading(self)
     }
 }

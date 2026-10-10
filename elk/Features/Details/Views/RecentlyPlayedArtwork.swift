@@ -1,10 +1,11 @@
 import SwiftUI
 
 struct RecentlyPlayedArtwork: View {
-    let entries: [PlaylistEntry]
+    @LibraryRead private var libraryRead: LibraryReadSnapshot
+    let entries: [LibraryEntryValue]
 
     var body: some View {
-        let layout = RecentlyPlayedArtworkLayout.make(from: entries)
+        let layout = RecentlyPlayedArtworkLayout.make(from: entries, snapshot: libraryRead)
         Group {
             if layout.tiles.isEmpty {
                 ArtworkView(seed: "最近播放", cornerRadius: 10, targetSize: 900)

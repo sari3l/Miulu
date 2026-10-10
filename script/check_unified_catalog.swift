@@ -6,6 +6,8 @@ nonisolated struct PyncmdArtworkRequest {
     var reference: String { "" }
 }
 
+nonisolated enum LibraryCollectionStore { enum CollectionError: Error { case missingTrack } }
+
 // Route fixture exposes only the destinations used by the production related model.
 enum Route { case artist(UUID), catalogArtist(MusicArtistSnapshot) }
 
@@ -19,7 +21,8 @@ enum Route { case artist(UUID), catalogArtist(MusicArtistSnapshot) }
     @MainActor static func main() async throws {
         try await ArtistCollaborationProbe.check()
         try checkArtistPresentationAndRouting()
-        try checkMissingDurationAndLegacyRecords()
+        try checkPureCollaborationSeeds()
+        try await checkMissingDurationAndLegacyRecords()
         let netease = song(.netease, "1")
         let compilation = song(.netease, "2", artists: ["李玟", "周杰倫"], album: "男女情歌对唱冠军全记录", duration: 193)
         let qq = song(.qq, "3", artists: ["李玟", "周杰伦"])
@@ -146,7 +149,7 @@ enum Route { case artist(UUID), catalogArtist(MusicArtistSnapshot) }
         print("PASS: shared simplified metadata, raw ID preservation, related artist grouping, native/fallback/local routing")
     }
 
-    @MainActor static func checkMissingDurationAndLegacyRecords() throws {
+    @MainActor static func checkMissingDurationAndLegacyRecords() async throws {
         let qq = song(.qq, "nocturne-qq", title: "夜曲", artists: ["周杰伦"], album: "十一月的萧邦", duration: 226)
         let joox = song(.joox, "nocturne-joox", title: "夜曲", artists: ["周杰倫"], album: "十一月的蕭邦", duration: 0)
         for values in [[qq, joox], [joox, qq]] {
@@ -212,8 +215,10 @@ enum Route { case artist(UUID), catalogArtist(MusicArtistSnapshot) }
         precondition(oldQQ.album?.identityRecord === oldJoox.album?.identityRecord)
         precondition(oldQQ.artists[0].identityRecord === oldJoox.artists[0].identityRecord)
         precondition(oldQQ.album!.identityRecord!.isFavorite && oldQQ.artists[0].identityRecord!.isFavorite)
-        let entries = try context.fetch(FetchDescriptor<PlaylistEntry>())
-        let library = PlaylistLibrarySnapshot(entries: entries)
+        try LocalEntityStore.migrate(in: context)
+        try context.save()
+        try await LibraryReadStore.reload(in: context)
+        guard let library = await PlaylistLibraryCache().snapshot(context: context) else { throw CancellationError() }
         precondition(library.tracks.count == 1 && library.albums[0].fullAlbums.count == 2)
         precondition(Set(oldJoox.recordingSources) == [.qq, .joox])
         let references = try JSONDecoder().decode([CatalogTrackReference].self, from: oldQQ.identityRecord!.providerReferencesData!)
@@ -234,5 +239,58 @@ enum Route { case artist(UUID), catalogArtist(MusicArtistSnapshot) }
         precondition(albumRecords.count == 1 && artistRecords.count == 1)
         precondition(!albumRecords[0].isFavorite && !artistRecords[0].isFavorite, "Obsolete identities must not leave stale favorites")
         print("PASS: QQ/Joox 夜曲, absent duration, simplified/traditional metadata, both import orders, ambiguous versions, legacy identity merge, favorites/counts/history and provider routes")
+    }
+}
+
+extension UnifiedCatalogProbe {
+    @MainActor static func checkPureCollaborationSeeds() throws {
+        let artist = LocalArtistRecord(matchKey: "pure-seed-artist")
+        artist.name = "周杰倫"
+        artist.providerReferencesData = try JSONEncoder().encode([
+            CatalogEntityID(source: .qq, kind: .artist, providerID: "jay-qq"),
+            CatalogEntityID(source: .netease, kind: .artist, providerID: "jay-ne")])
+        let record = LocalTrackRecord(matchKey: "pure-seed-record")
+        record.title = "夜曲"; record.artistNames = ["周杰倫"]; record.albumName = "十一月的蕭邦"
+        record.artists = [artist]; record.duration = 226
+        record.providerReferencesData = try JSONEncoder().encode([
+            CatalogTrackReference(id: .init(source: .netease, kind: .track, providerID: "ne"), playbackID: "ne-play", providerType: nil, lyricID: "ne-lyric", duration: 226),
+            CatalogTrackReference(id: .init(source: .qq, kind: .track, providerID: "qq"), playbackID: "qq-play", providerType: 1, lyricID: "qq-lyric", duration: 226)])
+        let album = LocalAlbumRecord(matchKey: "pure-seed-album"); album.title = record.albumName
+        album.providerReferencesData = try JSONEncoder().encode([CatalogEntityID(source: .qq, kind: .album, providerID: "album-qq")])
+        record.album = album
+        let emptyRecord = LocalTrackRecord(matchKey: "pure-seed-empty")
+        let read = LibraryReadSnapshot(tracks: [LibraryTrackValue(record), LibraryTrackValue(emptyRecord)],
+            albums: [LibraryAlbumValue(album)], artists: [LibraryArtistValue(artist)])
+        let canonical = read.displayTrack(id: record.localID)!
+        let legacy = Track(source: .qq, providerID: "legacy", playbackID: "legacy-play", name: "Legacy", artistNames: [], duration: 100)
+        legacy.artists = [read.displayArtist(id: artist.localID)!]
+        let empty = read.displayTrack(id: emptyRecord.localID)!
+        precondition([canonical, legacy, empty].allSatisfy { $0.entityRecord == nil && $0.localRecord == nil && $0.modelContext == nil })
+        var capture = LocalRelatedArtistCapture()
+        let inputs = [canonical, legacy, empty].map { track -> LocalRelatedTrackSeed in
+            capture.append(track)
+            return .init(track, artistIDs: capture.artistIDs(track.artists))
+        }
+        let snapshots = capture.input.artists.mapValues { $0.snapshot() }
+        for (track, input) in zip([canonical, legacy, empty], inputs) {
+            var expected = UnifiedRecordingStore.snapshot(track)
+            expected.artistSnapshots = track.artists.map { RelatedArtistItem.snapshot($0) }
+            let actual = input.resolve(artists: input.artistIDs.compactMap { snapshots[$0] })
+            precondition(actual == expected, "Pure seed decode preserves the exact production snapshot and provider semantics")
+        }
+        precondition(capture.input.artists.count == 1, "Shared artist metadata is captured once across canonical and legacy rows")
+        let firstArtist = Artist(localID: artist.localID, source: .mock, providerID: "first-projection", name: "First in capture")
+        let secondArtist = Artist(localID: artist.localID, source: .mock, providerID: "second-projection", name: "First in playlist")
+        firstArtist.displayValue = LibraryArtistValue(artist); secondArtist.displayValue = LibraryArtistValue(artist)
+        let firstTrack = Track(source: .mock, providerID: "first", playbackID: "first-play", name: "First", duration: 1)
+        let secondTrack = Track(source: .mock, providerID: "second", playbackID: "second-play", name: "Second", duration: 1)
+        firstTrack.artists = [firstArtist]; secondTrack.artists = [secondArtist]
+        var legacyCapture = LocalRelatedArtistCapture()
+        legacyCapture.append(firstTrack); legacyCapture.append(secondTrack)
+        let reordered = legacyCapture.input.resolve(order: [1, 0])
+        precondition(reordered.count == 1 && reordered[0].appearanceCount == 2)
+        precondition(reordered[0].artist.name == secondArtist.name && reordered[0].localArtistID == secondArtist.localID,
+                     "Distinct value projections sharing one canonical identity preserve the first playlist-order representative and local route")
+        print("PASS: pure collaboration seed decode equals canonical/catalog/empty snapshots, provider aliases and playlist-order value representatives")
     }
 }

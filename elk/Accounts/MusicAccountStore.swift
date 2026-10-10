@@ -4,6 +4,16 @@ import Observation
 @Observable
 @MainActor
 final class MusicAccountStore {
+    struct PlaylistSynchronizationIdentity: Equatable {
+        struct Session: Equatable {
+            let source: CatalogSource
+            let accountID: String?
+            let version: UInt64
+        }
+        let hasBootstrapped: Bool
+        let sessions: [Session]
+    }
+
     private enum HomeRecommendationCacheEntry {
         case loaded(
             accountID: String,
@@ -34,6 +44,18 @@ final class MusicAccountStore {
         let task: Task<MusicHomeRecommendations, Error>
     }
 
+    private struct AccountRestoreLoad {
+        let id: UUID
+        let sessionVersion: UInt64
+        let task: Task<MusicSourceAccount?, Never>
+    }
+
+    private struct AccountSynchronizationLoad {
+        let id: UUID
+        let restoresFromICloud: Bool
+        let task: Task<Void, Error>
+    }
+
     private(set) var accounts: [CatalogSource: MusicSourceAccount] = [:]
     private(set) var accountSessionVersions: [CatalogSource: UInt64] = [:]
     private(set) var isBootstrapping = false
@@ -43,9 +65,15 @@ final class MusicAccountStore {
     var pendingLoginSource: CatalogSource?
 
     @ObservationIgnored private let registry: MusicSourceRegistry
+    @ObservationIgnored private let libraryCommitAuthority = LibraryCommitAuthority()
+    private static let libraryRosterScope = "elk-library-account-roster"
     @ObservationIgnored private var sessionEventTask: Task<Void, Never>?
     @ObservationIgnored private var loginAttempts: [CatalogSource: String] = [:]
     @ObservationIgnored private var signingOutSources: Set<CatalogSource> = []
+    @ObservationIgnored private var bootstrapTask: Task<Void, Never>?
+    @ObservationIgnored private var synchronizationTask: Task<Void, Never>?
+    @ObservationIgnored private var accountRestoreLoads: [CatalogSource: AccountRestoreLoad] = [:]
+    @ObservationIgnored private var accountSynchronizationLoads: [CatalogSource: AccountSynchronizationLoad] = [:]
     @ObservationIgnored private var homeRecommendationCache: [
         CatalogSource: HomeRecommendationCacheEntry
     ] = [:]
@@ -59,6 +87,7 @@ final class MusicAccountStore {
             let events = await MusicSessionEventBus.shared.events()
             for await source in events {
                 guard !Task.isCancelled else { return }
+                self?.cancelAccountLoads(for: source)
                 self?.invalidateHomeRecommendations(for: source)
                 self?.accounts[source] = nil
                 self?.advanceAccountSession(for: source)
@@ -76,6 +105,12 @@ final class MusicAccountStore {
         loggedInSources.compactMap { accounts[$0] }
     }
 
+    var playlistSynchronizationIdentity: PlaylistSynchronizationIdentity {
+        .init(hasBootstrapped: hasBootstrapped, sessions: supportedSources.map {
+            .init(source: $0, accountID: accounts[$0]?.id, version: sessionVersion(for: $0))
+        })
+    }
+
     var primaryAccount: MusicSourceAccount? {
         activeAccounts.first
     }
@@ -84,8 +119,33 @@ final class MusicAccountStore {
         accounts[source]
     }
 
+    /// Writes must not start against a displayed account while a login or
+    /// logout is replacing its authenticated session.
+    func playlistMutationAccount(for source: CatalogSource) -> MusicSourceAccount? {
+        guard loginAttempts[source] == nil, !signingOutSources.contains(source) else { return nil }
+        return accounts[source]
+    }
+
     func sessionVersion(for source: CatalogSource) -> UInt64 {
         accountSessionVersions[source, default: 0]
+    }
+
+    func libraryCommitTicket(for source: CatalogSource, accountID: String, version: UInt64) -> LibraryCommitTicket? {
+        guard playlistMutationAccount(for: source)?.id == accountID,
+              sessionVersion(for: source) == version else { return nil }
+        return libraryCommitAuthority.ticket(for: source.rawValue)
+    }
+
+    /// A header transaction can replace several accounts' playlists, including
+    /// the empty roster after logout. Any account-session change revokes this
+    /// one authority before a pending transaction can enter its final save.
+    func libraryRosterCommitTicket() -> LibraryCommitTicket {
+        libraryCommitAuthority.ticket(for: Self.libraryRosterScope)
+    }
+
+    private func waitForLibraryWrites(for source: CatalogSource) async {
+        await libraryCommitAuthority.waitForWrites(for: source.rawValue)
+        await libraryCommitAuthority.waitForWrites(for: Self.libraryRosterScope)
     }
 
     func requestLogin(for source: CatalogSource) {
@@ -94,19 +154,37 @@ final class MusicAccountStore {
     }
 
     func bootstrap() async {
-        guard !hasBootstrapped, !isBootstrapping else { return }
-        isBootstrapping = true
-        defer {
-            isBootstrapping = false
-            hasBootstrapped = true
+        if let bootstrapTask {
+            await bootstrapTask.value
+            return
         }
+        guard !hasBootstrapped else { return }
+        isBootstrapping = true
+        // The store owns this work. Cancelling one view must not cancel another
+        // caller waiting for the same restored accounts.
+        let task = Task {
+            await withTaskGroup(of: Void.self) { group in
+                for source in supportedSources {
+                    group.addTask { await self.bootstrapAccount(for: source) }
+                }
+            }
+            isBootstrapping = false
+            hasBootstrapped = !Task.isCancelled
+            bootstrapTask = nil
+        }
+        bootstrapTask = task
+        await task.value
+    }
 
-        for source in registry.accountSources {
-            guard let service = registry.accountService(for: source) else { continue }
-            if let account = await service.restoreAccount() {
+    private func bootstrapAccount(for source: CatalogSource) async {
+        let version = sessionVersion(for: source)
+        do {
+            if let account = try await restoredAccount(for: source, sessionVersion: version) {
                 accounts[source] = account
                 advanceAccountSession(for: source)
             }
+        } catch {
+            // A login, logout, or expiration superseded this startup request.
         }
     }
 
@@ -120,6 +198,9 @@ final class MusicAccountStore {
         guard service.supportedLoginMethods.contains(method) else {
             throw MusicServiceError.requestFailed("该音乐服务不支持所选登录方式")
         }
+        guard !signingOutSources.contains(source) else { throw CancellationError() }
+        cancelAccountLoads(for: source)
+        advanceAccountSession(for: source)
         let attempt = UUID().uuidString
         loginAttempts[source] = attempt
         do {
@@ -129,13 +210,18 @@ final class MusicAccountStore {
             loginAttempts[source] = ticket.id
             return ticket
         } catch {
-            if loginAttempts[source] == attempt { loginAttempts[source] = nil }
+            if loginAttempts[source] == attempt {
+                loginAttempts[source] = nil
+                advanceAccountSession(for: source)
+            }
             throw error
         }
     }
 
     func cancelQRCodeLogin(for source: CatalogSource) {
+        guard loginAttempts[source] != nil else { return }
         loginAttempts[source] = nil
+        advanceAccountSession(for: source)
     }
 
     func pollQRCodeLogin(_ ticket: MusicLoginTicket) async throws -> MusicLoginState {
@@ -144,11 +230,18 @@ final class MusicAccountStore {
         }
         let state = try await service.pollQRCodeLogin(ticket)
         if case .authenticated(let account) = state {
+            guard account.source == ticket.source else { throw MusicServiceError.invalidResponse }
             try Task.checkCancellation()
             guard loginAttempts[ticket.source] == ticket.id else { throw CancellationError() }
             let version = sessionVersion(for: ticket.source)
             do {
-                try await KeychainSessionStore.shared.publishLogin(for: ticket.source)
+                let storageRevision = await KeychainSessionStore.shared.currentMutationRevision(for: ticket.source)
+                guard sessionVersion(for: ticket.source) == version,
+                      loginAttempts[ticket.source] == ticket.id,
+                      !signingOutSources.contains(ticket.source) else { throw CancellationError() }
+                try await KeychainSessionStore.shared.publishLogin(
+                    for: ticket.source, expectedMutationRevision: storageRevision
+                )
                 synchronizationErrors[ticket.source] = nil
             } catch is CancellationError {
                 throw CancellationError()
@@ -169,39 +262,89 @@ final class MusicAccountStore {
     /// Re-read on foreground entry and periodically while the app is active. Keychain
     /// synchronization is eventual and has no reliable "download now" operation.
     func synchronizeAccounts() async {
-        guard hasBootstrapped, !isSynchronizing else { return }
+        if let synchronizationTask {
+            await synchronizationTask.value
+            return
+        }
+        guard hasBootstrapped else { return }
         isSynchronizing = true
-        defer { isSynchronizing = false }
-        for source in supportedSources {
-            guard !Task.isCancelled else { return }
-            do {
-                try await synchronizeAccount(for: source)
-                synchronizationErrors[source] = nil
-            } catch is CancellationError {
-                continue
-            } catch {
-                synchronizationErrors[source] = error.localizedDescription
+        let task = Task {
+            await withTaskGroup(of: Void.self) { group in
+                for source in supportedSources {
+                    group.addTask { await self.synchronizeAccountAndRecordError(for: source) }
+                }
             }
+            isSynchronizing = false
+            synchronizationTask = nil
+        }
+        synchronizationTask = task
+        await task.value
+    }
+
+    private func synchronizeAccountAndRecordError(for source: CatalogSource) async {
+        do {
+            try await synchronizeAccount(for: source)
+            synchronizationErrors[source] = nil
+        } catch is CancellationError {
+            return
+        } catch {
+            synchronizationErrors[source] = error.localizedDescription
         }
     }
 
     func restoreFromICloud(for source: CatalogSource) async throws -> Bool {
-        guard loginAttempts[source] == nil, !signingOutSources.contains(source) else {
-            throw CancellationError()
-        }
-        try await KeychainSessionStore.shared.resumeSynchronization(for: source)
-        try await synchronizeAccount(for: source)
+        try await synchronizeAccount(for: source, restoringFromICloud: true)
         synchronizationErrors[source] = nil
         return accounts[source] != nil
     }
 
-    private func synchronizeAccount(for source: CatalogSource) async throws {
+    private func synchronizeAccount(for source: CatalogSource, restoringFromICloud: Bool = false) async throws {
+        guard loginAttempts[source] == nil, !signingOutSources.contains(source) else {
+            throw CancellationError()
+        }
+        if let load = accountSynchronizationLoads[source] {
+            let version = sessionVersion(for: source)
+            try await load.task.value
+            try Task.checkCancellation()
+            if restoringFromICloud, !load.restoresFromICloud {
+                // The earlier check may have observed the device-local logout
+                // marker. Explicit restore must re-enable import and then check
+                // again, rather than reuse that pre-restore result.
+                try validateAccountOperation(for: source, sessionVersion: version)
+                try await synchronizeAccount(for: source, restoringFromICloud: true)
+            }
+            return
+        }
+        let id = UUID()
+        let task = Task {
+            defer {
+                if accountSynchronizationLoads[source]?.id == id {
+                    accountSynchronizationLoads[source] = nil
+                }
+            }
+            try await performAccountSynchronization(for: source, restoringFromICloud: restoringFromICloud)
+        }
+        accountSynchronizationLoads[source] = AccountSynchronizationLoad(
+            id: id, restoresFromICloud: restoringFromICloud, task: task
+        )
+        try await task.value
+        try Task.checkCancellation()
+    }
+
+    private func performAccountSynchronization(for source: CatalogSource, restoringFromICloud: Bool) async throws {
         guard loginAttempts[source] == nil, !signingOutSources.contains(source),
-              let service = registry.accountService(for: source) else { return }
+              let service = registry.accountService(for: source) else { throw CancellationError() }
         var version = sessionVersion(for: source)
+        if restoringFromICloud {
+            let storageRevision = await KeychainSessionStore.shared.currentMutationRevision(for: source)
+            try validateAccountOperation(for: source, sessionVersion: version)
+            try await KeychainSessionStore.shared.resumeSynchronization(
+                for: source, expectedMutationRevision: storageRevision
+            )
+            try validateAccountOperation(for: source, sessionVersion: version)
+        }
         let changed = try await service.reloadStoredSession()
-        guard version == sessionVersion(for: source), loginAttempts[source] == nil,
-              !signingOutSources.contains(source) else { throw CancellationError() }
+        try validateAccountOperation(for: source, sessionVersion: version)
         if changed {
             invalidateHomeRecommendations(for: source)
             accounts[source] = nil
@@ -210,10 +353,7 @@ final class MusicAccountStore {
         }
         try Task.checkCancellation()
         guard changed || accounts[source] == nil else { return }
-        let account = await service.restoreAccount()
-        try Task.checkCancellation()
-        guard version == sessionVersion(for: source), loginAttempts[source] == nil,
-              !signingOutSources.contains(source) else { throw CancellationError() }
+        let account = try await restoredAccount(for: source, sessionVersion: version)
         if let account {
             accounts[source] = account
             advanceAccountSession(for: source)
@@ -222,10 +362,8 @@ final class MusicAccountStore {
 
     func refreshAccount(for source: CatalogSource) async throws {
         let current = try currentAccount(for: source)
-        guard let service = registry.accountService(for: source) else {
-            throw MusicServiceError.sourceUnavailable
-        }
-        guard let refreshed = await service.restoreAccount() else {
+        let version = sessionVersion(for: source)
+        guard let refreshed = try await restoredAccount(for: source, sessionVersion: version) else {
             throw MusicServiceError.requestFailed("未能更新\(source.displayName)账号资料")
         }
         guard accounts[source] == current else {
@@ -240,6 +378,41 @@ final class MusicAccountStore {
             advanceAccountSession(for: source)
         }
         accounts[source] = refreshed
+    }
+
+    private func restoredAccount(for source: CatalogSource, sessionVersion version: UInt64) async throws -> MusicSourceAccount? {
+        try validateAccountOperation(for: source, sessionVersion: version)
+        guard let service = registry.accountService(for: source) else {
+            throw MusicServiceError.sourceUnavailable
+        }
+        let load: AccountRestoreLoad
+        if let current = accountRestoreLoads[source], current.sessionVersion == version {
+            load = current
+        } else {
+            accountRestoreLoads[source]?.task.cancel()
+            load = AccountRestoreLoad(
+                id: UUID(), sessionVersion: version, task: Task { await service.restoreAccount() }
+            )
+            accountRestoreLoads[source] = load
+        }
+        defer {
+            if accountRestoreLoads[source]?.id == load.id { accountRestoreLoads[source] = nil }
+        }
+        let account = await load.task.value
+        try validateAccountOperation(for: source, sessionVersion: version)
+        guard account == nil || account?.source == source else { throw MusicServiceError.invalidResponse }
+        return account
+    }
+
+    private func validateAccountOperation(for source: CatalogSource, sessionVersion version: UInt64) throws {
+        try Task.checkCancellation()
+        guard sessionVersion(for: source) == version, loginAttempts[source] == nil,
+              !signingOutSources.contains(source) else { throw CancellationError() }
+    }
+
+    private func cancelAccountLoads(for source: CatalogSource) {
+        accountRestoreLoads.removeValue(forKey: source)?.task.cancel()
+        accountSynchronizationLoads.removeValue(forKey: source)?.task.cancel()
     }
 
     func homeRecommendations(
@@ -414,14 +587,27 @@ final class MusicAccountStore {
     func logout(_ source: CatalogSource, scope: MusicAccountLogoutScope) async throws {
         guard let service = registry.accountService(for: source) else { return }
         guard signingOutSources.insert(source).inserted else { return }
-        defer { signingOutSources.remove(source) }
+        defer {
+            signingOutSources.remove(source)
+            // Both successful and failed logout make eligibility observable;
+            // the displayed account can remain identical after a failure.
+            advanceAccountSession(for: source)
+        }
+        cancelAccountLoads(for: source)
         loginAttempts[source] = nil
         advanceAccountSession(for: source)
-        try await service.logout(scope: scope)
+        do {
+            try await service.logout(scope: scope)
+        } catch {
+            await waitForLibraryWrites(for: source)
+            throw error
+        }
+        // A commit admitted before revocation cannot be undone by logout.
+        // Await its database/UI handoff without occupying the main thread.
+        await waitForLibraryWrites(for: source)
         synchronizationErrors[source] = nil
         invalidateHomeRecommendations(for: source)
         accounts[source] = nil
-        advanceAccountSession(for: source)
         if pendingLoginSource == source {
             pendingLoginSource = nil
         }
@@ -463,6 +649,8 @@ final class MusicAccountStore {
     }
 
     private func advanceAccountSession(for source: CatalogSource) {
+        libraryCommitAuthority.revoke(for: source.rawValue)
+        libraryCommitAuthority.revoke(for: Self.libraryRosterScope)
         accountSessionVersions[source, default: 0] &+= 1
     }
 }

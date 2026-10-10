@@ -1,4 +1,5 @@
 import Foundation
+import SwiftData
 
 nonisolated struct PyncmdArtworkRequest {
     init?(source: CatalogSource, id: String, size: Int) { nil }
@@ -61,22 +62,71 @@ nonisolated struct PyncmdArtworkRequest {
         precondition(bounded.works.count == 2 && bounded.works[1].albums[0].id == overflow.id,
                      "Deduplication must not consume albums beyond a visible shelf's limit")
 
+        let container = try ModelContainer(for: Schema(ElkSchema.models),
+            configurations: [ModelConfiguration(isStoredInMemoryOnly: true)])
+        let context = ModelContext(container)
+        context.autosaveEnabled = false
+        let recentPlaylist = Playlist(source: .mock, providerID: "recent", name: "Recent", kind: .recentlyPlayed)
+        context.insert(recentPlaylist)
         let artistRecord = LocalArtistRecord(matchKey: "a")
         artistRecord.name = "Artist A"
         artistRecord.providerReferencesData = try JSONEncoder().encode([a.id])
         let albumRecord = LocalAlbumRecord(matchKey: "heard")
+        albumRecord.title = "Heard"
         albumRecord.providerReferencesData = try JSONEncoder().encode([heard.id])
         let record = LocalTrackRecord(matchKey: "track")
+        record.title = "Track"
         record.artists = [artistRecord]
         record.album = albumRecord
-        let entry = PlaylistEntry(position: 0)
+        let entry = PlaylistEntry(position: 0, playlist: recentPlaylist)
         entry.record = record
         entry.lastPlayedAt = now
         entry.recentPlayCount = 2
-        let persisted = HomeArtistProfile.snapshot(recent: [entry], favoriteArtists: [], tracks: [], albums: [], now: now)
+        context.insert(artistRecord); context.insert(albumRecord); context.insert(record); context.insert(entry)
+        try context.save()
+        try await LibraryReadStore.reload(in: context)
+        let read = LibraryReadStore.shared(in: context).snapshot
+        let persisted = HomeArtistProfile.snapshot(recent: read.recentEntries, favoriteArtists: [],
+            tracks: [], albums: [], library: read, now: now)
         precondition(persisted.interests.first?.playCount == 2 && persisted.heardAlbumIDs == [heard.id])
-        precondition(HomeArtistProfile.snapshot(recent: [], favoriteArtists: [], tracks: [record], albums: [], now: now).interests.isEmpty,
-                     "Cached or imported tracks alone are not preference evidence")
+        precondition(HomeArtistProfile.snapshot(recent: [], favoriteArtists: [], tracks: read.tracks,
+            albums: [], library: read, now: now).interests.isEmpty,
+            "Cached or imported tracks alone are not preference evidence")
+
+        let asyncPersisted = try await HomeArtistProfile.snapshotAsync(
+            recent: read.recentEntries, favoriteArtists: [], favoriteEntries: [], albums: [], library: read, now: now)
+        precondition(asyncPersisted == persisted, "Background ranking preserves recent artist signals")
+        let favoritePlaylist = Playlist(source: .mock, providerID: "favorites", name: "Favorites", kind: .favorites)
+        let favoriteEntry = PlaylistEntry(position: 0, playlist: favoritePlaylist)
+        favoriteEntry.record = record
+        artistRecord.isFavorite = true
+        context.insert(favoritePlaylist); context.insert(favoriteEntry)
+        let unpublished = LibraryReadStore.shared(in: context).snapshot
+        precondition(unpublished.revision == read.revision && unpublished.favoriteEntries.isEmpty,
+                     "Unsaved favorite edits do not mutate published preference evidence")
+        precondition(HomeArtistProfile.snapshot(recent: unpublished.recentEntries,
+            favoriteArtists: unpublished.favoriteArtists, tracks: unpublished.tracks,
+            albums: unpublished.albums, library: unpublished, now: now) == persisted)
+        try context.save()
+        try await LibraryReadStore.reload(in: context)
+        let favoriteRead = LibraryReadStore.shared(in: context).snapshot
+        precondition(favoriteRead.revision != read.revision && favoriteRead.favoriteEntries.count == 1)
+        let syncFavorites = HomeArtistProfile.snapshot(recent: favoriteRead.recentEntries,
+            favoriteArtists: favoriteRead.favoriteArtists, tracks: favoriteRead.tracks,
+            albums: favoriteRead.albums, library: favoriteRead, now: now)
+        let duplicateFavorites = favoriteRead.favoriteEntries + favoriteRead.favoriteEntries
+        let asyncFavorites = try await HomeArtistProfile.snapshotAsync(
+            recent: favoriteRead.recentEntries, favoriteArtists: favoriteRead.favoriteArtists,
+            favoriteEntries: duplicateFavorites, albums: favoriteRead.albums, library: favoriteRead, now: now)
+        precondition(asyncFavorites == syncFavorites, "Duplicate favorite entries do not double-count a recording")
+        let cancelledSnapshot = Task { @MainActor in
+            try Task.checkCancellation()
+            return try await HomeArtistProfile.snapshotAsync(recent: favoriteRead.recentEntries,
+                favoriteArtists: [], favoriteEntries: [], albums: [], library: favoriteRead, now: now)
+        }
+        cancelledSnapshot.cancel()
+        do { _ = try await cancelledSnapshot.value; preconditionFailure("Cancelled snapshots must not publish") }
+        catch is CancellationError {} // Leaving Home cancels pending work.
 
         let service = ArtistFixture()
         service.responses[a.id] = [new, old, heard, album("wrong-artist", days: 1, artist: b)]

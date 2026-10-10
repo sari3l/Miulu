@@ -10,6 +10,18 @@ nonisolated struct SearchBrowseCategory: Identifiable, Hashable, Sendable {
 
 /// Public provider catalogues. No account cookies or third-party API proxy.
 nonisolated struct SearchBrowseService: Sendable {
+    private static let sharedSession: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpCookieStorage = nil
+        configuration.httpShouldSetCookies = false
+        configuration.timeoutIntervalForRequest = 20
+        configuration.timeoutIntervalForResource = 30
+        return URLSession(configuration: configuration)
+    }()
+
+    // With approachable concurrency, a plain nonisolated async method can
+    // inherit the caller's actor. Keep JSON parsing and mapping off the UI actor.
+    @concurrent
     func categories(source: CatalogSource) async throws -> [SearchBrowseCategory]? {
         switch source {
         case .netease:
@@ -40,6 +52,7 @@ nonisolated struct SearchBrowseService: Sendable {
         }
     }
 
+    @concurrent
     func playlists(category: SearchBrowseCategory, page: Int, limit: Int = 30) async throws -> [MusicPlaylistSnapshot] {
         let limit = min(30, max(1, limit))
         let source = category.source
@@ -84,11 +97,7 @@ nonisolated struct SearchBrowseService: Sendable {
         var request = URLRequest(url: components.url!)
         request.timeoutInterval = 20
         request.setValue(source == .qq ? "https://y.qq.com/" : "https://music.163.com/", forHTTPHeaderField: "Referer")
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.httpCookieStorage = nil
-        let session = URLSession(configuration: configuration)
-        defer { session.finishTasksAndInvalidate() }
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await Self.sharedSession.data(for: request)
         try Task.checkCancellation()
         guard let response = response as? HTTPURLResponse, (200..<300).contains(response.statusCode),
               let body = try JSONSerialization.jsonObject(with: data) as? [String: Any],

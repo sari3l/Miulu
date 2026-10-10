@@ -11,6 +11,7 @@ actor CatalogResponseCache {
     }
     private var values: [String: Entry] = [:]
     private var clock: UInt64 = 0
+    private var generation = UUID()
     private(set) var byteCount = 0
     private let maximumBytes: Int
     private let maximumEntries: Int
@@ -32,6 +33,19 @@ actor CatalogResponseCache {
         return value
     }
 
+    /// Capture the invalidation token with the read, before any provider work.
+    func lookup<Value: Codable & Sendable>(for key: String, as type: Value.Type) -> (value: Value?, generation: UUID) {
+        (value(for: key, as: type), generation)
+    }
+
+    @discardableResult
+    func insert<Value: Codable & Sendable>(_ value: Value, for key: String,
+                                          ifGeneration expected: UUID, lifetime: TimeInterval = 900) -> Bool {
+        guard generation == expected else { return false }
+        insert(value, for: key, lifetime: lifetime)
+        return true
+    }
+
     func insert<Value: Codable & Sendable>(_ value: Value, for key: String, lifetime: TimeInterval = 900) {
         remove(key)
         guard maximumEntries > 0, let data = try? JSONEncoder().encode(value), data.count <= maximumBytes else { return }
@@ -45,7 +59,7 @@ actor CatalogResponseCache {
         byteCount += data.count
     }
 
-    func clear() { values.removeAll(); byteCount = 0 }
+    func clear() { generation = UUID(); values.removeAll(); byteCount = 0 }
     private func remove(_ key: String) { if let old = values.removeValue(forKey: key) { byteCount -= old.data.count } }
     nonisolated static func key(_ parts: [String]) -> String {
         parts.map { "\($0.utf8.count):\($0)" }.joined(separator: "|")

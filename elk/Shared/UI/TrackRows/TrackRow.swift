@@ -11,9 +11,9 @@ struct TrackRow: View {
     var index: Int? = nil
     var playbackQueue: [Track] = []
     var playbackQueueTitle: String? = nil
-    var currentPlaylist: Playlist? = nil
+    var currentPlaylist: LibraryPlaylistValue? = nil
     var currentAlbum: Album? = nil
-    var playlistEntry: PlaylistEntry? = nil
+    var playlistEntry: LibraryEntryValue? = nil
     var playsWithinCurrentQueue = false
     var playlistLayout: PlaylistTrackLayout? = nil
     var presentation: TrackRowPresentation = .standard
@@ -24,7 +24,8 @@ struct TrackRow: View {
     @Environment(LibraryCollectionStore.self) private var library
     @Environment(TrackRowHoverState.self) private var hoverState
     @Environment(\.modelContext) private var modelContext
-    @Query(sort: \Playlist.name) private var playlists: [Playlist]
+    @LibraryRead private var libraryRead: LibraryReadSnapshot
+    private var playlists: [LibraryPlaylistValue] { libraryRead.playlistsByName }
     @State private var errorMessage = ""
     @State private var isShowingError = false
     @FocusState private var isAddFocused: Bool
@@ -314,12 +315,12 @@ struct TrackRow: View {
         player.currentTrack?.libraryIdentity == track.libraryIdentity
     }
 
-    private var addDestinations: [Playlist] {
-        library.eligibleDestinations(for: track, playlists: playlists)
+    private var addDestinations: [LibraryPlaylistValue] {
+        library.eligibleDestinations(for: track, playlists: playlists, snapshot: libraryRead)
             .filter { $0.localID != currentPlaylist?.localID }
     }
 
-    private var moveDestinations: [Playlist] {
+    private var moveDestinations: [LibraryPlaylistValue] {
         addDestinations.filter { playlist in
             playlist.kind == .playlist
                 && (playlist.ownership == .local || playlist.source == track.source)
@@ -377,26 +378,30 @@ struct TrackRow: View {
     }
 
     private func toggleFavorite() {
-        do {
-            try library.toggleFavorite(track, in: modelContext)
-        } catch {
-            modelContext.rollback()
-            present(error)
-        }
-    }
-
-    private func add(to playlist: Playlist) {
         Task { @MainActor in
             do {
-                try await library.add(track, to: playlist, in: modelContext)
+                try await library.toggleFavorite(track, in: modelContext)
+            } catch is CancellationError {
+                return
             } catch {
-                modelContext.rollback()
                 present(error)
             }
         }
     }
 
-    private func move(to playlist: Playlist) {
+    private func add(to playlist: LibraryPlaylistValue) {
+        Task { @MainActor in
+            do {
+                try await library.add(track, to: playlist, in: modelContext)
+            } catch is CancellationError {
+                return
+            } catch {
+                present(error)
+            }
+        }
+    }
+
+    private func move(to playlist: LibraryPlaylistValue) {
         guard let currentPlaylist, let playlistEntry else { return }
         Task { @MainActor in
             do {
@@ -406,8 +411,9 @@ struct TrackRow: View {
                     to: playlist,
                     in: modelContext
                 )
+            } catch is CancellationError {
+                return
             } catch {
-                modelContext.rollback()
                 present(error)
             }
         }
@@ -422,8 +428,9 @@ struct TrackRow: View {
                     from: currentPlaylist,
                     in: modelContext
                 )
+            } catch is CancellationError {
+                return
             } catch {
-                modelContext.rollback()
                 present(error)
             }
         }

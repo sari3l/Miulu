@@ -33,7 +33,8 @@ final class ArtistCollaborationsState {
             isLoading = false
         }
         let request = generation
-        await store.record(seeds)
+        let graphGeneration = store.recordingGeneration()
+        guard await store.record(seeds, ifGeneration: graphGeneration) else { return }
         let cached = await store.collaborators(of: artist)
         guard request == generation, !Task.isCancelled else { return }
         collaborators = cached
@@ -41,14 +42,15 @@ final class ArtistCollaborationsState {
 
     func loadInitialBatch(using fetch: @Sendable (CatalogEntityID, Int, Int) async throws -> MusicCatalogPage<MusicTrackSnapshot>) async {
         guard !loadedInitialBatch else { return }
-        await loadMore(using: fetch)
-        if !Task.isCancelled, errorMessage == nil { loadedInitialBatch = true }
+        let completed = await loadMore(using: fetch)
+        if completed, !Task.isCancelled, errorMessage == nil { loadedInitialBatch = true }
     }
 
     /// Page the preferred working provider. Other known mappings are fallbacks,
     /// not extra catalogues that every artist visit must scan.
-    func loadMore(using fetch: @Sendable (CatalogEntityID, Int, Int) async throws -> MusicCatalogPage<MusicTrackSnapshot>) async {
-        guard let artist, !isLoading, !pending.isEmpty else { return }
+    @discardableResult
+    func loadMore(using fetch: @Sendable (CatalogEntityID, Int, Int) async throws -> MusicCatalogPage<MusicTrackSnapshot>) async -> Bool {
+        guard let artist, !isLoading, !pending.isEmpty else { return false }
         let request = generation
         isLoading = true
         errorMessage = nil
@@ -59,15 +61,16 @@ final class ArtistCollaborationsState {
                   let index = pending.firstIndex(where: { !failed.contains($0.id) }) else { break }
             var cursor = pending[index]
             do {
+                let graphGeneration = store.recordingGeneration()
                 let page = try await fetch(cursor.id, cursor.nextPage, 50)
                 try Task.checkCancellation()
-                guard request == generation else { return }
+                guard request == generation else { return false }
                 // Never synthesize a relationship to the page's artist: only
                 // actual credited coappearances can create graph edges.
-                await store.record(page.items)
+                guard await store.record(page.items, ifGeneration: graphGeneration) else { return false }
                 let items = await store.collaborators(of: artist)
                 try Task.checkCancellation()
-                guard request == generation else { return }
+                guard request == generation else { return false }
                 collaborators = items
                 pending.removeAll()
                 let newIDs = Set(page.items.map(\.id)).subtracting(cursor.seen)
@@ -77,12 +80,13 @@ final class ArtistCollaborationsState {
                     pending.append(cursor)
                 }
             } catch is CancellationError {
-                return
+                return false
             } catch {
-                guard request == generation, !Task.isCancelled else { return }
+                guard request == generation, !Task.isCancelled else { return false }
                 failed.insert(cursor.id)
                 errorMessage = "部分合作艺人暂时未能加载，可以重试。"
             }
         }
+        return request == generation && !Task.isCancelled
     }
 }

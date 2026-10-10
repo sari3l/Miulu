@@ -40,6 +40,7 @@ enum AppTab: Hashable {
 }
 
 enum Route: Hashable {
+    indirect case artwork(Route, sourceID: UUID)
     case album(UUID)
     case playlist(UUID)
     case artist(UUID)
@@ -61,6 +62,16 @@ enum Route: Hashable {
     case homeRecommendedTracks(HomeTrackQueueRoute)
     case homeRecommendedPlaylist(MusicPlaylistSnapshot)
     case homeEditorialPlaylists(title: String, playlists: [MusicPlaylistSnapshot])
+
+    var destination: Route {
+        if case .artwork(let route, _) = self { return route.destination }
+        return self
+    }
+
+    var artworkSourceID: UUID? {
+        if case .artwork(_, let sourceID) = self { return sourceID }
+        return nil
+    }
 }
 
 nonisolated struct CatalogQueryRoute: Hashable, Sendable {
@@ -96,7 +107,9 @@ extension View {
         modifier(PlaybackBarContentInset())
             .navigationDestination(for: Route.self) { route in
             Group {
-                switch route {
+                switch route.destination {
+                case .artwork:
+                    EmptyView()
                 case .album(let localID):
                     AlbumDetailView(localID: localID)
                 case .playlist(let localID):
@@ -142,6 +155,7 @@ extension View {
                 }
             }
             .modifier(PlaybackBarContentInset())
+            .musicArtworkZoom(sourceID: route.artworkSourceID)
         }
     }
 }

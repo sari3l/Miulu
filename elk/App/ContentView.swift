@@ -11,6 +11,7 @@ private enum MacLibraryLayout {
 #endif
 
 struct ContentView: View {
+    var startupURL: URL? = nil
     @Environment(\.modelContext) private var modelContext
     @Environment(PlayerController.self) private var player
     @Environment(SearchState.self) private var search
@@ -33,6 +34,7 @@ struct ContentView: View {
 #if os(iOS)
     @State private var widgetPlaybackTask: Task<Void, Never>?
     @State private var widgetPlaybackError: String?
+    @State private var widgetNavigationIntent = UUID()
 #endif
 #if os(macOS)
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -62,9 +64,6 @@ struct ContentView: View {
 #if os(iOS)
                 try await CarPlayServices.shared?.bootstrap()
 #else
-                try LegacyMockCatalogCleanup.run(in: modelContext)
-                try library.bootstrap(in: modelContext)
-                player.attach(to: modelContext)
                 await accounts.bootstrap()
                 try await syncAccountPlaylists()
 #endif
@@ -72,7 +71,7 @@ struct ContentView: View {
                 presentCollectionError(error)
             }
         }
-        .task(id: accounts.activeAccounts) {
+        .task(id: accounts.playlistSynchronizationIdentity) {
             guard accounts.hasBootstrapped else { return }
             do {
                 try await syncAccountPlaylists()
@@ -90,11 +89,17 @@ struct ContentView: View {
         }
         .onChange(of: search.text) { _, newValue in
             if !newValue.isEmpty {
+#if os(iOS)
+                invalidateWidgetNavigation()
+#endif
                 selection = .search
                 tab = .search
             }
         }
 #if os(iOS)
+        .task {
+            if let startupURL { handleSystemURL(startupURL) }
+        }
         .onOpenURL { url in
             handleSystemURL(url)
         }
@@ -111,11 +116,14 @@ struct ContentView: View {
 #if os(iOS)
     private func handleSystemURL(_ url: URL) {
         if url.scheme == "elk", url.host == "now-playing" {
+            invalidateWidgetNavigation()
             if player.currentTrack != nil { player.presentNowPlaying() }
             return
         }
         guard let route = ElkWidgetRoute(url: url) else { return }
         widgetPlaybackTask?.cancel()
+        widgetNavigationIntent = UUID()
+        let navigationIntent = widgetNavigationIntent
         switch route {
         case .open(let page):
             switch page {
@@ -124,10 +132,10 @@ struct ContentView: View {
                 homePath = []
             case .recent:
                 tab = .home
-                if let recent = try? library.recentPlaylist(in: modelContext) {
-                    homePath = [.playlist(recent.localID)]
-                } else {
-                    homePath = []
+                widgetPlaybackTask = Task { @MainActor in
+                    let recent = try? await library.recentPlaylist(in: modelContext)
+                    guard !Task.isCancelled, widgetNavigationIntent == navigationIntent else { return }
+                    homePath = recent.map { [.playlist($0.localID)] } ?? []
                 }
             case .lyrics:
                 if player.currentTrack != nil {
@@ -139,15 +147,17 @@ struct ContentView: View {
                 }
             }
         case .play(let itemID):
+            let playbackIntent = player.beginPlaybackIntent()
             widgetPlaybackTask = Task { @MainActor in
                 do {
                     // Explicit widget playback is the only launch path that
                     // selects audio. A normal cold launch leaves the bar empty.
-                    try CarPlayServices.shared?.prepareLocalLibrary()
-                    try await player.playWidget(itemID: itemID, context: modelContext)
+                    try await CarPlayServices.shared?.prepareLocalLibrary()
+                    try await player.playWidget(itemID: itemID, context: modelContext, playbackIntent: playbackIntent)
                 } catch is CancellationError {
                     return
                 } catch {
+                    guard player.isCurrentPlaybackIntent(playbackIntent), !Task.isCancelled else { return }
                     widgetPlaybackError = error.localizedDescription
                 }
             }
@@ -155,6 +165,7 @@ struct ContentView: View {
     }
 
     private func navigateFromPlayer(to route: Route) {
+        invalidateWidgetNavigation()
         switch tab {
         case .home: homePath.append(route)
         case .browse: browsePath.append(route)
@@ -162,6 +173,26 @@ struct ContentView: View {
         case .library: libraryPath.append(route)
         case .search: searchPath.append(route)
         }
+    }
+
+    private func invalidateWidgetNavigation() {
+        widgetNavigationIntent = UUID()
+    }
+
+    // Only user/navigation-system writes pass through these bindings. A widget
+    // completion cannot steal navigation after a tab change or another push.
+    private var navigationTab: Binding<AppTab> {
+        Binding(get: { tab }, set: { value in
+            if value != tab { invalidateWidgetNavigation() }
+            tab = value
+        })
+    }
+
+    private func navigationPath(_ path: Binding<[Route]>) -> Binding<[Route]> {
+        Binding(get: { path.wrappedValue }, set: { value in
+            if value != path.wrappedValue { invalidateWidgetNavigation() }
+            path.wrappedValue = value
+        })
     }
 #endif
 
@@ -310,10 +341,11 @@ struct ContentView: View {
     }
 
 #if !os(macOS)
+
     private var iosTabShell: some View {
-        TabView(selection: $tab) {
+        TabView(selection: navigationTab) {
             Tab("主页", systemImage: "house.fill", value: AppTab.home) {
-                NavigationStack(path: $homePath) {
+                NavigationStack(path: navigationPath($homePath)) {
                     HomeView()
                         .mobileMusicToolbar()
                         .withMusicDestinations()
@@ -321,28 +353,28 @@ struct ContentView: View {
                 .environment(\.recordsCatalogSearchHistory, false)
             }
             Tab("新发现", systemImage: "square.grid.2x2.fill", value: AppTab.browse) {
-                NavigationStack(path: $browsePath) {
+                NavigationStack(path: navigationPath($browsePath)) {
                     BrowseView()
                         .mobileMusicToolbar()
                         .withMusicDestinations()
                 }
             }
             Tab("电台", systemImage: "dot.radiowaves.left.and.right", value: AppTab.radio) {
-                NavigationStack(path: $radioPath) {
+                NavigationStack(path: navigationPath($radioPath)) {
                     RadioView()
                         .mobileMusicToolbar()
                         .withMusicDestinations()
                 }
             }
             Tab("资料库", systemImage: "play.square.stack.fill", value: AppTab.library) {
-                NavigationStack(path: $libraryPath) {
+                NavigationStack(path: navigationPath($libraryPath)) {
                     LibraryHomeView()
                         .mobileMusicToolbar(showsSettings: true)
                         .withMusicDestinations()
                 }
             }
             Tab("搜索", systemImage: "magnifyingglass", value: AppTab.search) {
-                NavigationStack(path: $searchPath) {
+                NavigationStack(path: navigationPath($searchPath)) {
                     SearchView()
                         .mobileMusicToolbar()
                         .withMusicDestinations()
@@ -396,6 +428,7 @@ struct ContentView: View {
     }
 
     private func presentCollectionError(_ error: Error) {
+        guard !(error is CancellationError) else { return }
         collectionErrorMessage = error.localizedDescription
         isShowingCollectionError = true
     }

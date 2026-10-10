@@ -9,7 +9,7 @@ private enum RadioStationPlaybackPhase: Equatable {
 struct RadioStationPlayableCard: View {
     let station: MusicRadioStationSnapshot
     let contextID: String
-    let playStation: (MusicRadioStationSnapshot) async throws -> Void
+    let playStation: (MusicRadioStationSnapshot, PlaybackIntent) async throws -> Void
     let login: () -> Void
 
     @Environment(PlayerController.self) private var player
@@ -94,9 +94,10 @@ struct RadioStationPlayableCard: View {
         let newRequestID = UUID()
         requestID = newRequestID
         phase = .loading
+        let intent = player.beginPlaybackIntent()
         Task { @MainActor in
             do {
-                try await playStation(station)
+                try await playStation(station, intent)
                 guard requestID == newRequestID else { return }
                 phase = .idle
                 requestID = nil
@@ -106,6 +107,11 @@ struct RadioStationPlayableCard: View {
                 requestID = nil
             } catch let error as MusicServiceError {
                 guard requestID == newRequestID else { return }
+                guard player.isCurrentPlaybackIntent(intent), !Task.isCancelled else {
+                    phase = .idle
+                    requestID = nil
+                    return
+                }
                 phase = .failed(
                     message: error.localizedDescription,
                     requiresLogin: error.requiresRadioLogin
@@ -113,6 +119,11 @@ struct RadioStationPlayableCard: View {
                 requestID = nil
             } catch {
                 guard requestID == newRequestID else { return }
+                guard player.isCurrentPlaybackIntent(intent), !Task.isCancelled else {
+                    phase = .idle
+                    requestID = nil
+                    return
+                }
                 phase = .failed(
                     message: error.localizedDescription,
                     requiresLogin: false
