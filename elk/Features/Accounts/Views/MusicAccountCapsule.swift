@@ -3,13 +3,20 @@ import SwiftUI
 
 struct MusicAccountCapsule: View {
     @Environment(MusicAccountStore.self) private var accounts
+    @Environment(MusicExperimentStore.self) private var experiments
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var appleMusicAccess = AppleMusicAccess.shared
     @State private var hoveredSource: CatalogSource?
     @State private var presentedSource: CatalogSource?
     @State private var logoState = AccountLoginState.signedOut
     @State private var ambienceState = AccountLoginState.signedOut
     @FocusState private var focusedSource: CatalogSource?
+
+    private var sources: [CatalogSource] {
+        experiments.appleMusicEnabled ? [.netease, .qq, .appleMusic] : [.netease, .qq]
+    }
 
     private enum Metrics {
         static let height: CGFloat = 44
@@ -28,17 +35,17 @@ struct MusicAccountCapsule: View {
 
             AccountCapsuleSeparator(
                 verticalInset: Metrics.separatorInset,
-                tilt: Metrics.separatorTilt
+                tilt: Metrics.separatorTilt,
+                segmentCount: sources.count
             )
                 .stroke(separatorStyle, lineWidth: 0.65)
                 .allowsHitTesting(false)
 
             HStack(spacing: 0) {
-                MusicSourceLogo(source: .netease, isLoggedIn: logoState.netease)
-                    .frame(maxWidth: .infinity)
-
-                MusicSourceLogo(source: .qq, isLoggedIn: logoState.qq)
-                    .frame(maxWidth: .infinity)
+                ForEach(sources) { source in
+                    MusicSourceLogo(source: source, isLoggedIn: logoState.isConnected(to: source))
+                        .frame(maxWidth: .infinity)
+                }
             }
             .frame(height: Metrics.logoSize)
             .padding(.horizontal, 7)
@@ -71,23 +78,30 @@ struct MusicAccountCapsule: View {
                 synchronizeVisualState(animated: false)
             }
         }
+        .task(id: scenePhase) {
+            if scenePhase == .active, experiments.appleMusicEnabled { await appleMusicAccess.refresh() }
+        }
+        .task(id: experiments.appleMusicEnabled) {
+            if experiments.appleMusicEnabled { await appleMusicAccess.refresh() }
+        }
+        .onChange(of: experiments.appleMusicEnabled) { _, enabled in
+            if !enabled {
+                if presentedSource == .appleMusic { presentedSource = nil }
+                if hoveredSource == .appleMusic { hoveredSource = nil }
+                if focusedSource == .appleMusic { focusedSource = nil }
+            }
+        }
     }
 
     private var currentLoginState: AccountLoginState {
         AccountLoginState(
             netease: accounts.account(for: .netease) != nil,
-            qq: accounts.account(for: .qq) != nil
+            qq: accounts.account(for: .qq) != nil,
+            appleMusic: experiments.appleMusicEnabled && appleMusicAccess.isAuthorized
         )
     }
 
     private var brandAmbience: LinearGradient {
-        let middleColor: Color
-        if ambienceState.netease && ambienceState.qq {
-            middleColor = Color(red: 0.91, green: 0.69, blue: 0.36).opacity(0.055)
-        } else {
-            middleColor = .clear
-        }
-
         return LinearGradient(
             stops: [
                 .init(
@@ -96,10 +110,15 @@ struct MusicAccountCapsule: View {
                         : .clear,
                     location: 0
                 ),
-                .init(color: middleColor, location: 0.5),
                 .init(
                     color: ambienceState.qq
                         ? MusicSourceBrand.qqLime.opacity(0.11)
+                        : .clear,
+                    location: 0.5
+                ),
+                .init(
+                    color: ambienceState.appleMusic
+                        ? MusicSourceBrand.appleMusicPink.opacity(0.11)
                         : .clear,
                     location: 1
                 ),
@@ -117,7 +136,9 @@ struct MusicAccountCapsule: View {
                 .clear,
             ],
             center: UnitPoint(
-                x: highlightedSource == .qq ? 0.76 : 0.24,
+                x: highlightedSource.map {
+                    (Double(sources.firstIndex(of: $0) ?? 0) + 0.5) / Double(sources.count)
+                } ?? 0.5,
                 y: 0.45
             ),
             startRadius: 0,
@@ -145,8 +166,9 @@ struct MusicAccountCapsule: View {
 
     private var hitAreas: some View {
         HStack(spacing: 0) {
-            sourceButton(.netease, isLoggedIn: currentLoginState.netease)
-            sourceButton(.qq, isLoggedIn: currentLoginState.qq)
+            ForEach(sources) { source in
+                sourceButton(source, isLoggedIn: currentLoginState.isConnected(to: source))
+            }
         }
     }
 
@@ -172,16 +194,25 @@ struct MusicAccountCapsule: View {
             }
         }
         .accessibilityLabel(source.displayName)
-        .accessibilityValue(isLoggedIn ? "已登录" : "未登录")
+        .accessibilityValue(connectionStatus(for: source, isLoggedIn: isLoggedIn))
         .accessibilityHint("打开\(source.displayName)账户菜单")
-        .help("\(source.displayName) · \(isLoggedIn ? "已登录" : "未登录")")
+        .accessibilityIdentifier("music-account-\(source.rawValue)")
+        .help("\(source.displayName) · \(connectionStatus(for: source, isLoggedIn: isLoggedIn))")
         .popover(
             isPresented: presentationBinding(for: source),
             attachmentAnchor: .rect(.bounds),
             arrowEdge: .top
         ) {
-            MusicSourceAccountPopover(source: source)
+            if source == .appleMusic {
+                AppleMusicAccountPopover()
+            } else {
+                MusicSourceAccountPopover(source: source)
+            }
         }
+    }
+
+    private func connectionStatus(for source: CatalogSource, isLoggedIn: Bool) -> String {
+        source == .appleMusic ? appleMusicAccess.statusText : (isLoggedIn ? "已登录" : "未登录")
     }
 
     private func presentationBinding(for source: CatalogSource) -> Binding<Bool> {
@@ -207,6 +238,7 @@ struct MusicAccountCapsule: View {
 
         let gainedLogin = (!logoState.netease && newState.netease)
             || (!logoState.qq && newState.qq)
+            || (!logoState.appleMusic && newState.appleMusic)
 
         if gainedLogin {
             withAnimation(.easeInOut(duration: 0.3)) {
@@ -227,28 +259,42 @@ struct MusicAccountCapsule: View {
 private struct AccountLoginState: Equatable {
     var netease: Bool
     var qq: Bool
+    var appleMusic: Bool
 
-    static let signedOut = AccountLoginState(netease: false, qq: false)
+    static let signedOut = AccountLoginState(netease: false, qq: false, appleMusic: false)
+
+    func isConnected(to source: CatalogSource) -> Bool {
+        switch source {
+        case .netease: netease
+        case .qq: qq
+        case .appleMusic: appleMusic
+        default: false
+        }
+    }
 }
 
 private struct AccountCapsuleSeparator: Shape {
     let verticalInset: CGFloat
     let tilt: CGFloat
+    let segmentCount: Int
 
     func path(in rect: CGRect) -> Path {
         var path = Path()
-        path.move(
-            to: CGPoint(
-                x: rect.midX + tilt / 2,
-                y: rect.minY + verticalInset
+        for index in 1..<segmentCount {
+            let x = rect.minX + rect.width * CGFloat(index) / CGFloat(segmentCount)
+            path.move(
+                to: CGPoint(
+                    x: x + tilt / 2,
+                    y: rect.minY + verticalInset
+                )
             )
-        )
-        path.addLine(
-            to: CGPoint(
-                x: rect.midX - tilt / 2,
-                y: rect.maxY - verticalInset
+            path.addLine(
+                to: CGPoint(
+                    x: x - tilt / 2,
+                    y: rect.maxY - verticalInset
+                )
             )
-        )
+        }
         return path
     }
 }

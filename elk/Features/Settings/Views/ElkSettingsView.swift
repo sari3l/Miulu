@@ -6,6 +6,7 @@ private enum ElkSettingsSection: String, CaseIterable, Identifiable {
     case accounts
     case unlock
     case storage
+    case experiments
     case about
 
     var id: String { rawValue }
@@ -16,6 +17,7 @@ private enum ElkSettingsSection: String, CaseIterable, Identifiable {
         case .accounts: "账号管理"
         case .unlock: "备用音源"
         case .storage: "存储管理"
+        case .experiments: "实验室"
         case .about: "关于"
         }
     }
@@ -26,6 +28,7 @@ private enum ElkSettingsSection: String, CaseIterable, Identifiable {
         case .accounts: "person.crop.circle"
         case .unlock: "antenna.radiowaves.left.and.right"
         case .storage: "internaldrive"
+        case .experiments: "flask"
         case .about: "info.circle"
         }
     }
@@ -54,6 +57,8 @@ struct ElkSettingsView: View {
                 UnlockSettingsView()
             case .storage:
                 StorageSettingsView()
+            case .experiments:
+                MusicExperimentsSettingsView()
             case .about:
                 AboutSettingsView()
             }

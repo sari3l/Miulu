@@ -27,17 +27,30 @@ nonisolated struct UnblockLyricsQuery: Equatable, Sendable {
     let source: CatalogSource
     let lyricID: String?
     let playbackID: String
+    let title: String
+    let artists: [String]
+    let album: String
+    let duration: TimeInterval
 
-    init(source: CatalogSource, lyricID: String?, playbackID: String) {
+    init(source: CatalogSource, lyricID: String?, playbackID: String,
+         title: String = "", artists: [String] = [], album: String = "", duration: TimeInterval = 0) {
         self.source = source
         self.lyricID = lyricID
         self.playbackID = playbackID
+        self.title = title
+        self.artists = artists
+        self.album = album
+        self.duration = duration
     }
 
     init(_ request: CatalogLyricsRequest) {
         source = request.source
         lyricID = request.lyricID
         playbackID = request.playbackID
+        title = request.title
+        artists = request.artists
+        album = request.album
+        duration = request.duration
     }
 
     var preferredID: String? {
@@ -269,15 +282,63 @@ nonisolated enum UnblockService {
         try await resolve(UnblockQuery(track), bitrate: bitrate)
     }
 
-    static func resolveLyrics(_ query: UnblockLyricsQuery) async throws -> ResolvedLyrics? {
+    static func resolveLyrics(
+        _ query: UnblockLyricsQuery,
+        client: PyncmdClient = .shared
+    ) async throws -> ResolvedLyrics? {
         try Task.checkCancellation()
-        guard let source = PyncmdSource(catalogSource: query.source),
-              let id = query.preferredID
-        else {
-            return nil
+        if let source = PyncmdSource(catalogSource: query.source), let id = query.preferredID {
+            return try await loadLyrics(source: source, id: id, client: client)
         }
+        guard query.source == .appleMusic else { return nil }
 
-        let lyrics = try await PyncmdClient.shared.lyrics(source: source, id: id)
+        // Apple identifiers belong only to MusicKit. Search supported catalogs
+        // for the same recording and use their own lyric IDs without resolving audio.
+        let title = query.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let artists = query.artists.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && $0 != "未知艺人" }
+        guard !title.isEmpty, !artists.isEmpty else { return nil }
+        let searchText = ([title] + Array(artists.prefix(2))).joined(separator: " ")
+        var lastError: Error?
+        for source in [PyncmdSource.joox, .netease] {
+            try Task.checkCancellation()
+            do {
+                let items = try await client.search(searchText, source: source, limit: 10)
+                try Task.checkCancellation()
+                let matches = items.filter {
+                    isSameRecording($0, title: title, artists: artists,
+                                    album: query.album, duration: query.duration)
+                }
+                var attemptedIDs = Set<String>()
+                for item in matches {
+                    let id = item.lyricID?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let lyricID = id.flatMap { $0.isEmpty ? nil : $0 } ?? item.id
+                    guard attemptedIDs.insert(lyricID).inserted else { continue }
+                    try Task.checkCancellation()
+                    do {
+                        if let lyrics = try await loadLyrics(source: source, id: lyricID, client: client) {
+                            return lyrics
+                        }
+                    } catch is CancellationError {
+                        throw CancellationError()
+                    } catch {
+                        lastError = error
+                    }
+                }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                lastError = error
+            }
+        }
+        if let lastError { throw lastError }
+        return nil
+    }
+
+    private static func loadLyrics(
+        source: PyncmdSource, id: String, client: PyncmdClient
+    ) async throws -> ResolvedLyrics? {
+        let lyrics = try await client.lyrics(source: source, id: id)
         try Task.checkCancellation()
         let original = lyrics.original.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !original.isEmpty else { return nil }

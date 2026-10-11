@@ -13,7 +13,7 @@ struct SearchView: View {
         Group {
             if let source = search.activeSource {
                 if search.submittedQuery.isEmpty {
-                    SearchLandingView(source: source)
+                    SearchLandingView(source: search.browseSource)
                 } else {
                     ScrollView {
                         SearchResultsContent(
@@ -418,6 +418,15 @@ private struct SearchSourceLogo: View {
                     .saturation(isSelected ? 1 : 0)
                     .brightness(isSelected ? 0 : -0.18)
                     .opacity(isSelected ? 1 : 0.62)
+                    .frame(width: logoSize, height: logoSize)
+            case .appleMusic:
+                Image("AppleMusicLogo")
+                    .renderingMode(.template)
+                    .resizable()
+                    .scaledToFit()
+                    .foregroundStyle(
+                        isSelected ? MusicSourceBrand.appleMusicPink : Color.secondary.opacity(0.72)
+                    )
                     .frame(width: logoSize, height: logoSize)
             default:
                 Image(systemName: source.systemImage)

@@ -7,7 +7,7 @@ python3 - "$project_root" "$probe_dir" <<'PY_FREEZE'
 from pathlib import Path
 import sys, shutil, json, hashlib
 root, out = map(Path, sys.argv[1:]); dest = out/'source'
-files = ['elk/Models/MusicModels.swift', 'elk/Models/LocalLibraryRecords.swift', 'elk/Models/LibraryIdentityAlias.swift', 'elk/Models/MusicDisplayText.swift', 'elk/Library/LibraryReadSnapshot.swift', 'elk/Library/LibraryCommitTicket.swift', 'elk/Services/MusicSourceService.swift', 'elk/Accounts/MusicAccountStore.swift', 'elk/Accounts/MusicQRCodeLoginFlow.swift', 'script/check_account_concurrency.swift']
+files = ['elk/Services/MusicExperimentStore.swift', 'elk/Models/MusicModels.swift', 'elk/Models/LocalLibraryRecords.swift', 'elk/Models/LibraryIdentityAlias.swift', 'elk/Models/MusicDisplayText.swift', 'elk/Library/LibraryReadSnapshot.swift', 'elk/Library/LibraryCommitTicket.swift', 'elk/Services/MusicSourceService.swift', 'elk/Accounts/MusicAccountStore.swift', 'elk/Accounts/MusicQRCodeLoginFlow.swift', 'script/check_account_concurrency.swift']
 for p in dest.glob('*.swift'): p.unlink()
 for p in files: shutil.copyfile(root/p, dest/Path(p).name)
 # Compile-only value declarations are sliced verbatim from production. The

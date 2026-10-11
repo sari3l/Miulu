@@ -13,6 +13,7 @@ struct ElkApp: App {
     @State private var library: LibraryCollectionStore
     @State private var discovery: MusicDiscoveryStore
     @State private var unlockChannels = UnlockChannelStore.shared
+    @State private var experiments = MusicExperimentStore.shared
     @State private var isLibraryReady = false
     @State private var startupError: String?
     @State private var startupTask: Task<Void, Error>?
@@ -24,11 +25,16 @@ struct ElkApp: App {
 #endif
 
     init() {
-        let registry = MusicSourceRegistry(
-            netease: NeteaseMusicService.shared,
-            qq: QQMusicService.shared,
-            joox: JooxMusicService.shared
-        )
+        let experiments = MusicExperimentStore.shared
+        let access = experiments.access
+        let registry = MusicSourceRegistry(services: [
+            .netease: NeteaseMusicService.shared,
+            .qq: QQMusicService.shared,
+            .joox: JooxMusicService.shared,
+            .appleMusic: AppleMusicService.shared,
+        ], isSourceEnabled: { source in
+            source != .appleMusic || access.isEnabled(.appleMusic)
+        })
         let catalog = MusicCatalogService(registry: registry)
         let accounts = MusicAccountStore(registry: registry)
         let library = LibraryCollectionStore(registry: registry, accountSession: { source in
@@ -41,8 +47,20 @@ struct ElkApp: App {
             accounts.libraryRosterCommitTicket()
         })
         let player = PlayerController(catalog: catalog, library: library)
-        let search = SearchState(catalog: catalog)
+        let search = SearchState(catalog: catalog, experiments: experiments)
         let discovery = MusicDiscoveryStore(service: MusicDiscoveryService(registry: registry))
+        let unlockChannels = UnlockChannelStore.shared
+        experiments.onChange = { experiment in
+            switch experiment {
+            case .appleMusic:
+                accounts.sourceAvailabilityDidChange(for: .appleMusic)
+                search.sourceAvailabilityDidChange()
+                if !experiments.appleMusicEnabled { player.disableExperimentalPlayback(experiment) }
+            case .youtubeMusic:
+                unlockChannels.experimentalAvailabilityDidChange()
+                if !experiments.youtubeMusicEnabled { player.disableExperimentalPlayback(experiment) }
+            }
+        }
         _library = State(initialValue: library)
         _player = State(initialValue: player)
         _search = State(initialValue: search)
@@ -96,6 +114,7 @@ struct ElkApp: App {
                 }
                 .environment(accounts)
                 .environment(unlockChannels)
+                .environment(experiments)
             }
         }
         .windowStyle(.hiddenTitleBar)
@@ -128,6 +147,7 @@ struct ElkApp: App {
                         .environment(library)
                         .environment(discovery)
                         .environment(unlockChannels)
+                        .environment(experiments)
                 } else if let startupError {
                     VStack(spacing: 16) {
                         Text(startupError)

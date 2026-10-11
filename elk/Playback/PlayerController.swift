@@ -146,7 +146,7 @@ final class PlayerController {
     var currentTime: TimeInterval = 0
     private var engineIsPlaying = false
     /// Playback intent also covers resolving and buffering. Decorative activity
-    /// must follow AVPlayer's actual state, while pause remains available early.
+    /// must follow the active engine's actual state, while pause remains available early.
     var isPlaybackActive: Bool { isPlaying && !isResolving && engineIsPlaying }
     var isShuffled = false {
         didSet { invalidatePreparedTransition() }
@@ -214,8 +214,11 @@ final class PlayerController {
     }
 
     // Route pickers must observe player identity when an overlap hands off.
-    private var engine = AVPlayer()
-    @ObservationIgnored private var standbyEngine = AVPlayer()
+    @ObservationIgnored private let playback: PlaybackDispatcher
+    private var engine: AVPlayer { playback.audio.player }
+    private var standbyEngine: AVPlayer { playback.audio.standbyPlayer }
+    var activeEngineKind: PlaybackEngineKind? { playback.activeKind }
+    var supportsAppVolume: Bool { playback.activeKind != .appleMusic }
     var routePlayers: [AVPlayer] { [engine, standbyEngine] }
     private enum MixOrigin { case pending, autoplay, cycle }
     private struct PreparedTransition {
@@ -282,6 +285,7 @@ final class PlayerController {
     }
     @ObservationIgnored private var activeResolutionPlan: PlaybackResolutionPlan?
     @ObservationIgnored private var activeAttempt: PlaybackResolutionPlan.Attempt?
+    @ObservationIgnored private var resolvingAttempt: PlaybackResolutionPlan.Attempt?
     // Per queue entry, so navigation/retry keeps provenance while an inserted
     // search result cannot inherit the surrounding album or playlist's source.
     @ObservationIgnored private var queuePreferredSources: [UUID: CatalogSource] = [:]
@@ -306,9 +310,12 @@ final class PlayerController {
     init(catalog: MusicCatalogService, library: LibraryCollectionStore,
          prepareCatalogQueue: @escaping @Sendable ([MusicTrackSnapshot]) async -> [MusicTrackSnapshot] = { input in
              await Task.detached(priority: .userInitiated) { UnifiedCatalogIdentity.tracks(input) }.value
-         }, randomQueueOffset: @escaping (Int) -> Int = { Int.random(in: 0..<$0) }) {
+         }, randomQueueOffset: @escaping (Int) -> Int = { Int.random(in: 0..<$0) },
+         playback: PlaybackDispatcher? = nil) {
+        let playback = playback ?? PlaybackDispatcher()
         self.catalog = catalog
         self.library = library
+        self.playback = playback
         self.prepareCatalogQueue = prepareCatalogQueue
         self.randomQueueOffset = randomQueueOffset
         let defaults = UserDefaults.standard
@@ -324,7 +331,8 @@ final class PlayerController {
                 queue: .main
             ) { [weak self, weak playbackEngine] _ in
                 MainActor.assumeIsolated {
-                    guard let self, self.engine === playbackEngine, let currentItem = self.engine.currentItem else { return }
+                    guard let self, self.playback.activeKind == .audioURL,
+                          self.engine === playbackEngine, let currentItem = self.engine.currentItem else { return }
                     let seconds = self.engine.currentTime().seconds
                     if seconds.isFinite {
                         self.currentTime = seconds
@@ -356,7 +364,7 @@ final class PlayerController {
                 let didStartPlaying = change.newValue == .playing
                 let observedItemID = player.currentItem.map(ObjectIdentifier.init)
                 Task { @MainActor [weak self] in
-                    guard let self, self.engine === player else { return }
+                    guard let self, self.playback.activeKind == .audioURL, self.engine === player else { return }
                     let currentItemID = self.engine.currentItem.map(ObjectIdentifier.init)
                     guard observedItemID == currentItemID else { return }
                     self.engineIsPlaying = self.engine.timeControlStatus == .playing
@@ -386,11 +394,12 @@ final class PlayerController {
             onOutputDisconnected: { [weak self] in self?.pause() },
             onMediaServicesReset: { [weak self] in
                 self?.pause()
-                self?.engine.replaceCurrentItem(with: nil)
+                self?.playback.stop()
                 self?.refreshSystemMediaControls()
             }
         )
 #endif
+        playback.onEvent = { [weak self] event in self?.handlePlaybackEngineEvent(event) }
     }
 
     func presentNowPlaying() {
@@ -861,7 +870,8 @@ final class PlayerController {
     private func resumeCurrentTrack() {
         // A terminal failure can leave an unusable AVPlayerItem attached.
         // Resolve a fresh stream when retrying instead of replaying that item.
-        if engine.currentItem == nil || activeItemToken == nil || playbackError != nil {
+        if (playback.activeKind == .appleMusic ? !playback.isPrepared : engine.currentItem == nil)
+            || activeItemToken == nil || playbackError != nil {
             startPlayback()
         } else {
             if duration > 0, currentTime >= duration - 0.1 { seek(0) }
@@ -877,14 +887,48 @@ final class PlayerController {
         guard currentTrack != nil, isPlaying else { return }
         waitingForAutoplay = nil
         cancelAutomix()
-        engine.pause()
+        playback.pause()
         isPlaying = false
+    }
+
+    func disableExperimentalPlayback(_ experiment: MusicExperiment) {
+        // A prepared Automix item may also belong to the disabled channel.
+        cancelAutomix()
+        let attempts = [activeAttempt, resolvingAttempt].compactMap { $0 }
+        let affected: Bool
+        switch experiment {
+        case .appleMusic:
+            affected = playback.activeKind == .appleMusic || attempts.contains {
+                $0.route == .official && $0.request.source == .appleMusic
+            }
+        case .youtubeMusic:
+            affected = attempts.contains { $0.route == .unlock && $0.unlockChannel == .youtube }
+        }
+        guard affected else { return }
+        beginPlaybackIntent()
+        cancelQualitySwitch()
+        resolveTask?.cancel()
+        resolveTask = nil
+        resolveGeneration += 1
+        detachItemObservers()
+        playback.stop()
+        activeAttempt = nil
+        resolvingAttempt = nil
+        activeResolutionPlan = nil
+        activePlaybackRoute = nil
+        playbackProvenance = nil
+        actualBitrate = nil
+        activeStreamSize = nil
+        isResolvingSource = false
+        isPlaying = false
+        refreshSystemMediaControls()
     }
 
     func restartCurrentTrack() {
         guard currentTrack != nil else { return }
         beginPlaybackIntent()
-        guard engine.currentItem != nil, activeItemToken != nil else {
+        guard (playback.activeKind == .appleMusic ? playback.isPrepared : engine.currentItem != nil),
+              activeItemToken != nil else {
             startPlayback()
             return
         }
@@ -920,7 +964,7 @@ final class PlayerController {
             // Keep the intent alive while a finite recommendation request is
             // pending. Pause or any newer transport intent cancels this wait.
             waitingForAutoplay = reason
-            engine.pause()
+            playback.pause()
             detachItemObservers()
             isPlaying = true
             return
@@ -940,7 +984,7 @@ final class PlayerController {
                 return
             }
         }
-        engine.pause()
+        playback.pause()
         isPlaying = false
         waitingForAutoplay = nil
         refreshSystemMediaControls()
@@ -993,11 +1037,7 @@ final class PlayerController {
         let clamped = min(max(time, 0), duration)
         currentTime = clamped
         updateActiveLyricsLine(at: clamped)
-        engine.seek(
-            to: CMTime(seconds: clamped, preferredTimescale: 600),
-            toleranceBefore: .zero,
-            toleranceAfter: .zero
-        )
+        playback.seek(to: clamped)
         refreshSystemMediaControls()
         refreshLiveLyrics(force: true)
     }
@@ -1005,7 +1045,7 @@ final class PlayerController {
     var canSeek: Bool {
         // A prepared Automix item is already seekable while iOS asynchronously
         // activates its audio session. A user seek must still cancel the fade.
-        currentTrack != nil && !isResolvingSource && engine.currentItem?.status == .readyToPlay
+        currentTrack != nil && playbackError == nil && !isResolvingSource && playback.isPrepared
             && duration.isFinite && duration > 0
     }
 
@@ -1136,13 +1176,13 @@ final class PlayerController {
         activePlaybackRoute = nil
         actualBitrate = nil
         activeStreamSize = nil
-        engine.pause()
-        engine.replaceCurrentItem(with: nil)
+        playback.stop()
         detachItemObservers()
         refreshSystemMediaControls()
 
         let plan = resolutionPlan(for: track)
         activeAttempt = nil
+        resolvingAttempt = nil
         activeResolutionPlan = nil
         resolveTask = Task { await resolveAndLoad(plan, generation: generation) }
         persistSelectedTrack(track, generation: generation)
@@ -1495,7 +1535,7 @@ final class PlayerController {
         PlaybackResolutionPlan(
             recording: UnifiedRecordingStore.snapshot(track),
             officialSources: catalog.registry.catalogSources.filter {
-                catalog.registry.officialPlaybackService(for: $0) != nil
+                catalog.registry.supportsOfficialPlayback(for: $0)
             },
             cachedURL: track.source == .mock ? track.streamURL.flatMap(URL.init(string:)) : nil,
             preferredSource: queuePreferredSources[track.localID],
@@ -1553,7 +1593,7 @@ final class PlayerController {
             }
             return
         }
-        guard isAutomixEnabled, isPlaying, !isResolving, !isSwitchingQuality,
+        guard playback.activeKind == .audioURL, isAutomixEnabled, isPlaying, !isResolving, !isSwitchingQuality,
               catalogQueueTask == nil, repeatMode != .one,
               engine.timeControlStatus == .playing,
               !engine.isExternalPlaybackActive,
@@ -1605,6 +1645,10 @@ final class PlayerController {
                         return result
                     }.value
                 case .attempt(let attempt):
+                    // Crossing into MusicKit is a normal handoff, never an AVPlayer overlap.
+                    if attempt.route == .official, catalog.registry.nativePlaybackService(for: attempt.request.source) != nil {
+                        return
+                    }
                     do {
                         let candidate = try await resolveCandidate(attempt.route, request: attempt.request,
                             fallbackQuery: attempt.query, cachedURL: attempt.cachedURL,
@@ -1687,9 +1731,7 @@ final class PlayerController {
         resolveTask?.cancel()
         resolveGeneration += 1
         detachItemObservers()
-        let outgoing = engine
-        engine = standbyEngine
-        standbyEngine = outgoing
+        playback.audio.swapForAutomix()
         currentOccurrenceWasRequested = true
         currentRecordingID = prepared.track.displayValue?.localID
         currentTime = 0
@@ -1838,7 +1880,29 @@ final class PlayerController {
                 guard !Task.isCancelled, generation == resolveGeneration else { return }
                 persistDiscoveredReferences(plan.discoveredReferences, generation: generation)
             case .attempt(let attempt):
+                resolvingAttempt = attempt
+                defer { if generation == resolveGeneration { resolvingAttempt = nil } }
                 do {
+                    if attempt.route == .official, attempt.request.source == .appleMusic,
+                       let service = catalog.registry.nativePlaybackService(for: attempt.request.source) {
+                        let id = try await service.nativePlaybackID(for: attempt.request)
+                        guard !Task.isCancelled, generation == resolveGeneration else { return }
+                        try await playback.prepare(.appleMusic(songID: id))
+                        guard !Task.isCancelled, generation == resolveGeneration else { return }
+                        detachItemObservers()
+                        activeItemToken = UUID()
+                        activeAttempt = attempt
+                        activeResolutionPlan = plan
+                        isResolvingSource = false
+                        playbackProvenance = attempt.request.source.displayName
+                        activePlaybackRoute = .official
+                        actualBitrate = nil
+                        activeStreamSize = nil
+                        if let resumeTime { playback.seek(to: resumeTime.seconds) }
+                        if isPlaying { playEngine() }
+                        refreshSystemMediaControls()
+                        return
+                    }
                     let candidate = try await resolveCandidate(
                         attempt.route, request: attempt.request,
                         fallbackQuery: attempt.query, cachedURL: attempt.cachedURL,
@@ -1969,6 +2033,7 @@ final class PlayerController {
         generation: Int
     ) -> UUID {
         detachItemObservers()
+        playback.activateAudioPlayer()
         activeResolutionPlan = remainingRoutes
         activeAttempt = PlaybackResolutionPlan.Attempt(request: request, query: fallbackQuery, route: route,
                                                       cachedURL: cachedURL, unlockChannel: unlockChannel)
@@ -2063,7 +2128,7 @@ final class PlayerController {
         else { return }
 
         cancelAutomix()
-        let failureSeconds = engine.currentTime().seconds
+        let failureSeconds = playback.activeKind == .appleMusic ? currentTime : engine.currentTime().seconds
         let effectiveResumeTime = failureSeconds.isFinite && failureSeconds > 0
             ? CMTime(seconds: failureSeconds, preferredTimescale: 600)
             : resumeTime
@@ -2080,8 +2145,7 @@ final class PlayerController {
         }
         isResolvingSource = true
         playbackError = nil
-        engine.pause()
-        engine.replaceCurrentItem(with: nil)
+        playback.stop()
         detachItemObservers()
         activePlaybackRoute = nil
         actualBitrate = nil
@@ -2233,7 +2297,7 @@ final class PlayerController {
         playbackError = errorMessage
         isResolvingSource = false
         isPlaying = false
-        engine.pause()
+        playback.pause()
         detachItemObservers()
         activePlaybackRoute = nil
         actualBitrate = nil
@@ -2267,6 +2331,12 @@ final class PlayerController {
     }
 
     private func playEngine() {
+        if playback.activeKind == .appleMusic {
+            guard currentTrack != nil, playback.isPrepared else { return }
+            currentOccurrenceWasRequested = true
+            playback.play()
+            return
+        }
         guard currentTrack != nil, let item = engine.currentItem else { return }
         currentOccurrenceWasRequested = true
 #if os(iOS)
@@ -2275,17 +2345,53 @@ final class PlayerController {
             try await IOSAudioSessionActivation.shared.activate()
         } isCurrent: { [weak self] in
             guard let self else { return false }
-            return self.isPlaying && self.resolveGeneration == generation && self.engine.currentItem === item
+            return self.isPlaying && self.resolveGeneration == generation
+                && self.playback.activeKind == .audioURL && self.engine.currentItem === item
         } play: { [weak self] in
-            self?.engine.play()
+            self?.playback.play()
         } failed: { [weak self] error in
             // Device/session failures are not source failures. Keep the song
             // selected for retry instead of exhausting sources or auto-skipping.
             self?.finishTerminalPlaybackFailure(errorMessage: error.localizedDescription, reason: .audioSession)
         }
 #else
-        engine.play()
+        playback.play()
 #endif
+    }
+
+    private func handlePlaybackEngineEvent(_ event: PlaybackEngineEvent) {
+        guard playback.activeKind == .appleMusic, activeItemToken != nil else { return }
+        switch event {
+        case .progress(let time, let duration, let playing):
+            engineIsPlaying = playing
+            if time.isFinite {
+                currentTime = max(time, 0)
+                updateActiveLyricsLine(at: currentTime)
+            }
+            if duration.isFinite, duration > 0 { itemDuration = duration }
+            if playing, isPlaying, let track = currentTrack {
+                recordRecentIfNeeded(track, generation: resolveGeneration)
+            }
+#if os(iOS)
+            floatingLyrics.synchronizePlayback(time: currentTime, duration: self.duration,
+                                               isPlaying: isPlaybackActive)
+#endif
+            refreshSystemMediaControls()
+        case .ended:
+            engineIsPlaying = false
+            guard isPlaying, catalogQueueTask == nil else { return }
+            advanceToNextTrack()
+        case .pausedExternally:
+            pause()
+        case .failed(let message):
+            guard let attempt = activeAttempt, let remaining = activeResolutionPlan,
+                  let token = activeItemToken else { return }
+            handleItemPlaybackFailure(errorMessage: message, request: attempt.request,
+                fallbackQuery: attempt.query, cachedURL: attempt.cachedURL,
+                remainingRoutes: remaining, resumeTime: nil,
+                provenance: playbackProvenance ?? "Apple Music", terminalError: nil,
+                generation: resolveGeneration, itemToken: token)
+        }
     }
 
     private func refreshSystemMediaControls() {

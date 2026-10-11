@@ -431,6 +431,7 @@ nonisolated struct LibraryPlaylistValue: Identifiable, Hashable, Codable, Sendab
     var ownershipRaw: String { ownership.rawValue }
     let ownerAccountID: String?
     let isEditable: Bool
+    let allowsRemovingTracks: Bool?
     let isFeatured: Bool
     let isFavorite: Bool
     let createdAt: Date
@@ -442,16 +443,19 @@ nonisolated struct LibraryPlaylistValue: Identifiable, Hashable, Codable, Sendab
     var coverSeed: String { name }
     var isSystemCollection: Bool { ownership == .local && (kind == .favorites || kind == .recentlyPlayed) }
     var canAddTracks: Bool { isEditable && kind != .recentlyPlayed }
-    var canRemoveEntries: Bool { isSystemCollection || isEditable }
-    var canMoveEntries: Bool { !isSystemCollection && isEditable }
+    var canRemoveEntries: Bool { isSystemCollection || (isEditable && allowsRemovingTracks != false) }
+    var canMoveEntries: Bool { !isSystemCollection && isEditable && allowsRemovingTracks != false }
     var acceptsMixedSources: Bool { ownership == .local }
-    func accepts(_ track: Track) -> Bool { acceptsMixedSources || track.source == source }
+    func accepts(_ track: Track) -> Bool {
+        acceptsMixedSources || track.providerReferences.contains { $0.id.source == source }
+    }
 
     init(_ playlist: Playlist, preserving prior: LibraryPlaylistValue? = nil, in snapshot: LibraryReadSnapshot? = nil) {
         localID = playlist.localID; source = playlist.source; providerID = playlist.providerID
         remoteMutationID = playlist.remoteMutationID; name = playlist.name; descriptionText = playlist.descriptionText
         pictureID = playlist.pictureID; kind = playlist.kind; ownership = playlist.ownership
         ownerAccountID = playlist.ownerAccountID; isEditable = playlist.isEditable; isFeatured = playlist.isFeatured
+        allowsRemovingTracks = playlist.allowsRemovingTracks
         isFavorite = playlist.isFavorite; createdAt = playlist.createdAt; lastSyncedAt = playlist.lastSyncedAt
         remoteTrackCount = playlist.remoteTrackCount
         if let prior, let snapshot {

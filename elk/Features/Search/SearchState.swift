@@ -27,7 +27,21 @@ final class SearchState {
     private(set) var recentResultCards: [String: [String: BestSearchResult]]
 
     func recentResult(for query: String) -> BestSearchResult? {
-        return recentResultCards["all"]?[query]
+        guard let item = recentResultCards["all"]?[query] else { return nil }
+        let source: CatalogSource
+        switch item {
+        case .artist(let artist): source = artist.source
+        case .album(let album): source = album.source
+        case .track(let track): source = track.source
+        }
+        guard searchableSources.contains(source) else { return nil }
+        return item
+    }
+
+    func sourceAvailabilityDidChange() {
+        clearRemoteResults()
+        suggestions = []
+        refreshRevision += 1
     }
 
     func recordRecentResult(_ item: BestSearchResult) {
@@ -81,9 +95,12 @@ final class SearchState {
     func cachedPlaylistTracks(for playlist: MusicPlaylistSnapshot, contextID: String,
                               isPublic: Bool = false, forceRefresh: Bool = false,
                               load: @escaping @Sendable () async throws -> [MusicTrackSnapshot]) async throws -> [MusicTrackSnapshot] {
+        guard searchableSources.contains(playlist.source) else { throw MusicServiceError.sourceUnavailable }
         let key = CatalogPlaylistSnapshots.Key(namespace: playlistCacheNamespace, source: playlist.source,
                                                playlistID: playlist.externalID, contextID: contextID, isPublic: isPublic)
-        return try await CatalogPlaylistSnapshots.value(for: key, forceRefresh: forceRefresh, load: load)
+        let tracks = try await CatalogPlaylistSnapshots.value(for: key, forceRefresh: forceRefresh, load: load)
+        guard searchableSources.contains(playlist.source) else { throw CancellationError() }
+        return tracks
     }
 
     func clearRecentSearches() {
@@ -107,7 +124,12 @@ final class SearchState {
 
     @ObservationIgnored private let playlistCacheNamespace = UUID()
     @ObservationIgnored private let catalog: MusicCatalogService
-    @ObservationIgnored private let searchableSources: Set<CatalogSource>
+    @ObservationIgnored private let experiments: MusicExperimentStore?
+    private var searchableSources: Set<CatalogSource> {
+        var sources = catalog.availableSources
+        if experiments?.appleMusicEnabled == false { sources.remove(.appleMusic) }
+        return sources
+    }
     @ObservationIgnored private var loadingRequest: SearchRequest?
     @ObservationIgnored private var loadingID: UUID?
     @ObservationIgnored private var forcedReloadRequests: Set<SearchRequest> = []
@@ -117,16 +139,25 @@ final class SearchState {
     @ObservationIgnored private var loadingSuggestionRequest: SearchSuggestionLoadRequest?
     @ObservationIgnored private var loadingSuggestionID: UUID?
 
-    init(catalog: MusicCatalogService, defaults: UserDefaults = .standard) {
+    init(catalog: MusicCatalogService, defaults: UserDefaults = .standard,
+         experiments: MusicExperimentStore? = nil) {
         self.defaults = defaults
         self.recentResultCards = defaults.data(forKey: "search.recentResultCards")
             .flatMap { try? JSONDecoder().decode([String: [String: BestSearchResult]].self, from: $0) } ?? [:]
         self.recentQueries = defaults.dictionary(forKey: "search.recentQueries") as? [String: [String]] ?? [:]
         self.catalog = catalog
-        self.searchableSources = catalog.availableSources
+        self.experiments = experiments
         let savedSources = defaults.stringArray(forKey: "search.enabledSources")
-        self.enabledSources = savedSources.map { Set($0.compactMap(CatalogSource.init(rawValue:))).intersection(catalog.availableSources) }
-            ?? catalog.availableSources
+        var selection = savedSources.map { Set($0.compactMap(CatalogSource.init(rawValue:))).intersection(catalog.registeredSources) }
+            ?? catalog.registeredSources
+        // Older selections predate Apple Music. Enable it once, then respect later toggles.
+        if catalog.registeredSources.contains(.appleMusic),
+           !defaults.bool(forKey: "search.appleMusicDefaultApplied") {
+            selection.insert(.appleMusic)
+            defaults.set(true, forKey: "search.appleMusicDefaultApplied")
+        }
+        self.enabledSources = selection
+        defaults.set(selection.map(\.rawValue).sorted(), forKey: "search.enabledSources")
         if recentQueries["all"] == nil {
             var seen = Set<String>()
             recentQueries["all"] = Array(Self.orderedRemoteSources(catalog.availableSources)
@@ -149,6 +180,9 @@ final class SearchState {
     }
 
     var activeSources: [CatalogSource] { availableSources.filter(enabledSources.contains) }
+
+    // Category browsing uses QQ Music independently of search-source priority and toggles.
+    var browseSource: CatalogSource { .qq }
 
     var showsSourceSwitcher: Bool {
         availableSources.count > 1
@@ -389,7 +423,7 @@ final class SearchState {
             page: number,
             limit: limit
         )
-        guard !Task.isCancelled else { return nil }
+        guard !Task.isCancelled, searchableSources.contains(route.source) else { return nil }
         let result = results.first { $0.source == route.source }
         finishPageLoad(result, for: pageRequest, id: loadID)
         return result

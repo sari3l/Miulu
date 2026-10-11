@@ -12,7 +12,8 @@ nonisolated struct CatalogSource: RawRepresentable, Codable, CaseIterable, Ident
     static let qq = CatalogSource(rawValue: "qq")!
     static let joox = CatalogSource(rawValue: "joox")!
     static let spotify = CatalogSource(rawValue: "spotify")!
-    static let allCases: [CatalogSource] = [.mock, .netease, .qq, .joox, .spotify]
+    static let appleMusic = CatalogSource(rawValue: "appleMusic")!
+    static let allCases: [CatalogSource] = [.mock, .netease, .qq, .joox, .spotify, .appleMusic]
 
     init(from decoder: any Decoder) throws {
         let container = try decoder.singleValueContainer()
@@ -36,6 +37,7 @@ nonisolated struct CatalogSource: RawRepresentable, Codable, CaseIterable, Ident
         case .qq: "QQ 音乐"
         case .joox: "Joox"
         case .spotify: "Spotify"
+        case .appleMusic: "Apple Music"
         default: rawValue
         }
     }
@@ -47,12 +49,13 @@ nonisolated struct CatalogSource: RawRepresentable, Codable, CaseIterable, Ident
         case .qq: "music.note.tv"
         case .joox: "music.note.list"
         case .spotify: "dot.radiowaves.left.and.right"
+        case .appleMusic: "music.note"
         default: "music.note"
         }
     }
 
     static var remoteSources: [CatalogSource] {
-        CatalogSourcePriority.ordered([.netease, .qq, .joox], by: { $0 })
+        CatalogSourcePriority.ordered([.netease, .qq, .joox, .appleMusic], by: { $0 })
     }
 }
 
@@ -61,6 +64,7 @@ nonisolated struct CatalogSource: RawRepresentable, Codable, CaseIterable, Ident
 /// or persisting an otherwise unknown provider mapping.
 nonisolated enum CatalogSourcePriority {
     private static let weights: [CatalogSource: Int] = [
+        .appleMusic: 400,
         .qq: 300,
         .netease: 200,
         .joox: 100,
@@ -325,6 +329,17 @@ nonisolated final class Track {
         return CatalogSourcePriority.ordered(sources, by: { $0 })
     }
 
+    /// Every verified endpoint of the recording, independent of its displayed source.
+    var providerReferences: [CatalogTrackReference] {
+        if let displayValue { return displayValue.providerReferences }
+        if let record = identityRecord { return record.providerReferences }
+        if let data = pendingCatalogSnapshotData,
+           let snapshot = try? JSONDecoder().decode(MusicTrackSnapshot.self, from: data) {
+            return snapshot.providerReferences
+        }
+        return [providerReference]
+    }
+
     var isFavorite: Bool {
         if let displayValue { return displayValue.isFavorite }
         if let record = entityRecord { return record.isFavorite }
@@ -415,6 +430,8 @@ nonisolated final class Playlist {
     /// `MusicSourceAccount.id` for the login whose remote playlist this mirrors.
     var ownerAccountID: String?
     var isEditable: Bool
+    /// Nil preserves editing behavior in databases created before this capability.
+    var allowsRemovingTracks: Bool?
     var isFeatured: Bool
     var isFavorite: Bool = false
     var createdAt: Date
@@ -443,12 +460,12 @@ nonisolated final class Playlist {
         ownership == .local && (kind == .favorites || kind == .recentlyPlayed)
     }
     var canAddTracks: Bool { isEditable && kind != .recentlyPlayed }
-    var canRemoveEntries: Bool { isSystemCollection || isEditable }
-    var canMoveEntries: Bool { !isSystemCollection && isEditable }
+    var canRemoveEntries: Bool { isSystemCollection || (isEditable && allowsRemovingTracks != false) }
+    var canMoveEntries: Bool { !isSystemCollection && isEditable && allowsRemovingTracks != false }
     var acceptsMixedSources: Bool { ownership == .local }
 
     func accepts(_ track: Track) -> Bool {
-        acceptsMixedSources || track.source == source
+        acceptsMixedSources || track.providerReferences.contains { $0.id.source == source }
     }
 
     var orderedEntries: [PlaylistEntry] {
@@ -473,6 +490,7 @@ nonisolated final class Playlist {
         ownership: PlaylistOwnership = .local,
         ownerAccountID: String? = nil,
         isEditable: Bool = false,
+        allowsRemovingTracks: Bool? = nil,
         isFeatured: Bool = false,
         isFavorite: Bool = false,
         createdAt: Date = .now,
@@ -490,6 +508,7 @@ nonisolated final class Playlist {
         self.ownershipRaw = ownership.rawValue
         self.ownerAccountID = ownerAccountID
         self.isEditable = isEditable
+        self.allowsRemovingTracks = allowsRemovingTracks
         self.isFeatured = isFeatured
         self.isFavorite = isFavorite
         self.createdAt = createdAt

@@ -62,11 +62,20 @@ nonisolated struct CatalogLyricsRequest: Equatable, Sendable {
     let source: CatalogSource
     let lyricID: String?
     let playbackID: String
+    let title: String
+    let artists: [String]
+    let album: String
+    let duration: TimeInterval
 
-    init(source: CatalogSource, lyricID: String?, playbackID: String) {
+    init(source: CatalogSource, lyricID: String?, playbackID: String,
+         title: String = "", artists: [String] = [], album: String = "", duration: TimeInterval = 0) {
         self.source = source
         self.lyricID = lyricID
         self.playbackID = playbackID
+        self.title = title
+        self.artists = artists
+        self.album = album
+        self.duration = duration
     }
 
     init(_ track: Track) {
@@ -78,6 +87,10 @@ nonisolated struct CatalogLyricsRequest: Equatable, Sendable {
         lyricID = trimmedLyricID.flatMap { $0.isEmpty ? nil : $0 }
             ?? trimmedPlaybackID
         playbackID = trimmedPlaybackID
+        title = track.name
+        artists = track.artistNames
+        album = track.albumName
+        duration = track.duration
     }
 }
 
@@ -105,6 +118,8 @@ nonisolated struct MusicPlaylistSnapshot: Identifiable, Equatable, Hashable, Sen
     let ownerAccountID: String
     let kind: PlaylistKind
     let isEditable: Bool
+    /// Some providers support append only. Existing providers retain full editing.
+    let allowsRemovingTracks: Bool
 
     var id: String { "\(source.rawValue):playlist:\(externalID)" }
     var entityID: CatalogEntityID {
@@ -121,7 +136,8 @@ nonisolated struct MusicPlaylistSnapshot: Identifiable, Equatable, Hashable, Sen
         trackCount: Int,
         ownerAccountID: String,
         kind: PlaylistKind = .playlist,
-        isEditable: Bool
+        isEditable: Bool,
+        allowsRemovingTracks: Bool = true
     ) {
         self.source = source
         self.externalID = externalID
@@ -133,6 +149,7 @@ nonisolated struct MusicPlaylistSnapshot: Identifiable, Equatable, Hashable, Sen
         self.ownerAccountID = ownerAccountID
         self.kind = kind
         self.isEditable = isEditable
+        self.allowsRemovingTracks = allowsRemovingTracks
     }
 
     func hash(into hasher: inout Hasher) {
@@ -420,6 +437,12 @@ nonisolated protocol MusicOfficialPlaybackService: Sendable {
     func streamURL(for request: CatalogPlaybackRequest) async throws -> URL
 }
 
+/// Native SDK playback identifies an item instead of exposing an audio URL.
+nonisolated protocol MusicNativePlaybackService: Sendable {
+    var source: CatalogSource { get }
+    func nativePlaybackID(for request: CatalogPlaybackRequest) async throws -> String
+}
+
 /// Official lyric capability. CatalogService owns the fallback policy so
 /// providers only need to return their source's raw lyric response.
 nonisolated protocol MusicOfficialLyricsService: Sendable {
@@ -451,11 +474,19 @@ nonisolated extension MusicAccountService {
     func reloadStoredSession() async throws -> Bool { false }
 }
 
+/// Device-managed accounts participate in the library roster without QR login,
+/// Keychain credentials, or an application-owned logout operation.
+nonisolated protocol MusicSystemAccountService: Sendable {
+    var source: CatalogSource { get }
+    func restoreSystemAccount() async throws -> MusicSourceAccount?
+}
+
 nonisolated protocol MusicAccountPlaylistService: Sendable {
     var source: CatalogSource { get }
 
     func playlists(for account: MusicSourceAccount) async throws -> [MusicPlaylistSnapshot]
     func playlistTracks(id: String) async throws -> [MusicTrackSnapshot]
+    func playlistTracks(id: String, ownerAccountID: String) async throws -> [MusicTrackSnapshot]
     func addTrack(id: String, to playlistID: String) async throws
     func removeTrack(id: String, from playlistID: String) async throws
     func addTrack(id: String, providerType: Int?, to playlistID: String) async throws
@@ -463,6 +494,9 @@ nonisolated protocol MusicAccountPlaylistService: Sendable {
 }
 
 nonisolated extension MusicAccountPlaylistService {
+    func playlistTracks(id: String, ownerAccountID: String) async throws -> [MusicTrackSnapshot] {
+        try await playlistTracks(id: id)
+    }
     func addTrack(id: String, providerType: Int?, to playlistID: String) async throws {
         try await addTrack(id: id, to: playlistID)
     }
@@ -541,22 +575,29 @@ nonisolated protocol MusicSourceService:
 nonisolated struct MusicSourceRegistry: Sendable {
     private let services: [CatalogSource: any MusicCatalogSourceService]
     private let enabledSources: Set<CatalogSource>
+    private let isSourceEnabled: @Sendable (CatalogSource) -> Bool
 
-    init(services: [CatalogSource: any MusicCatalogSourceService], enabledSources: Set<CatalogSource>? = nil) {
+    init(services: [CatalogSource: any MusicCatalogSourceService], enabledSources: Set<CatalogSource>? = nil,
+         isSourceEnabled: @escaping @Sendable (CatalogSource) -> Bool = { _ in true }) {
         self.services = services
         self.enabledSources = enabledSources ?? Set(services.keys)
+        self.isSourceEnabled = isSourceEnabled
     }
 
     init(netease: any MusicSourceService, qq: any MusicSourceService, joox: any MusicCatalogSourceService) {
         self.init(services: [.netease: netease, .qq: qq, .joox: joox])
     }
 
-    var catalogSources: [CatalogSource] {
+    var registeredSources: [CatalogSource] {
         CatalogSourcePriority.ordered(services.keys.filter(enabledSources.contains).sorted { $0.rawValue < $1.rawValue }, by: { $0 })
     }
+    var catalogSources: [CatalogSource] { registeredSources.filter(isSourceEnabled) }
     var accountSources: [CatalogSource] { catalogSources.filter { accountService(for: $0) != nil } }
+    var libraryAccountSources: [CatalogSource] {
+        catalogSources.filter { accountService(for: $0) != nil || systemAccountService(for: $0) != nil }
+    }
     func catalogService(for source: CatalogSource) -> (any MusicCatalogSourceService)? {
-        enabledSources.contains(source) ? services[source] : nil
+        enabledSources.contains(source) && isSourceEnabled(source) ? services[source] : nil
     }
     func catalogDetailService(for source: CatalogSource) -> (any MusicCatalogDetailService)? {
         catalogService(for: source) as? any MusicCatalogDetailService
@@ -566,6 +607,9 @@ nonisolated struct MusicSourceRegistry: Sendable {
     }
     func accountService(for source: CatalogSource) -> (any MusicAccountService)? {
         catalogService(for: source) as? any MusicAccountService
+    }
+    func systemAccountService(for source: CatalogSource) -> (any MusicSystemAccountService)? {
+        catalogService(for: source) as? any MusicSystemAccountService
     }
     func accountPlaylistService(for source: CatalogSource) -> (any MusicAccountPlaylistService)? {
         catalogService(for: source) as? any MusicAccountPlaylistService
@@ -581,6 +625,12 @@ nonisolated struct MusicSourceRegistry: Sendable {
     }
     func officialPlaybackService(for source: CatalogSource) -> (any MusicOfficialPlaybackService)? {
         catalogService(for: source) as? any MusicOfficialPlaybackService
+    }
+    func nativePlaybackService(for source: CatalogSource) -> (any MusicNativePlaybackService)? {
+        catalogService(for: source) as? any MusicNativePlaybackService
+    }
+    func supportsOfficialPlayback(for source: CatalogSource) -> Bool {
+        officialPlaybackService(for: source) != nil || nativePlaybackService(for: source) != nil
     }
     func officialLyricsService(for source: CatalogSource) -> (any MusicOfficialLyricsService)? {
         catalogService(for: source) as? any MusicOfficialLyricsService

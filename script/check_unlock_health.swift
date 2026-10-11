@@ -1,6 +1,6 @@
 import Foundation
 
-nonisolated enum CatalogSource: String, Sendable { case mock, netease, qq, joox, spotify }
+nonisolated enum CatalogSource: String, Sendable { case mock, netease, qq, joox, spotify, appleMusic }
 nonisolated struct Track {
     let source: CatalogSource
     let playbackID: String
@@ -13,6 +13,10 @@ nonisolated struct CatalogLyricsRequest {
     let source: CatalogSource
     let lyricID: String?
     let playbackID: String
+    let title = ""
+    let artists: [String] = []
+    let album = ""
+    let duration: TimeInterval = 0
 }
 
 private actor Gate {
@@ -170,6 +174,44 @@ private actor Calls {
             }
             preconditionFailure()
         } catch UnlockChannelError.timedOut { print("ok: deadline cancels outstanding resolution") }
+        try await checkExperiments()
         print("Unlock health checks passed; no network or real settings used.")
+    }
+
+    @MainActor static func checkExperiments() async throws {
+        let suite = "elk.unlock.experiments.\(UUID())"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(true, forKey: "unlock.channel.youtube.enabled")
+        let experiments = MusicExperimentStore(defaults: defaults)
+        let youtubeCalls = Calls()
+        let gate = Gate()
+        let store = UnlockChannelStore(defaults: defaults, experiments: experiments, probe: { channel in
+            if channel == .youtube { await youtubeCalls.hit() }
+        }, resolver: { _, channel, _ in
+            await gate.wait()
+            return audio(channel)
+        })
+        experiments.onChange = { _ in store.experimentalAvailabilityDidChange() }
+        expect(store.availableChannels == [.pyncmd] && !store.canAttempt(.youtube),
+               "Labs hides YouTube and overrides legacy channel opt-in")
+        await store.checkNow()
+        expect(await youtubeCalls.count == 0, "Closed YouTube never runs a service probe")
+        do { _ = try await store.resolve(query, channel: .youtube, bitrate: 128); preconditionFailure() }
+        catch UnlockChannelError.skipped { }
+        expect(await gate.entered == false, "Closed YouTube never enters the resolver")
+        experiments.setEnabled(true, for: .youtubeMusic)
+        expect(store.availableChannels.contains(.youtube) && store.canAttempt(.youtube), "Labs immediately enables YouTube")
+        await store.checkNow()
+        expect(await youtubeCalls.count == 1, "Enabled YouTube is included in connection checks")
+        let pending = Task { try await store.resolve(query, channel: .youtube, bitrate: 128) }
+        try await waitFor { await gate.entered }
+        experiments.setEnabled(false, for: .youtubeMusic)
+        await gate.release()
+        do { _ = try await pending.value; preconditionFailure("Late YouTube result survived Labs disable") }
+        catch is CancellationError { }
+        expect(store.health[.youtube] == nil && !store.availableChannels.contains(.youtube),
+               "Closing Labs cancels pending YouTube resolution and clears channel evidence")
+        expect(store.enabledChannels.contains(.pyncmd), "YouTube Labs does not change pyncmd")
     }
 }

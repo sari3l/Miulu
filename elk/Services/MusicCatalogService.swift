@@ -285,6 +285,8 @@ nonisolated struct MusicCatalogService: Sendable {
         Set(registry.catalogSources)
     }
 
+    var registeredSources: Set<CatalogSource> { Set(registry.registeredSources) }
+
     func search(
         _ query: String,
         sources: [CatalogSource],
@@ -362,7 +364,7 @@ nonisolated struct MusicCatalogService: Sendable {
 
             var results: [SourceSearchResult] = []
             for await result in group {
-                results.append(result)
+                if registry.catalogService(for: result.source) != nil { results.append(result) }
             }
             return results.sorted { lhs, rhs in
                 sourceOrder(lhs.source) < sourceOrder(rhs.source)
@@ -528,7 +530,7 @@ nonisolated struct MusicCatalogService: Sendable {
     /// The caller validates identity before trying any returned endpoint.
     func playbackCandidates(for recording: MusicTrackSnapshot, source: CatalogSource) async -> [MusicTrackSnapshot] {
         let query = ([recording.title] + recording.artists.prefix(2)).joined(separator: " ")
-        guard registry.officialPlaybackService(for: source) != nil,
+        guard registry.supportsOfficialPlayback(for: source),
               let service = registry.catalogService(for: source) else { return [] }
         do {
             try Task.checkCancellation()
@@ -565,7 +567,7 @@ nonisolated struct MusicCatalogService: Sendable {
                     try Task.checkCancellation()
                 }
             }
-        case .joox:
+        case .joox, .appleMusic:
             break
         default:
             if let service = registry.officialLyricsService(for: request.source) {

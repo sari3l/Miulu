@@ -13,7 +13,14 @@ import AppKit
 @MainActor
 final class SystemMediaControls {
     private weak var player: PlayerController?
-    private let commandCenter: MPRemoteCommandCenter
+    private let urlCommandCenter: MPRemoteCommandCenter
+    private var commandCenter: MPRemoteCommandCenter {
+#if os(iOS)
+        player?.activeEngineKind == .appleMusic ? .shared() : urlCommandCenter
+#else
+        urlCommandCenter
+#endif
+    }
 #if os(iOS)
     // A single player-bound session supplies the system Lock Screen, Control
     // Center and Dynamic Island. Its lifetime must match the audio player.
@@ -34,14 +41,17 @@ final class SystemMediaControls {
 #if os(iOS)
         let session = MPNowPlayingSession(players: player.routePlayers)
         self.session = session
-        commandCenter = session.remoteCommandCenter
+        urlCommandCenter = session.remoteCommandCenter
         session.automaticallyPublishesNowPlayingInfo = true
 #else
-        commandCenter = .shared()
+        urlCommandCenter = .shared()
         nowPlayingInfoCenter = .default()
 #endif
 
-        registerCommands()
+        registerCommands(for: urlCommandCenter, native: false)
+#if os(iOS)
+        registerCommands(for: .shared(), native: true)
+#endif
         libraryObserver = NotificationCenter.default.addObserver(
             forName: ModelContext.didSave, object: nil, queue: .main
         ) { [weak self] _ in
@@ -89,6 +99,9 @@ final class SystemMediaControls {
         commandCenter.likeCommand.localizedShortTitle = state.isFavorite ? "取消收藏" : "收藏"
 
 #if os(iOS)
+        // MusicKit publishes its own media session. Its transport commands still
+        // route through Elk so Next can cross into another provider.
+        if player.activeEngineKind == .appleMusic { return }
         // Audio-session activation is deliberately deferred until playback.
         // Promote after the engine starts, when the session becomes eligible.
         if player.isPlaybackActive, !session.isActive, !isActivatingSession {
@@ -108,7 +121,7 @@ final class SystemMediaControls {
 #else
         var info = metadata(for: track)
         info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = player.currentTime
-        info[MPNowPlayingInfoPropertyPlaybackRate] = player.routePlayer.timeControlStatus == .playing ? 1.0 : 0.0
+        info[MPNowPlayingInfoPropertyPlaybackRate] = player.isPlaybackActive ? 1.0 : 0.0
         info[MPNowPlayingInfoPropertyDefaultPlaybackRate] = 1.0
         if player.duration > 0 { info[MPMediaItemPropertyPlaybackDuration] = player.duration }
         nowPlayingInfoCenter.nowPlayingInfo = info
@@ -205,23 +218,29 @@ final class SystemMediaControls {
         return MPMediaItemArtwork(boundsSize: image.size) { _ in image }
     }
 
-    private func registerCommands() {
+    private func registerCommands(for commandCenter: MPRemoteCommandCenter, native: Bool) {
         register(commandCenter.togglePlayPauseCommand) { player in
+            guard Self.acceptsCommand(player, native: native) else { return }
             player.toggle()
         }
         register(commandCenter.playCommand) { player in
+            guard Self.acceptsCommand(player, native: native) else { return }
             player.resume()
         }
         register(commandCenter.pauseCommand) { player in
+            guard Self.acceptsCommand(player, native: native) else { return }
             player.pause()
         }
         register(commandCenter.nextTrackCommand) { player in
+            guard Self.acceptsCommand(player, native: native) else { return }
             player.next()
         }
         register(commandCenter.previousTrackCommand) { player in
+            guard Self.acceptsCommand(player, native: native) else { return }
             player.previous()
         }
         register(commandCenter.likeCommand) { player in
+            guard Self.acceptsCommand(player, native: native) else { return }
             player.toggleCurrentTrackFavorite()
         }
         let seekCommand = commandCenter.changePlaybackPositionCommand
@@ -230,10 +249,20 @@ final class SystemMediaControls {
                   event.positionTime.isFinite else { return .commandFailed }
             guard let player else { return .noActionableNowPlayingItem }
             let position = event.positionTime
-            Task { @MainActor in player.seek(position) }
+            Task { @MainActor in
+                if Self.acceptsCommand(player, native: native) { player.seek(position) }
+            }
             return .success
         }
         commandTargets.append((seekCommand, target))
+    }
+
+    private static func acceptsCommand(_ player: PlayerController, native: Bool) -> Bool {
+#if os(iOS)
+        (player.activeEngineKind == .appleMusic) == native
+#else
+        true
+#endif
     }
 
     private func register(
@@ -253,6 +282,14 @@ final class SystemMediaControls {
     }
 
     private func setTransportCommandsEnabled(_ isEnabled: Bool) {
+#if os(iOS)
+        let inactive = player?.activeEngineKind == .appleMusic ? urlCommandCenter : MPRemoteCommandCenter.shared()
+        setTransportCommandsEnabled(false, on: inactive)
+#endif
+        setTransportCommandsEnabled(isEnabled, on: commandCenter)
+    }
+
+    private func setTransportCommandsEnabled(_ isEnabled: Bool, on commandCenter: MPRemoteCommandCenter) {
         commandCenter.togglePlayPauseCommand.isEnabled = isEnabled
         commandCenter.playCommand.isEnabled = isEnabled
         commandCenter.pauseCommand.isEnabled = isEnabled

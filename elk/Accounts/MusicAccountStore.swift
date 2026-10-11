@@ -47,7 +47,7 @@ final class MusicAccountStore {
     private struct AccountRestoreLoad {
         let id: UUID
         let sessionVersion: UInt64
-        let task: Task<MusicSourceAccount?, Never>
+        let task: Task<MusicSourceAccount?, Error>
     }
 
     private struct AccountSynchronizationLoad {
@@ -98,7 +98,7 @@ final class MusicAccountStore {
     var supportedSources: [CatalogSource] { registry.accountSources }
 
     var loggedInSources: [CatalogSource] {
-        registry.accountSources.filter { accounts[$0] != nil }
+        registry.libraryAccountSources.filter { accounts[$0] != nil }
     }
 
     var activeAccounts: [MusicSourceAccount] {
@@ -106,7 +106,7 @@ final class MusicAccountStore {
     }
 
     var playlistSynchronizationIdentity: PlaylistSynchronizationIdentity {
-        .init(hasBootstrapped: hasBootstrapped, sessions: supportedSources.map {
+        .init(hasBootstrapped: hasBootstrapped, sessions: registry.libraryAccountSources.map {
             .init(source: $0, accountID: accounts[$0]?.id, version: sessionVersion(for: $0))
         })
     }
@@ -116,14 +116,28 @@ final class MusicAccountStore {
     }
 
     func account(for source: CatalogSource) -> MusicSourceAccount? {
-        accounts[source]
+        registry.libraryAccountSources.contains(source) ? accounts[source] : nil
     }
 
     /// Writes must not start against a displayed account while a login or
     /// logout is replacing its authenticated session.
     func playlistMutationAccount(for source: CatalogSource) -> MusicSourceAccount? {
-        guard loginAttempts[source] == nil, !signingOutSources.contains(source) else { return nil }
+        guard registry.libraryAccountSources.contains(source),
+              loginAttempts[source] == nil, !signingOutSources.contains(source) else { return nil }
         return accounts[source]
+    }
+
+    /// Disabling an experiment revokes pending library commits without logging
+    /// out of the system account. Re-enabling restores existing permission only.
+    func sourceAvailabilityDidChange(for source: CatalogSource) {
+        cancelAccountLoads(for: source)
+        invalidateHomeRecommendations(for: source)
+        accounts[source] = nil
+        synchronizationErrors[source] = nil
+        advanceAccountSession(for: source)
+        if registry.systemAccountService(for: source) != nil {
+            Task { await refreshSystemAccount(for: source) }
+        }
     }
 
     func sessionVersion(for source: CatalogSource) -> UInt64 {
@@ -177,7 +191,7 @@ final class MusicAccountStore {
         // caller waiting for the same restored accounts.
         let task = Task {
             await withTaskGroup(of: Void.self) { group in
-                for source in supportedSources {
+                for source in registry.libraryAccountSources {
                     group.addTask { await self.bootstrapAccount(for: source) }
                 }
             }
@@ -197,7 +211,7 @@ final class MusicAccountStore {
                 advanceAccountSession(for: source)
             }
         } catch {
-            // A login, logout, or expiration superseded this startup request.
+            if !(error is CancellationError) { synchronizationErrors[source] = error.localizedDescription }
         }
     }
 
@@ -283,7 +297,7 @@ final class MusicAccountStore {
         isSynchronizing = true
         let task = Task {
             await withTaskGroup(of: Void.self) { group in
-                for source in supportedSources {
+                for source in registry.libraryAccountSources {
                     group.addTask { await self.synchronizeAccountAndRecordError(for: source) }
                 }
             }
@@ -345,6 +359,16 @@ final class MusicAccountStore {
     }
 
     private func performAccountSynchronization(for source: CatalogSource, restoringFromICloud: Bool) async throws {
+        if registry.systemAccountService(for: source) != nil {
+            let version = sessionVersion(for: source)
+            let account = try await restoredAccount(for: source, sessionVersion: version)
+            if account != accounts[source] {
+                invalidateHomeRecommendations(for: source)
+                advanceAccountSession(for: source)
+                accounts[source] = account
+            }
+            return
+        }
         guard loginAttempts[source] == nil, !signingOutSources.contains(source),
               let service = registry.accountService(for: source) else { throw CancellationError() }
         var version = sessionVersion(for: source)
@@ -393,9 +417,19 @@ final class MusicAccountStore {
         accounts[source] = refreshed
     }
 
+    /// An explicit refresh also invalidates the library's automatic header cache.
+    func refreshSystemAccount(for source: CatalogSource) async {
+        guard registry.systemAccountService(for: source) != nil else { return }
+        await bootstrap()
+        await synchronizeAccountAndRecordError(for: source)
+        if synchronizationErrors[source] == nil, accounts[source] != nil { advanceAccountSession(for: source) }
+    }
+
     private func restoredAccount(for source: CatalogSource, sessionVersion version: UInt64) async throws -> MusicSourceAccount? {
         try validateAccountOperation(for: source, sessionVersion: version)
-        guard let service = registry.accountService(for: source) else {
+        let service = registry.accountService(for: source)
+        let systemService = registry.systemAccountService(for: source)
+        guard service != nil || systemService != nil else {
             throw MusicServiceError.sourceUnavailable
         }
         let load: AccountRestoreLoad
@@ -404,14 +438,17 @@ final class MusicAccountStore {
         } else {
             accountRestoreLoads[source]?.task.cancel()
             load = AccountRestoreLoad(
-                id: UUID(), sessionVersion: version, task: Task { await service.restoreAccount() }
+                id: UUID(), sessionVersion: version, task: Task {
+                    if let systemService { return try await systemService.restoreSystemAccount() }
+                    return await service?.restoreAccount()
+                }
             )
             accountRestoreLoads[source] = load
         }
         defer {
             if accountRestoreLoads[source]?.id == load.id { accountRestoreLoads[source] = nil }
         }
-        let account = await load.task.value
+        let account = try await load.task.value
         try validateAccountOperation(for: source, sessionVersion: version)
         guard account == nil || account?.source == source else { throw MusicServiceError.invalidResponse }
         return account
@@ -419,7 +456,8 @@ final class MusicAccountStore {
 
     private func validateAccountOperation(for source: CatalogSource, sessionVersion version: UInt64) throws {
         try Task.checkCancellation()
-        guard sessionVersion(for: source) == version, loginAttempts[source] == nil,
+        guard registry.libraryAccountSources.contains(source),
+              sessionVersion(for: source) == version, loginAttempts[source] == nil,
               !signingOutSources.contains(source) else { throw CancellationError() }
     }
 
@@ -524,7 +562,7 @@ final class MusicAccountStore {
             throw MusicServiceError.sourceUnavailable
         }
 
-        let tracks = try await service.playlistTracks(id: playlist.externalID)
+        let tracks = try await service.playlistTracks(id: playlist.externalID, ownerAccountID: account.id)
         guard accounts[playlist.source] == account,
               self.sessionVersion(for: playlist.source) == sessionVersion else {
             throw CancellationError()

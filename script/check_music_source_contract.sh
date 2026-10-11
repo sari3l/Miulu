@@ -43,9 +43,9 @@ qq_fallback_policy=elk/Playback/QQPlaybackFallbackPolicy.swift
 require_pattern 'CatalogSourcePriority.ordered\(services.keys.filter\(enabledSources.contains\)' \
     "$source_contract" \
     'catalog sources must use the central source priority policy'
-require_pattern 'CatalogSourcePriority.ordered\(\[\.netease, \.qq, \.joox\]' \
+require_pattern 'CatalogSourcePriority.ordered\(\[\.netease, \.qq, \.joox, \.appleMusic\]' \
     "$music_models" \
-    'catalog sources must contain NetEase, QQ, and Joox'
+    'catalog sources must contain NetEase, QQ, Joox, and the Apple Music experiment'
 require_pattern 'var accountSources: \[CatalogSource\] \{ catalogSources.filter \{ accountService\(for: \$0\) != nil \} \}' \
     "$source_contract" \
     'account flows must filter prioritized sources by account capability'
@@ -77,7 +77,7 @@ require_pattern 'func radioService\(' \
 require_pattern 'catalogService\(for: source\) as\? any MusicRadioService' \
     "$source_contract" \
     'radio must be routed through registered capability'
-require_pattern 'enabledSources.contains\(source\) \? services\[source\] : nil' \
+require_pattern 'enabledSources.contains\(source\) && isSourceEnabled\(source\) \? services\[source\] : nil' \
     "$source_contract" \
     'disabled adapters must not receive any request'
 

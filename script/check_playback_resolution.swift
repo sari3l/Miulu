@@ -10,6 +10,10 @@ nonisolated struct CatalogLyricsRequest {
     let source: CatalogSource
     let lyricID: String?
     let playbackID: String
+    let title = ""
+    let artists: [String] = []
+    let album = ""
+    let duration: TimeInterval = 0
 }
 
 @main struct PlaybackResolutionProbe {

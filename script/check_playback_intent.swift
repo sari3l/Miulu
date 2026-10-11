@@ -19,8 +19,16 @@ nonisolated struct MusicCatalogService: Sendable {
              try await Task.sleep(for: .seconds(3600))
              throw CancellationError()
          }) {
+        self.init(sources: sources, isSourceEnabled: { _ in true }, stream: stream)
+    }
+    init(sources: [CatalogSource], isSourceEnabled: @escaping @Sendable (CatalogSource) -> Bool,
+         stream: @escaping @Sendable (CatalogPlaybackRequest) async throws -> URL) {
         registry = MusicSourceRegistry(services: Dictionary(uniqueKeysWithValues:
-            sources.map { ($0, FixturePlaybackSource(source: $0) as any MusicCatalogSourceService) }))
+            sources.map { source in
+                (source, source == .appleMusic
+                    ? FixtureNativePlaybackSource() as any MusicCatalogSourceService
+                    : FixturePlaybackSource(source: source) as any MusicCatalogSourceService)
+            }), isSourceEnabled: isSourceEnabled)
         self.stream = stream
     }
     func search(_ query: String, sources: [CatalogSource], page: Int = 1, limit: Int) async -> [SourceSearchResult] { [] }
@@ -32,6 +40,11 @@ nonisolated struct FixturePlaybackSource: MusicCatalogSourceService, MusicOffici
     let source: CatalogSource
     func search(_ query: String, page: Int, limit: Int) async throws -> [MusicTrackSnapshot] { [] }
     func streamURL(for request: CatalogPlaybackRequest) async throws -> URL { throw MusicServiceError.streamUnavailable }
+}
+nonisolated struct FixtureNativePlaybackSource: MusicCatalogSourceService, MusicNativePlaybackService {
+    let source = CatalogSource.appleMusic
+    func search(_ query: String, page: Int, limit: Int) async throws -> [MusicTrackSnapshot] { [] }
+    func nativePlaybackID(for request: CatalogPlaybackRequest) async throws -> String { request.playbackID }
 }
 @MainActor enum PlayerFixturePersistence {
     static func write<Value: Sendable>(in context: ModelContext,
@@ -639,6 +652,7 @@ nonisolated enum ProbeFailure: Error { case failed(String) }
         try await committedHistoryHandoff()
         try await terminalPlaybackFailures()
         try await playbackModesAndTransitions()
+        try await nativePlaybackDispatch()
         if failures > 0 { log("FAILED \(failures) playback-intent regressions"); exit(1) }
         log("PASS playback-intent scenarios")
 #endif

@@ -17,6 +17,8 @@ source_files=(
     "$project_root/elk/Models/MusicDisplayText.swift"
     "$project_root/elk/Models/LocalLibraryRecords.swift"
     "$project_root/elk/Services/MusicSourceService.swift"
+    "$project_root/elk/Services/AppleMusic/AppleMusicLibraryTransport.swift"
+    "$project_root/elk/Services/AppleMusic/AppleMusicLibraryClient.swift"
     "$project_root/elk/Services/UnifiedCatalogIdentity.swift"
     "$project_root/elk/Library/UnifiedRecordingStore.swift"
     "$project_root/elk/Library/LocalLibraryIdentityStore.swift"
@@ -48,6 +50,7 @@ source_files=(
     "$project_root/elk/Features/Search/Results/SearchTextRelevance.swift"
     "$project_root/script/check_account_playlists.swift"
     "$project_root/script/check_local_playlist_creation.swift"
+    "$project_root/script/check_apple_music_library.swift"
 )
 for source_file in "${source_files[@]}"; do
     cp "$source_file" "$probe_dir/$(basename "$source_file")"

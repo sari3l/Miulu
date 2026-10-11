@@ -5,6 +5,7 @@ struct MusicAccountsPopover: View {
     var onAccount: ((CatalogSource) -> Void)? = nil
     var onSettings: (() -> Void)? = nil
     @Environment(MusicAccountStore.self) private var accounts
+    @Environment(MusicExperimentStore.self) private var experiments
     @Environment(\.dismiss) private var dismiss
 
     private let sources: [CatalogSource] = [.netease, .qq]
@@ -18,6 +19,12 @@ struct MusicAccountsPopover: View {
                     Divider()
                         .padding(.leading, 60)
                 }
+            }
+
+            if experiments.appleMusicEnabled {
+                Divider()
+                    .padding(.leading, 60)
+                AppleMusicAccountRow()
             }
 
             if let onSettings {
@@ -121,6 +128,7 @@ private struct MusicAccountPopoverButtonStyle: ButtonStyle {
 
 struct MusicAccountsSettingsView: View {
     @Environment(MusicAccountStore.self) private var accounts
+    @Environment(MusicExperimentStore.self) private var experiments
 
     var body: some View {
 #if os(macOS)
@@ -132,35 +140,41 @@ struct MusicAccountsSettingsView: View {
     }
 
     private var accountRows: some View {
-        VStack(spacing: 0) {
-            ForEach(accounts.supportedSources) { source in
-                MusicAccountSettingsRow(source: source)
-                Divider()
-            }
-
-            VStack(alignment: .leading, spacing: 10) {
-                Text("在任一设备扫码登录后，可通过 iCloud 钥匙串恢复到其他设备。请使用同一 Apple 账户，并开启“密码与钥匙串”同步。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Button("检查登录同步", systemImage: "arrow.clockwise.icloud") {
-                    Task { await accounts.synchronizeAccounts() }
+        ScrollView {
+            VStack(spacing: 0) {
+                if experiments.appleMusicEnabled {
+                    AppleMusicSettingsSection()
+                    Divider()
                 }
-                .disabled(accounts.isSynchronizing)
                 ForEach(accounts.supportedSources) { source in
-                    if let message = accounts.synchronizationErrors[source] {
-                        Text("\(source.displayName)登录同步暂不可用：\(message)")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                    MusicAccountSettingsRow(source: source)
+                    Divider()
+                }
+
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("在任一设备扫码登录后，可通过 iCloud 钥匙串恢复到其他设备。请使用同一 Apple 账户，并开启“密码与钥匙串”同步。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Button("检查登录同步", systemImage: "arrow.clockwise.icloud") {
+                        Task { await accounts.synchronizeAccounts() }
+                    }
+                    .disabled(accounts.isSynchronizing)
+                    ForEach(accounts.supportedSources) { source in
+                        if let message = accounts.synchronizationErrors[source] {
+                            Text("\(source.displayName)登录同步暂不可用：\(message)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                 }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.vertical, 20)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 20)
 
-            Spacer(minLength: 0)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 24)
+            .padding(.top, 30)
         }
-        .padding(.horizontal, 24)
-        .padding(.top, 30)
         .task { await accounts.synchronizeAccounts() }
     }
 }
@@ -218,9 +232,12 @@ private struct MusicAccountSettingsRow: View {
     }
 
     private var rowContent: some View {
-        HStack(spacing: 14) {
-            accountIdentity
-            Spacer(minLength: 16)
+        MusicAccountSettingsRowLayout(
+            title: source.displayName,
+            subtitle: account?.nickname ?? "未登录"
+        ) {
+            AccountAvatar(source: source, account: account, size: 42)
+        } actions: {
             accountActions
         }
     }

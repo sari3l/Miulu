@@ -322,6 +322,7 @@ struct TrackRow: View {
     private var moveDestinations: [LibraryPlaylistValue] {
         addDestinations.filter { playlist in
             playlist.kind == .playlist
+                && playlist.canRemoveEntries
                 && (playlist.ownership == .local || playlist.source == track.source)
         }
     }

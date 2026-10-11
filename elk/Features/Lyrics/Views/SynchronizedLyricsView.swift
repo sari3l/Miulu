@@ -74,8 +74,10 @@ struct SynchronizedLyricsView: View {
             case .unavailable:
                 LyricsStatusView(
                     systemName: "quote.bubble",
-                    title: "暂无歌词",
-                    message: "这首歌曲暂时没有可用歌词"
+                    title: player.currentTrack?.source == .appleMusic ? "Apple Music 歌词暂不可用" : "暂无歌词",
+                    message: player.currentTrack?.source == .appleMusic
+                        ? "暂未找到这首歌曲的匹配歌词"
+                        : "这首歌曲暂时没有可用歌词"
                 )
             case .error(let message):
                 LyricsStatusView(

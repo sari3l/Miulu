@@ -38,6 +38,13 @@ struct MobileSettingsView: View {
                         SettingsNavigationLabel("备用音源", systemImage: "antenna.radiowaves.left.and.right")
                     }
                     .accessibilityIdentifier("unlock-settings")
+                    NavigationLink {
+                        MusicExperimentsSettingsView()
+                            .navigationTitle("实验室")
+                    } label: {
+                        SettingsNavigationLabel("实验室", systemImage: "flask.fill")
+                    }
+                    .accessibilityIdentifier("experiments-settings")
                 }
 
                 Section {

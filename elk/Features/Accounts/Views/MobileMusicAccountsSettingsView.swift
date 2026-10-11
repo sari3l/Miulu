@@ -3,11 +3,15 @@ import SwiftUI
 
 struct MobileMusicAccountsSettingsView: View {
     @Environment(MusicAccountStore.self) private var accounts
+    @Environment(MusicExperimentStore.self) private var experiments
     @Environment(\.appTheme) private var appTheme
     @State private var loginSource: CatalogSource?
 
     var body: some View {
         Form {
+            if experiments.appleMusicEnabled {
+                Section { AppleMusicSettingsSection() }
+            }
             ForEach(accounts.supportedSources) { source in
                 MobileMusicAccountSettingsSection(source: source) {
                     loginSource = source

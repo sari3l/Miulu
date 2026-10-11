@@ -10,5 +10,6 @@ xcrun swiftc -parse-as-library \
     "$project_root/elk/Models/LibraryIdentityAlias.swift" \
     "$project_root/elk/Models/MusicDisplayText.swift" "$probe_dir/Snapshots.swift" \
     "$project_root/elk/Services/MusicSourceService.swift" \
+    "$project_root/elk/Services/MusicExperimentStore.swift" \
     "$project_root/script/check_source_registry.swift" -o "$probe_dir/probe"
 "$probe_dir/probe"

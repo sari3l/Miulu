@@ -11,6 +11,7 @@ struct ArtworkTransitionCacheProbe {
         pipeline.clear()
         let data = imageData()
         await verifyCardDecodeSizes(data: data, pipeline: pipeline)
+        await verifyAppleMusicBorders(pipeline: pipeline)
         let thumbnail = request("https://example.com/cover.jpg", size: 40)
         let hero = request("https://example.com/cover.jpg", size: 800)
         let other = request("https://example.com/other.jpg", size: 800)
@@ -47,6 +48,43 @@ struct ArtworkTransitionCacheProbe {
         precondition(pipeline.cachedPreviewImage(for: internalSmall) == nil,
                      "Clearing the cache must also clear transition previews")
         print("PASS: thumbnail-to-hero continuity, exact-size upgrade, source isolation, bounded-cache reuse and clear")
+    }
+
+    private static func verifyAppleMusicBorders(pipeline: ArtworkImagePipeline) async {
+        let prefix = "https://is1-ssl.mzstatic.com/image/thumb/Music126/v4/fixture/"
+        let framed = framedImageData(horizontal: 20, vertical: 8)
+        let apple = request(prefix + "framed.png/256x256bb.png", size: 256)
+        let cropped = await pipeline.image(data: framed, for: apple)!
+        precondition(cropped.width == 216 && cropped.height == 240,
+                     "Apple's white frame is removed before the shared view fills its square")
+        precondition(pipeline.cachedPreviewImage(for: request(apple.reference, size: 42)) === cropped,
+                     "Search cards and larger surfaces must share the corrected rendition")
+        let other = await pipeline.image(data: framed, for: request("https://example.com/framed.png", size: 256))!
+        precondition(other.width == 256 && other.height == 256, "Other providers retain their original artwork")
+        let plain = await pipeline.image(data: imageData(), for: request(prefix + "plain.png/256x256bb.png", size: 256))!
+        precondition(plain.width == 256 && plain.height == 256, "Borderless Apple artwork remains unchanged")
+        for (name, border) in [("white", 128), ("wide", 48)] {
+            let untouched = await pipeline.image(data: framedImageData(horizontal: border, vertical: border),
+                for: request(prefix + name + ".png/256x256bb.png", size: 256))!
+            precondition(untouched.width == 256 && untouched.height == 256,
+                         "White images and broad white artwork must not be cropped")
+        }
+        print("PASS: Apple artwork border removal, corrected cache reuse, other-provider isolation and white/borderless artwork preservation")
+    }
+
+    private static func framedImageData(horizontal: Int, vertical: Int) -> Data {
+        let context = CGContext(data: nil, width: 256, height: 256, bitsPerComponent: 8,
+            bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        context.setFillColor(CGColor(gray: 1, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: 256, height: 256))
+        context.setFillColor(CGColor(red: 0.8, green: 0.2, blue: 0.3, alpha: 1))
+        context.fill(CGRect(x: horizontal, y: vertical, width: 256 - horizontal * 2, height: 256 - vertical * 2))
+        let data = NSMutableData()
+        let destination = CGImageDestinationCreateWithData(data, "public.png" as CFString, 1, nil)!
+        CGImageDestinationAddImage(destination, context.makeImage()!, nil)
+        precondition(CGImageDestinationFinalize(destination))
+        return data as Data
     }
 
     private static func verifyCardDecodeSizes(data: Data, pipeline: ArtworkImagePipeline) async {

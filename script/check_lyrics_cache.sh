@@ -7,8 +7,11 @@ probe_dir="$(cd "$probe_dir" && pwd -P)"
 trap 'rm -rf "$probe_dir"' EXIT
 source "$project_root/script/support/BrowseProbeCompiler.sh"
 sed '/^nonisolated struct MusicCatalogService/,$d' "$project_root/elk/Services/MusicCatalogService.swift" > "$probe_dir/Snapshots.swift"
-sed -n '/^nonisolated struct CatalogLyricsRequest:/,/^nonisolated struct MusicPlaylistSnapshot:/p' \
-    "$project_root/elk/Services/MusicSourceService.swift" | sed '$d' > "$probe_dir/Requests.swift"
+{
+    echo 'import Foundation'
+    sed -n '/^nonisolated struct CatalogLyricsRequest:/,/^nonisolated struct MusicPlaylistSnapshot:/p' \
+        "$project_root/elk/Services/MusicSourceService.swift" | sed '$d'
+} > "$probe_dir/Requests.swift"
 python3 - "$project_root" "$probe_dir" <<'PY'
 from pathlib import Path
 import sys
