@@ -5,15 +5,26 @@ import Observation
 @Observable
 @MainActor
 final class UnlockChannelStore {
-    static let shared = UnlockChannelStore()
+    static let shared = UnlockChannelStore(experiments: .shared)
     static let checkInterval: TimeInterval = 180
 
-    private(set) var enabledChannels: Set<UnblockChannel>
+    private var configuredChannels: Set<UnblockChannel>
+    var enabledChannels: Set<UnblockChannel> {
+        guard let experiments else { return configuredChannels }
+        var enabled = configuredChannels
+        enabled.remove(.youtube)
+        if experiments.youtubeMusicEnabled { enabled.insert(.youtube) }
+        return enabled
+    }
+    var availableChannels: [UnblockChannel] {
+        UnblockChannel.allCases.filter { $0 != .youtube || experiments?.youtubeMusicEnabled != false }
+    }
     private(set) var automaticChecks: Bool
     private(set) var health: [UnblockChannel: UnlockChannelHealth] = [:]
     private(set) var checkingChannels: Set<UnblockChannel> = []
 
     @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private let experiments: MusicExperimentStore?
     @ObservationIgnored private let probe: @Sendable (UnblockChannel) async throws -> Void
     @ObservationIgnored private let resolver: @Sendable (UnblockQuery, UnblockChannel, Int) async throws -> UnblockService.Resolved
     @ObservationIgnored private var checks: [UnblockChannel: Task<Void, Never>] = [:]
@@ -29,6 +40,7 @@ final class UnlockChannelStore {
 
     init(
         defaults: UserDefaults = .standard,
+        experiments: MusicExperimentStore? = nil,
         probe: @escaping @Sendable (UnblockChannel) async throws -> Void = { channel in
             switch channel {
             case .pyncmd: try await PyncmdClient.shared.checkService()
@@ -40,9 +52,10 @@ final class UnlockChannelStore {
         }
     ) {
         self.defaults = defaults
+        self.experiments = experiments
         self.probe = probe
         self.resolver = resolver
-        enabledChannels = Set(UnblockChannel.allCases.filter {
+        configuredChannels = Set(UnblockChannel.allCases.filter {
             defaults.object(forKey: Self.key(for: $0)) as? Bool ?? ($0 == .pyncmd)
         })
         automaticChecks = defaults.object(forKey: "unlock.automaticChecks") as? Bool ?? true
@@ -51,11 +64,20 @@ final class UnlockChannelStore {
     private static func key(for channel: UnblockChannel) -> String { "unlock.channel.\(channel.rawValue).enabled" }
 
     func setEnabled(_ enabled: Bool, for channel: UnblockChannel) {
+        if channel == .youtube, let experiments {
+            experiments.setEnabled(enabled, for: .youtubeMusic)
+            return
+        }
         guard enabledChannels.contains(channel) != enabled else { return }
         defaults.set(enabled, forKey: Self.key(for: channel))
-        if enabled { enabledChannels.insert(channel) } else { enabledChannels.remove(channel) }
+        if enabled { configuredChannels.insert(channel) } else { configuredChannels.remove(channel) }
         reset(channel)
         if enabled, automaticChecks, runtimeActive { startCheck(channel, force: true) }
+    }
+
+    func experimentalAvailabilityDidChange() {
+        reset(.youtube)
+        if enabledChannels.contains(.youtube), automaticChecks, runtimeActive { startCheck(.youtube, force: true) }
     }
 
     func setAutomaticChecks(_ enabled: Bool) {

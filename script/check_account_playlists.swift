@@ -1195,6 +1195,10 @@ nonisolated final class PlaylistWorkerGate: @unchecked Sendable {
     }
 
     @MainActor static func main() async throws {
+        if CommandLine.arguments.contains("--apple") {
+            try await scenario("appleMusicLibrary") { try await appleMusicLibrary() }
+            return
+        }
         if CommandLine.arguments.contains("--local-create") {
             try await scenario("localPlaylistCreation") { try await localPlaylistCreation() }
             try await scenario("multiplePlaylistMembership") { try await multiplePlaylistMembership() }
@@ -1223,6 +1227,7 @@ nonisolated final class PlaylistWorkerGate: @unchecked Sendable {
             return
         }
         try await scenario("localPlaylistCreation") {try await localPlaylistCreation()}
+        try await scenario("appleMusicLibrary") {try await appleMusicLibrary()}
         try await scenario("multiplePlaylistMembership") {try await multiplePlaylistMembership()}
         try await scenario("destinationMembership") {try await destinationMembership()}
         try await scenario("modernLibraryStartup") {try await modernLibraryStartup()}

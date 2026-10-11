@@ -9,5 +9,6 @@ xcrun swiftc -parse-as-library -swift-version 6 -strict-concurrency=complete -wa
     "$project_root/elk/Playback/UnblockService.swift" \
     "$project_root/elk/Services/Unlock/UnlockChannelHealth.swift" \
     "$project_root/elk/Services/Unlock/UnlockChannelStore.swift" \
+    "$project_root/elk/Services/MusicExperimentStore.swift" \
     "$project_root/script/check_unlock_health.swift" -o "$probe_dir/probe"
 "$probe_dir/probe"

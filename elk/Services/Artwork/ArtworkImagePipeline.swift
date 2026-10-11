@@ -142,13 +142,14 @@ nonisolated final class ArtworkImagePipeline: @unchecked Sendable {
             }
 
             let maximumPixelSize = request.maximumPixelSize
+            let reference = request.reference
             let gate = decodeGate
             let decode = InFlightDecode(
                 id: UUID(),
                 task: Task.detached(priority: .utility) {
                     try? await gate.withPermit {
                         try Task.checkCancellation()
-                        return Self.decode(data, maximumPixelSize: maximumPixelSize)
+                        return Self.decode(data, maximumPixelSize: maximumPixelSize, reference: reference)
                     }
                 },
                 consumers: [consumerID]
@@ -193,7 +194,8 @@ nonisolated final class ArtworkImagePipeline: @unchecked Sendable {
 
     private static func decode(
         _ data: Data,
-        maximumPixelSize: Int
+        maximumPixelSize: Int,
+        reference: String
     ) -> SendableArtworkImage? {
         let sourceOptions: [CFString: Any] = [
             kCGImageSourceShouldCache: false,
@@ -218,7 +220,45 @@ nonisolated final class ArtworkImagePipeline: @unchecked Sendable {
         ) else {
             return nil
         }
-        return SendableArtworkImage(image: image)
+        return SendableArtworkImage(image: AppleMusicArtworkCrop.image(image, reference: reference))
+    }
+}
+
+/// Some Apple covers include a narrow white frame in the asset itself. Trim only
+/// uniform, opaque borders on all four sides; keep raw cached bytes unchanged.
+nonisolated private enum AppleMusicArtworkCrop {
+    static func image(_ image: CGImage, reference: String) -> CGImage {
+        guard let url = URL(string: reference),
+              url.host?.lowercased().hasSuffix(".mzstatic.com") == true,
+              url.path.hasPrefix("/image/thumb/Music"),
+              image.width >= 32, image.height >= 32,
+              let context = CGContext(data: nil, width: image.width, height: image.height,
+                  bitsPerComponent: 8, bytesPerRow: image.width * 4,
+                  space: CGColorSpaceCreateDeviceRGB(),
+                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue),
+              let data = context.data else { return image }
+        let width = image.width, height = image.height
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        let pixels = data.assumingMemoryBound(to: UInt8.self)
+        func isWhite(_ x: Int, _ y: Int) -> Bool {
+            let offset = y * context.bytesPerRow + x * 4
+            return pixels[offset] >= 245 && pixels[offset + 1] >= 245
+                && pixels[offset + 2] >= 245 && pixels[offset + 3] >= 250
+        }
+        func rowIsWhite(_ y: Int) -> Bool { (0..<width).allSatisfy { isWhite($0, y) } }
+        func columnIsWhite(_ x: Int) -> Bool { (0..<height).allSatisfy { isWhite(x, $0) } }
+        let horizontalLimit = width / 8, verticalLimit = height / 8
+        var left = 0, right = 0, top = 0, bottom = 0
+        while left < horizontalLimit && columnIsWhite(left) { left += 1 }
+        while right < horizontalLimit && columnIsWhite(width - right - 1) { right += 1 }
+        while top < verticalLimit && rowIsWhite(top) { top += 1 }
+        while bottom < verticalLimit && rowIsWhite(height - bottom - 1) { bottom += 1 }
+        guard left > 0, right > 0, top > 0, bottom > 0,
+              left < horizontalLimit, right < horizontalLimit,
+              top < verticalLimit, bottom < verticalLimit,
+              abs(left - right) <= 2, abs(top - bottom) <= 2 else { return image }
+        let bounds = CGRect(x: left, y: top, width: width - left - right, height: height - top - bottom)
+        return image.cropping(to: bounds) ?? image
     }
 }
 

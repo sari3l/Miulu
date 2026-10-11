@@ -54,6 +54,8 @@ struct MacMiniPlayerView: View {
                                 .frame(width: 78)
                                 .controlSize(.small)
                                 .accessibilityLabel("音量")
+                                .disabled(!player.supportsAppVolume)
+                                .help(player.supportsAppVolume ? "调整音量" : "Apple Music 请使用系统音量")
                                 .transition(
                                     .move(edge: .trailing)
                                         .combined(with: .opacity)
@@ -87,7 +89,8 @@ struct MacMiniPlayerView: View {
                                 )
                                     .frame(width: 28, height: 28)
                                     .accessibilityLabel("隔空播放")
-                                    .help("选择隔空播放设备")
+                                    .disabled(player.activeEngineKind == .appleMusic)
+                                    .help(player.activeEngineKind == .appleMusic ? "Apple Music 请使用系统音频输出设置" : "选择隔空播放设备")
 #endif
                             }
                             .transition(.opacity)

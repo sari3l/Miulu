@@ -101,6 +101,24 @@ actor FixtureAccountSource: MusicCatalogSourceService, MusicAccountService {
     }
 }
 
+actor FixtureSystemAccountSource: MusicCatalogSourceService, MusicSystemAccountService {
+    nonisolated let source = CatalogSource.appleMusic
+    private var user: String? = "one"
+    private var fails = false
+    private var restoreGate: ProbeGate?
+    private(set) var restoreCalls = 0
+    func setUser(_ value: String?) { user = value }
+    func setFailure(_ value: Bool) { fails = value }
+    func setRestoreGate(_ value: ProbeGate?) { restoreGate = value }
+    func search(_ query: String, page: Int, limit: Int) -> [MusicTrackSnapshot] { [] }
+    func restoreSystemAccount() async throws -> MusicSourceAccount? {
+        restoreCalls += 1
+        await restoreGate?.wait()
+        if fails { throw MusicServiceError.transientNetwork("fixture network unavailable") }
+        return user.map { MusicSourceAccount(source: source, userID: $0, nickname: "System Music", avatarURL: nil) }
+    }
+}
+
 @main struct AccountConcurrencyProbe {
     @MainActor static var checks = 0
     @MainActor static func expect(_ condition: Bool, _ message: String) {
@@ -214,7 +232,86 @@ actor FixtureAccountSource: MusicCatalogSourceService, MusicAccountService {
                "network failures explain a useful recovery action")
     }
 
+    @MainActor static func experimentAccountAvailability() async throws {
+        let suite = "elk-account-experiments-\(UUID())"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let experiments = MusicExperimentStore(defaults: defaults)
+        let access = experiments.access
+        let system = FixtureSystemAccountSource()
+        let registry = MusicSourceRegistry(services: [.appleMusic: system],
+            isSourceEnabled: { _ in access.isEnabled(.appleMusic) })
+        let accounts = MusicAccountStore(registry: registry)
+        experiments.onChange = { _ in accounts.sourceAvailabilityDidChange(for: .appleMusic) }
+        await accounts.bootstrap()
+        let closedCalls = await system.restoreCalls
+        expect(accounts.activeAccounts.isEmpty && closedCalls == 0, "closed Labs never restores an Apple account")
+        experiments.setEnabled(true, for: .appleMusic)
+        await accounts.refreshSystemAccount(for: .appleMusic)
+        expect(accounts.loggedInSources == [.appleMusic], "enabling Labs restores the system account into the shared roster")
+        let account = accounts.account(for: .appleMusic)!
+        let ticket = accounts.libraryCommitTicket(for: .appleMusic, accountID: account.id,
+            version: accounts.sessionVersion(for: .appleMusic))!
+        let rosterTicket = accounts.libraryRosterCommitTicket()
+        let gate = ProbeGate()
+        await system.setRestoreGate(gate)
+        let pending = Task { await accounts.refreshSystemAccount(for: .appleMusic) }
+        for _ in 0..<200 {
+            if await gate.entries > 0 { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let entered = await gate.entries
+        precondition(entered > 0)
+        experiments.setEnabled(false, for: .appleMusic)
+        expect(accounts.loggedInSources.isEmpty && accounts.account(for: .appleMusic) == nil
+               && accounts.playlistMutationAccount(for: .appleMusic) == nil,
+               "closing Labs immediately hides account and prevents playlist mutations")
+        expect((try? ticket.checkActive()) == nil && (try? rosterTicket.checkActive()) == nil,
+               "closing Labs revokes source and roster write authority")
+        ticket.finish(); rosterTicket.finish()
+        await gate.release()
+        await pending.value
+        expect(accounts.activeAccounts.isEmpty && accounts.synchronizationErrors[.appleMusic] == nil,
+               "late system-account restoration cannot re-open disabled Labs")
+        await system.setRestoreGate(nil)
+        experiments.setEnabled(true, for: .appleMusic)
+        await accounts.refreshSystemAccount(for: .appleMusic)
+        expect(accounts.account(for: .appleMusic)?.userID == "one",
+               "re-enabling Labs retains the existing system account without logging it out")
+    }
+
     @MainActor static func main() async throws {
+        try await experimentAccountAvailability()
+        let system = FixtureSystemAccountSource()
+        let nativeRegistry = MusicSourceRegistry(services: [.appleMusic: system])
+        let nativeAccounts = MusicAccountStore(registry: nativeRegistry)
+        await nativeAccounts.bootstrap()
+        expect(nativeAccounts.supportedSources.isEmpty && nativeAccounts.loggedInSources == [.appleMusic]
+               && nativeAccounts.activeAccounts.count == 1 && nativeRegistry.accountService(for: .appleMusic) == nil,
+               "system account participates in library sync without QR or Keychain account flows")
+        let nativeVersion = nativeAccounts.sessionVersion(for: .appleMusic)
+        let oldTicket = nativeAccounts.libraryCommitTicket(for: .appleMusic, accountID: "appleMusic:one", version: nativeVersion)
+        await system.setFailure(true)
+        await nativeAccounts.synchronizeAccounts()
+        expect(nativeAccounts.account(for: .appleMusic)?.userID == "one"
+               && nativeAccounts.synchronizationErrors[.appleMusic] != nil,
+               "temporary system-account failures preserve cached account and report the error")
+        await system.setFailure(false)
+        await nativeAccounts.refreshSystemAccount(for: .appleMusic)
+        expect(nativeAccounts.sessionVersion(for: .appleMusic) > nativeVersion
+               && nativeAccounts.synchronizationErrors[.appleMusic] == nil,
+               "explicit system refresh invalidates the shared playlist header cache")
+        if let oldTicket {
+            expect((try? oldTicket.checkActive()) == nil, "system refresh revokes old library write authority")
+            oldTicket.finish()
+        }
+        await system.setUser("two")
+        await nativeAccounts.synchronizeAccounts()
+        expect(nativeAccounts.account(for: .appleMusic)?.userID == "two", "system account switch updates the unified library roster")
+        await system.setUser(nil)
+        await nativeAccounts.synchronizeAccounts()
+        expect(nativeAccounts.activeAccounts.isEmpty && nativeAccounts.loggedInSources.isEmpty,
+               "revoked system access removes Apple from the library roster")
         try await loginPresentationAndRefresh()
         try await rosterTicketBoundaries()
         let qqGate = ProbeGate(), neteaseGate = ProbeGate()

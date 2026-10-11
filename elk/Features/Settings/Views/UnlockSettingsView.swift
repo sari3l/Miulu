@@ -10,13 +10,13 @@ struct UnlockSettingsView: View {
 #else
         Form {
             Section {
-                ForEach(UnblockChannel.allCases) { channel in
+                ForEach(channels.availableChannels) { channel in
                     channelRow(channel)
                 }
             } header: {
                 Text("备用音源")
             } footer: {
-                Text("官方音源无法播放时，依次尝试已开启的备用渠道。YouTube Music 为实验渠道，可能受到地区或登录验证限制，暂不支持无损音质。")
+                Text("官方音源无法播放时，依次尝试已开启的备用渠道。")
             }
 
             Section {
@@ -44,21 +44,19 @@ struct UnlockSettingsView: View {
     private var mobileForm: some View {
         Form {
             Section {
-                ForEach(UnblockChannel.allCases) { channel in
-                    Toggle(isOn: Binding(
-                        get: { channels.enabledChannels.contains(channel) },
-                        set: { channels.setEnabled($0, for: channel) }
-                    )) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(channel == .youtube ? "YouTube Music" : channel.displayName)
-                            Text(channelSummary(channel))
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
+                ForEach(channels.availableChannels) { channel in
+                    if channel == .youtube {
+                        mobileChannelLabel(channel)
+                    } else {
+                        Toggle(isOn: Binding(
+                            get: { channels.enabledChannels.contains(channel) },
+                            set: { channels.setEnabled($0, for: channel) }
+                        )) {
+                            mobileChannelLabel(channel)
                         }
-                        .padding(.vertical, 3)
+                        .tint(appTheme.tint)
+                        .accessibilityIdentifier("unlock-channel-\(channel.rawValue)")
                     }
-                    .tint(appTheme.tint)
-                    .accessibilityIdentifier("unlock-channel-\(channel.rawValue)")
                 }
             } header: {
                 Text("播放音源")
@@ -106,7 +104,7 @@ struct UnlockSettingsView: View {
 
     private var mobileDiagnostics: some View {
         Form {
-            ForEach(UnblockChannel.allCases) { channel in
+            ForEach(channels.availableChannels) { channel in
                 let health = channels.health[channel] ?? UnlockChannelHealth()
                 Section {
                     LabeledContent("连接状态", value: channels.enabledChannels.contains(channel) ? status(health) : "未开启")
@@ -158,15 +156,29 @@ struct UnlockSettingsView: View {
         if health.serviceReachable == true { return prefix + "可连接" }
         return prefix + "尚未检测"
     }
+
+    private func mobileChannelLabel(_ channel: UnblockChannel) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(channel == .youtube ? "YouTube Music" : channel.displayName)
+            Text(channelSummary(channel))
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        }
+        .padding(.vertical, 3)
+    }
 #endif
 
     private func channelRow(_ channel: UnblockChannel) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Toggle(channel.displayName, isOn: Binding(
-                get: { channels.enabledChannels.contains(channel) },
-                set: { channels.setEnabled($0, for: channel) }
-            ))
-            .accessibilityIdentifier("unlock-channel-\(channel.rawValue)")
+            if channel == .youtube {
+                Text("YouTube Music")
+            } else {
+                Toggle(channel.displayName, isOn: Binding(
+                    get: { channels.enabledChannels.contains(channel) },
+                    set: { channels.setEnabled($0, for: channel) }
+                ))
+                .accessibilityIdentifier("unlock-channel-\(channel.rawValue)")
+            }
 
             if channels.enabledChannels.contains(channel) {
                 let health = channels.health[channel] ?? UnlockChannelHealth()

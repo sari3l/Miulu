@@ -273,7 +273,12 @@ final class LibraryCollectionStore {
             guard let canonical = snapshot.resolve(.track, id: requested) else { return false }
             return snapshot.playlistIDsByRecordingID[canonical]?.contains(playlist.localID) == true
         }
-        return snapshot.playlistIDsByProviderSearchID[track.providerReference.searchID]?.contains(playlist.localID) == true
+        guard let reference = destinationReference(for: track, playlist: playlist) else { return false }
+        return snapshot.playlistIDsByProviderSearchID[reference.searchID]?.contains(playlist.localID) == true
+    }
+    private static func destinationReference(for track: Track, playlist: LibraryPlaylistValue) -> CatalogTrackReference? {
+        if playlist.acceptsMixedSources || track.providerReference.id.source == playlist.source { return track.providerReference }
+        return track.providerReferences.first { $0.id.source == playlist.source }
     }
 
     @discardableResult
@@ -351,6 +356,7 @@ final class LibraryCollectionStore {
         a.localID == b.localID && a.source == b.source && a.ownership == b.ownership && a.kind == b.kind
             && a.ownerAccountID == b.ownerAccountID && a.providerID == b.providerID
             && a.remoteMutationID == b.remoteMutationID && a.isEditable == b.isEditable
+            && a.allowsRemovingTracks == b.allowsRemovingTracks
     }
     private func validateMutationTargets(_ targets: [MutationTarget], in context: ModelContext) throws {
         try Task.checkCancellation()
@@ -415,13 +421,14 @@ final class LibraryCollectionStore {
     }
 
     func add(_ selected: Track, to playlist: LibraryPlaylistValue, in context: ModelContext) async throws {
-        let command = try CatalogSearchImporter.command(for: selected)
-        guard let endpoint = command.reference ?? command.snapshot.providerReferences.first else { throw CollectionError.missingTrack }
+        let original = try CatalogSearchImporter.command(for: selected)
         let permit = try await mutationLock.acquire([playlist.localID]); defer { mutationLock.release(permit) }
         let snapshot = try await mutationSnapshot(in: context)
         let target = try mutationTarget(playlist, snapshot: snapshot)
         guard target.playlist.canAddTracks else { throw CollectionError.playlistNotEditable }
         guard target.playlist.accepts(selected) else { throw CollectionError.incompatibleSource }
+        guard let endpoint = Self.destinationReference(for: selected, playlist: target.playlist) else { throw CollectionError.incompatibleSource }
+        let command = CatalogSearchImporter.Command(snapshot: original.snapshot, recordingID: original.recordingID, reference: endpoint)
         if Self.contains(selected, in: target.playlist, snapshot: snapshot) { return }
         if let id = command.recordingID, snapshot.resolve(.track, id: id) == nil { throw CollectionError.missingTrack }
         let targets = [target], bindings = try await mutationBindings(for: [target], in: context)
@@ -498,7 +505,8 @@ final class LibraryCollectionStore {
         let permit = try await mutationLock.acquire([source.localID, destination.localID]); defer { mutationLock.release(permit) }
         let snapshot = try await mutationSnapshot(in: context)
         let from = try mutationTarget(source, snapshot: snapshot), to = try mutationTarget(destination, snapshot: snapshot)
-        guard from.playlist.canMoveEntries, to.playlist.canAddTracks else { throw CollectionError.playlistNotEditable }
+        // A move needs removal at both ends for rollback after a partial write.
+        guard from.playlist.canMoveEntries, to.playlist.canAddTracks, to.playlist.canRemoveEntries else { throw CollectionError.playlistNotEditable }
         guard let entry = snapshot.entriesByID[selected.localID], entry.playlistID == from.id,
               selected.playlistID == from.id, entry.providerReference == selected.providerReference,
               let selectedID = selected.recordingID, let currentID = entry.recordingID,
@@ -507,6 +515,7 @@ final class LibraryCollectionStore {
         guard let endpoint = entry.providerReference, let recordingID = entry.recordingID,
               let track = snapshot.displayTrack(id: recordingID, reference: endpoint) else { throw CollectionError.missingTrack }
         guard to.playlist.accepts(track) else { throw CollectionError.incompatibleSource }
+        guard to.playlist.acceptsMixedSources || endpoint.id.source == to.source else { throw CollectionError.incompatibleSource }
         let alreadyContains = Self.contains(track, in: to.playlist, snapshot: snapshot)
         let targets = [from, to], bindings = try await mutationBindings(for: [from, to], in: context)
         let sourceBinding = bindings.first { $0.playlistID == from.id }, destinationBinding = bindings.first { $0.playlistID == to.id }
@@ -672,7 +681,8 @@ final class LibraryCollectionStore {
                 guard target.session == session else { throw CancellationError() }
                 guard let service = self.registry.accountPlaylistService(for: target.source) else { throw CollectionError.accountServiceUnavailable }
                 self.playlistSyncProgress.update(.init(phase: .fetching, completed: 0, total: nil), playlistID: playlistID, id: refreshID)
-                let snapshots = try await service.playlistTracks(id: target.playlist.providerID)
+                guard let owner = target.owner else { throw CancellationError() }
+                let snapshots = try await service.playlistTracks(id: target.playlist.providerID, ownerAccountID: owner)
                 try self.validateMutationTargets([target], in: context)
                 self.playlistSyncProgress.fetched(count: snapshots.count, playlistID: playlistID, id: refreshID)
                 self.playlistSyncProgress.update(.init(phase: .waiting, completed: 0, total: nil), playlistID: playlistID, id: refreshID)
@@ -918,6 +928,7 @@ private nonisolated enum LibraryCollectionMutation {
                 if playlist.ownership != .account { playlist.ownership = .account }
                 if playlist.ownerAccountID != account.id { playlist.ownerAccountID = account.id }
                 if playlist.isEditable != snapshot.isEditable { playlist.isEditable = snapshot.isEditable }
+                if playlist.allowsRemovingTracks != snapshot.allowsRemovingTracks { playlist.allowsRemovingTracks = snapshot.allowsRemovingTracks }
                 if playlist.isFeatured { playlist.isFeatured = false }
                 if playlist.remoteTrackCount != snapshot.trackCount { playlist.remoteTrackCount = snapshot.trackCount }
                 if playlist.remoteMutationID != snapshot.mutationID { playlist.remoteMutationID = snapshot.mutationID }

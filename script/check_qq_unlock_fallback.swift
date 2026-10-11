@@ -7,6 +7,7 @@ nonisolated enum CatalogSource: String, Sendable {
     case qq
     case joox
     case spotify
+    case appleMusic
 }
 
 nonisolated struct Track {
@@ -22,6 +23,10 @@ nonisolated struct CatalogLyricsRequest {
     let source: CatalogSource
     let lyricID: String?
     let playbackID: String
+    let title = ""
+    let artists: [String] = []
+    let album = ""
+    let duration: TimeInterval = 0
 }
 
 nonisolated enum PlaybackRoute: Equatable, Sendable {

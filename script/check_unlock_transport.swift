@@ -1,7 +1,7 @@
 import Foundation
 import Synchronization
 
-nonisolated enum CatalogSource: String, Sendable { case mock, netease, qq, joox, spotify }
+nonisolated enum CatalogSource: String, Sendable { case mock, netease, qq, joox, spotify, appleMusic }
 nonisolated struct Track {
     let source: CatalogSource
     let playbackID: String
@@ -14,6 +14,10 @@ nonisolated struct CatalogLyricsRequest {
     let source: CatalogSource
     let lyricID: String?
     let playbackID: String
+    let title = ""
+    let artists: [String] = []
+    let album = ""
+    let duration: TimeInterval = 0
 }
 
 @main
@@ -96,7 +100,76 @@ struct UnlockTransportProbe {
             throw ProbeError("Cancellation was swallowed")
         } catch is CancellationError { }
         try require(FixtureProtocol.requests.count == 1, "Cancellation continued issuing requests")
-        print("Unlock transport: PHP query encoding, candidate filtering/deduplication, fallback, error propagation, cancellation passed")
+        try await verifyAppleMusicLyrics(client)
+        print("Unlock transport: query encoding, recording matching, Apple Music lyrics, fallback, errors and cancellation passed")
+    }
+
+    static func verifyAppleMusicLyrics(_ client: PyncmdClient) async throws {
+        let query = UnblockLyricsQuery(source: .appleMusic, lyricID: "private-apple-id",
+            playbackID: "private-apple-id", title: "Nocturne", artists: ["Jay Chou"],
+            album: "November's Chopin", duration: 229)
+        FixtureProtocol.install { request in
+            let params = parameters(request)
+            try require(params["source"] == "joox", "Unexpected first lyric catalog")
+            try require(params["id"] != "private-apple-id" && request.value(forHTTPHeaderField: "Cookie") == nil,
+                        "Apple IDs or account cookies reached lyric fallback")
+            if params["types"] == "search" {
+                try require(params["name"] == "Nocturne Jay Chou", "Missing recording metadata in search")
+                return #"[{"id":"live","name":"Nocturne (Live)","artist":["Jay Chou"],"album":"November's Chopin"},{"id":"cover","name":"Nocturne","artist":["Other Artist"],"album":"November's Chopin"},{"id":"wrong-version","name":"Nocturne","artist":["Jay Chou"],"album":"Live Album"},{"id":"wrong-duration","name":"Nocturne","artist":["Jay Chou"],"album":"November's Chopin","extra_data":{"duration":300}},{"id":"empty","lyric_id":"empty-lyrics","name":"Nocturne","artist":["Jay Chou"],"album":"November's Chopin"},{"id":"duplicate","lyric_id":"empty-lyrics","name":"Nocturne","artist":["Jay Chou"],"album":"November's Chopin"},{"id":"song-id","lyric_id":"lyrics+id==","name":"Nocturne","artist":["Jay Chou"],"album":"November's Chopin"}]"#
+            }
+            try require(params["types"] == "lyric", "Lyric lookup must not request audio")
+            switch params["id"] {
+            case "empty-lyrics": return #"{"lyric":"  ","tlyric":""}"#
+            case "lyrics+id==": return #"{"lyric":" [00:01]Fixture original ","tlyric":" [00:01]Fixture translation "}"#
+            default: throw ProbeError("A mismatched recording or playback ID reached lyric fetch")
+            }
+        }
+        let result = try await UnblockService.resolveLyrics(query, client: client)
+        try require(result?.original == "[00:01]Fixture original" && result?.translated == "[00:01]Fixture translation",
+                    "Original lyrics or translation were lost")
+        try require(FixtureProtocol.requests.count == 3, "Empty lyrics, duplicates or mismatched recordings were mishandled")
+
+        // A catalog failure must still allow a matching recording in the next catalog.
+        FixtureProtocol.install { request in
+            let params = parameters(request)
+            if params["source"] == "joox" { throw URLError(.timedOut) }
+            try require(params["source"] == "netease", "Missing second lyric catalog")
+            if params["types"] == "search" {
+                return #"[{"id":"netease-id","name":"Nocturne","artist":["Jay Chou"],"album":"November's Chopin"}]"#
+            }
+            try require(params["types"] == "lyric" && params["id"] == "netease-id",
+                        "Missing lyric-ID fallback or audio was requested")
+            return #"{"lyric":"[00:01]Fallback","tlyric":""}"#
+        }
+        let fallback = try await UnblockService.resolveLyrics(query, client: client)
+        try require(fallback?.original == "[00:01]Fallback" && fallback?.translated == nil,
+                    "Catalog failover or empty translation failed")
+
+        FixtureProtocol.install { _ in "[]" }
+        let missing = try await UnblockService.resolveLyrics(query, client: client)
+        try require(missing == nil && FixtureProtocol.requests.count == 2, "No match must return unavailable")
+        let incomplete = UnblockLyricsQuery(source: .appleMusic, lyricID: nil, playbackID: "private-apple-id")
+        FixtureProtocol.install { _ in throw ProbeError("An incomplete recording should not be searched") }
+        let incompleteResult = try await UnblockService.resolveLyrics(incomplete, client: client)
+        try require(incompleteResult == nil && FixtureProtocol.requests.isEmpty, "Incomplete metadata caused a broad match")
+
+        FixtureProtocol.install { _ in throw URLError(.cancelled) }
+        do {
+            _ = try await UnblockService.resolveLyrics(query, client: client)
+            throw ProbeError("Lyric cancellation was swallowed")
+        } catch is CancellationError { }
+        try require(FixtureProtocol.requests.count == 1, "Cancelled lyrics continued searching")
+
+        // Existing direct lyric IDs retain their source and bypass recording search.
+        FixtureProtocol.install { request in
+            let params = parameters(request)
+            try require(params["source"] == "joox" && params["types"] == "lyric" && params["id"] == "direct-lyric",
+                        "Existing direct lyrics changed route or ID")
+            return #"{"lyric":"[00:01]Direct","tlyric":""}"#
+        }
+        _ = try await UnblockService.resolveLyrics(
+            UnblockLyricsQuery(source: .joox, lyricID: "direct-lyric", playbackID: "direct-song"), client: client)
+        try require(FixtureProtocol.requests.count == 1, "Direct lyric lookup issued extra requests")
     }
 
     /// Model PHP's application/x-www-form-urlencoded decoding, not Swift's

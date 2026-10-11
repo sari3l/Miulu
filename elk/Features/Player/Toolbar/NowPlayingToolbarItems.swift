@@ -58,7 +58,8 @@ struct NowPlayingVolumeControls: View {
             AirPlayButton(player: player.routePlayer)
                 .controlSize(.regular)
                 .accessibilityLabel("隔空播放")
-                .help("选择隔空播放设备")
+                .disabled(player.activeEngineKind == .appleMusic)
+                .help(player.activeEngineKind == .appleMusic ? "Apple Music 请使用系统音频输出设置" : "选择隔空播放设备")
 
             Divider()
                 .frame(height: 18)
@@ -68,6 +69,8 @@ struct NowPlayingVolumeControls: View {
                 .controlSize(.small)
                 .tint(.white)
                 .accessibilityLabel("音量")
+                .disabled(!player.supportsAppVolume)
+                .help(player.supportsAppVolume ? "调整音量" : "Apple Music 请使用系统音量")
 
             Button {
                 toggleMuted()
@@ -76,6 +79,7 @@ struct NowPlayingVolumeControls: View {
             }
             .controlSize(.regular)
             .buttonStyle(PlaybackControlButtonStyle())
+            .disabled(!player.supportsAppVolume)
             .accessibilityValue(player.volume <= 0.001 ? "已静音" : "未静音")
             .help(player.volume <= 0.001 ? "恢复音量" : "静音")
         }

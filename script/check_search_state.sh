@@ -36,5 +36,6 @@ xcrun swiftc -parse-as-library \
     "$project_root/elk/Services/Storage/CatalogSnapshotLoader.swift" \
     "$project_root/elk/Services/Storage/CatalogPlaylistSnapshots.swift" \
     "$project_root/elk/Features/Search/SearchState.swift" \
+    "$project_root/elk/Services/MusicExperimentStore.swift" \
     "$project_root/script/check_search_state.swift" -o "$probe_dir/probe"
 "$probe_dir/probe"

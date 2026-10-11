@@ -45,6 +45,12 @@ private actor FakeLyricsSource {
         let otherSource = CatalogLyricsRequest(source: .netease, lyricID: "123", playbackID: "play-123")
         let otherVersion = CatalogLyricsRequest(source: .qq, lyricID: "456", playbackID: "play-123")
         let otherPlayback = CatalogLyricsRequest(source: .qq, lyricID: "123", playbackID: "play-456")
+        let appleTrack = Track(source: .appleMusic, providerID: "apple-id", playbackID: "apple-id",
+            name: "Nocturne", artistNames: ["Jay Chou"], albumName: "November's Chopin", duration: 229)
+        let appleRequest = CatalogLyricsRequest(appleTrack)
+        check(appleRequest.source == .appleMusic && appleRequest.title == "Nocturne"
+              && appleRequest.artists == ["Jay Chou"] && appleRequest.album == "November's Chopin"
+              && appleRequest.duration == 229, "Lyric requests snapshot recording metadata for cross-catalog matching")
         func load(_ request: CatalogLyricsRequest, force: Bool = false) -> Task<CachedLyricsContent?, Error> {
             Task { try await cache.load(for: request, forceRefresh: force) { try await source.fetch($0) } }
         }

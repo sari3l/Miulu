@@ -43,8 +43,13 @@ actor SearchCalls {
 }
 nonisolated struct MusicCatalogService: Sendable {
     let calls: SearchCalls
-    let availableSources: Set<CatalogSource> = [.netease, .qq, .joox]
+    let availableSources: Set<CatalogSource>
+    var registeredSources: Set<CatalogSource> { availableSources }
     let registry = StubRegistry()
+    init(calls: SearchCalls, availableSources: Set<CatalogSource> = [.netease, .qq, .joox]) {
+        self.calls = calls
+        self.availableSources = availableSources
+    }
     func search(_ query: String, sources: [CatalogSource], page: Int, limit: Int) async -> [SourceSearchResult] {
         var responses: [SourceSearchResult] = []
         for source in sources {
@@ -177,9 +182,85 @@ nonisolated struct MusicCatalogService: Sendable {
         let migrated = SearchState(catalog: catalog, defaults: defaults)
         precondition(migrated.activeRecentQueries == ["a", "b", "c", "d", "e"])
         precondition(migrated.recentQueries.keys.sorted() == ["all"])
+        checkSourceDefaults()
+        try await checkExperiments()
         try checkPresentation()
         try await checkPublishedMetadata()
         print("PASS: remote playlist shared cache/context isolation/retry, immediate progressive results, per-source cache reuse/retry/recovery, history, toggles, stale responses, display errors, background metadata mappings")
+    }
+
+    @MainActor static func checkExperiments() async throws {
+        let suite = "elk-search-experiments-\(UUID())"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(["qq"], forKey: "search.enabledSources")
+        let experiments = MusicExperimentStore(defaults: defaults)
+        let calls = SearchCalls()
+        let catalog = MusicCatalogService(calls: calls, availableSources: [.appleMusic, .qq])
+        let state = SearchState(catalog: catalog, defaults: defaults, experiments: experiments)
+        experiments.onChange = { _ in state.sourceAvailabilityDidChange() }
+        precondition(state.availableSources == [.qq] && state.activeSources == [.qq])
+        precondition(state.enabledSources == [.appleMusic, .qq], "Hidden experiments preserve search preferences")
+        experiments.setEnabled(true, for: .appleMusic)
+        precondition(state.activeSources == [.appleMusic, .qq], "Apple search defaults on when Labs is enabled")
+        state.enabledSources = [.appleMusic]
+        state.submitSearch("slow")
+        let track = MusicTrackSnapshot(source: .appleMusic, catalogID: "apple-history", playbackID: "apple-history",
+            title: "Apple history", artists: ["Fixture"], album: "Fixture", pictureID: nil, lyricID: nil, duration: 60)
+        state.recordRecentResult(.track(track))
+        let pending = Task { await state.refreshRemoteResults() }
+        try await Task.sleep(for: .milliseconds(50))
+        experiments.setEnabled(false, for: .appleMusic)
+        await pending.value
+        precondition(state.remoteResults.isEmpty && state.activeSources.isEmpty && state.recentResult(for: "slow") == nil,
+                     "Closing Labs prevents a late Apple result and hides its recent-result card")
+        precondition(state.activeRecentQueries == ["slow"], "History survives disabling an experiment")
+        let page = await state.page(for: CatalogQueryRoute(query: "blocked", source: .appleMusic), number: 1, limit: 20)
+        let blockedCalls = await calls.count("blocked", source: .appleMusic)
+        precondition(page == nil && blockedCalls == 0, "Closed Apple pages never fetch")
+        experiments.setEnabled(true, for: .appleMusic)
+        precondition(state.recentResult(for: "slow") != nil && state.activeSources == [.appleMusic])
+        state.enabledSources = [.qq]
+        experiments.setEnabled(false, for: .appleMusic)
+        let restored = SearchState(catalog: catalog, defaults: defaults, experiments: experiments)
+        experiments.setEnabled(true, for: .appleMusic)
+        precondition(restored.activeSources == [.qq], "An explicit search disable survives a Labs off/on and relaunch")
+        print("PASS: Labs gates search, pending results, history and pages without losing source choices")
+    }
+
+    @MainActor static func checkSourceDefaults() {
+        let suite = "elk-search-source-defaults-\(UUID())"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let catalog = MusicCatalogService(calls: SearchCalls(), availableSources: [.appleMusic, .qq, .netease, .joox])
+        let fresh = SearchState(catalog: catalog, defaults: defaults)
+        precondition(fresh.enabledSources == catalog.availableSources, "New installs enable Apple Music with the other sources")
+        precondition(fresh.activeSource == .appleMusic, "Apple Music retains its search priority")
+        precondition(fresh.browseSource == .qq, "Default categories still come from QQ Music when Apple Music is enabled")
+        fresh.enabledSources = [.appleMusic]
+        precondition(fresh.activeSources == [.appleMusic] && fresh.browseSource == .qq,
+                     "Search-source toggles must not redirect category browsing to an unsupported provider")
+        fresh.enabledSources = catalog.availableSources
+        fresh.enabledSources.remove(.appleMusic)
+        precondition(!SearchState(catalog: catalog, defaults: defaults).enabledSources.contains(.appleMusic),
+                     "An explicit Apple Music disable survives relaunch")
+
+        defaults.removePersistentDomain(forName: suite)
+        defaults.set(["qq"], forKey: "search.enabledSources")
+        let migrated = SearchState(catalog: catalog, defaults: defaults)
+        precondition(migrated.enabledSources == [.qq, .appleMusic],
+                     "Legacy selections gain Apple Music while preserving other disabled sources")
+        precondition(migrated.browseSource == .qq, "Migrated selections keep QQ Music categories")
+        migrated.enabledSources.remove(.appleMusic)
+        precondition(SearchState(catalog: catalog, defaults: defaults).enabledSources == [.qq],
+                     "Migration runs only once and preserves later manual choices")
+
+        defaults.removePersistentDomain(forName: suite)
+        defaults.set(["qq"], forKey: "search.enabledSources")
+        _ = SearchState(catalog: MusicCatalogService(calls: SearchCalls()), defaults: defaults)
+        precondition(SearchState(catalog: catalog, defaults: defaults).enabledSources == [.qq, .appleMusic],
+                     "An unavailable Apple Music service must not consume its default migration")
+        print("PASS: QQ Music categories remain independent of search sources; Apple Music defaults on, legacy selections migrate once, and explicit source choices survive relaunch")
     }
 
     @MainActor static func checkPublishedMetadata() async throws {
