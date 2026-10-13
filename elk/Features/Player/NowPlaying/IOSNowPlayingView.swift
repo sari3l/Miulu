@@ -3,6 +3,11 @@ import SwiftUI
 
 struct IOSNowPlayingView: View {
     let contentInsets: EdgeInsets
+    var artworkReturnFrame: CGRect? = nil
+    var playPauseReturnFrame: CGRect? = nil
+    var nextReturnFrame: CGRect? = nil
+    var showsDismissalPlaybackControls = false
+    var isDismissing = false
     let onNavigate: (Route) -> Void
     let onClose: () -> Void
     let onDismissDragChanged: (CGSize) -> Void
@@ -12,9 +17,16 @@ struct IOSNowPlayingView: View {
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.musicArtworkNamespace) private var artworkNamespace
+    @Environment(\.miniPlayerArtworkSourceID) private var artworkSourceID
+    @Environment(\.miniPlayerPlayPauseSourceID) private var playPauseSourceID
+    @Environment(\.miniPlayerNextSourceID) private var nextSourceID
     @State private var chrome = IOSPlaybackChromeState()
 
     private var panel: PlayerInspector? { player.nowPlayingPanel }
+    private var panelAnimation: Animation? {
+        reduceMotion ? nil : .easeOut(duration: 0.16)
+    }
     private var canAutoHide: Bool {
         panel == .lyrics && player.isPlaying && !player.isResolving
             && player.playbackError == nil && player.lyricsDocument != nil
@@ -28,6 +40,7 @@ struct IOSNowPlayingView: View {
                 artworkReference: player.currentTrack?.coverURL,
                 fallbackSeed: player.currentTrack?.coverSeed ?? "elk"
             )
+            .opacity(isDismissing ? 0 : 1)
             playerContent
                 .padding(contentInsets)
         }
@@ -61,6 +74,7 @@ struct IOSNowPlayingView: View {
             .padding(.bottom, 12)
             .frame(maxWidth: 1100)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .opacity(isDismissing ? 0 : 1)
             .onChange(of: geometry.size) { _, _ in chrome.wake() }
         }
         .contentShape(Rectangle())
@@ -68,20 +82,65 @@ struct IOSNowPlayingView: View {
             GeometryReader { geometry in
                 let compact = panel != nil && !usesLandscapeLayout(in: geometry.size)
                 let frame = anchors[compact ? .header : .full].map { geometry[$0] } ?? .zero
+                let origin = geometry.frame(in: .global).origin
+                let destination = artworkReturnFrame?.offsetBy(dx: -origin.x, dy: -origin.y) ?? frame
                 // One image remains mounted as the layout switches between
                 // cover and queue/lyrics. Only its destination geometry changes.
-                playerArtwork
-                    .frame(width: frame.width, height: frame.height)
-                    .shadow(color: .black.opacity(compact ? 0 : 0.25), radius: compact ? 0 : 18, y: compact ? 0 : 10)
-                    .position(x: frame.midX, y: frame.midY)
+                ZStack {
+                    if let artworkNamespace, let artworkSourceID {
+                        // Both endpoints live in the modal's coordinate space:
+                        // matched geometry cannot cross fullScreenCover hosts.
+                        Color.clear
+                            .frame(width: destination.width, height: destination.height)
+                            .matchedGeometryEffect(id: artworkSourceID, in: artworkNamespace)
+                            .position(x: destination.midX, y: destination.midY)
+                        playerArtwork(compact: compact)
+                            .matchedGeometryEffect(id: artworkSourceID, in: artworkNamespace, isSource: false)
+                            .frame(width: frame.width, height: frame.height)
+                            .position(x: frame.midX, y: frame.midY)
+                    } else {
+                        playerArtwork(compact: compact)
+                            .frame(width: destination.width, height: destination.height)
+                            .position(x: destination.midX, y: destination.midY)
+                    }
+                }
+                    .opacity(isDismissing && reduceMotion ? 0 : 1)
                     // Animate panel changes only. Anchor coordinates can update
                     // during a page drag and must not lag behind the finger.
-                    .animation(reduceMotion ? nil : .spring(duration: 0.4, bounce: 0), value: panel)
+                    .animation(panelAnimation, value: panel)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }
         }
-        .clipped()
+        .overlayPreferenceValue(IOSPlayerDismissalControlAnchorKey.self) { anchors in
+            GeometryReader { geometry in
+                let origin = geometry.frame(in: .global).origin
+                ZStack {
+                    if let anchor = anchors[.playPause] {
+                        let frame = geometry[anchor]
+                        IOSPlayerDismissalControl(
+                            frame: frame,
+                            destination: playPauseReturnFrame?.offsetBy(dx: -origin.x, dy: -origin.y) ?? frame,
+                            namespace: artworkNamespace, sourceID: playPauseSourceID,
+                            isVisible: showsDismissalPlaybackControls && playPauseReturnFrame != nil
+                        ) { dismissalPlaybackButton }
+                    }
+                    if let anchor = anchors[.next] {
+                        let frame = geometry[anchor]
+                        IOSPlayerDismissalControl(
+                            frame: frame,
+                            destination: nextReturnFrame?.offsetBy(dx: -origin.x, dy: -origin.y) ?? frame,
+                            namespace: artworkNamespace, sourceID: nextSourceID,
+                            isVisible: showsDismissalPlaybackControls && nextReturnFrame != nil
+                        ) { dismissalNextButton }
+                    }
+                }
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
     }
 
     private var dismissHandle: some View {
@@ -97,6 +156,20 @@ struct IOSNowPlayingView: View {
         .accessibilityLabel("收起播放器")
         .accessibilityHint("也可以向下拖动收起")
         .accessibilityIdentifier("nowPlayingDismissHandle")
+        .overlay(alignment: .trailing) {
+            // Keep both anchors mounted without drawing controls. Release can
+            // start their return immediately, without another layout/appearance pass.
+            HStack(spacing: 12) {
+                Color.clear
+                    .frame(width: 44, height: 44)
+                    .anchorPreference(key: IOSPlayerDismissalControlAnchorKey.self, value: .bounds) { [.playPause: $0] }
+                Color.clear
+                    .frame(width: 44, height: 44)
+                    .anchorPreference(key: IOSPlayerDismissalControlAnchorKey.self, value: .bounds) { [.next: $0] }
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
         .highPriorityGesture(
             DragGesture(minimumDistance: 3, coordinateSpace: .global)
                 .onChanged { value in
@@ -108,6 +181,35 @@ struct IOSNowPlayingView: View {
                     onDismissDragEnded(value.predictedEndTranslation)
                 }
         )
+    }
+
+    private var dismissalPlaybackButton: some View {
+        Button(action: player.toggle) {
+            Group {
+                if player.isResolving {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                        .font(.title3)
+                        .playbackControlTransition(symbol: player.isPlaying ? "pause.fill" : "play.fill")
+                }
+            }
+            .frame(width: 44, height: 44)
+        }
+        .buttonStyle(PlaybackControlButtonStyle())
+        .accessibilityLabel(player.isPlaying ? "暂停" : "播放")
+    }
+
+    private var dismissalNextButton: some View {
+        Button(action: player.next) {
+            Image(systemName: "forward.fill")
+                .font(.title3)
+                .frame(width: 44, height: 44)
+        }
+        .buttonStyle(PlaybackControlButtonStyle())
+        .disabled(!player.canPlayNextTrack)
+        .opacity(player.canPlayNextTrack ? 1 : 0.35)
+        .accessibilityLabel("下一首")
     }
 
     private func usesLandscapeLayout(in size: CGSize) -> Bool {
@@ -214,10 +316,23 @@ struct IOSNowPlayingView: View {
     private func trackHeader(showsArtwork: Bool) -> some View {
         HStack(spacing: 14) {
             if showsArtwork {
-                Color.clear
-                    .frame(width: 64, height: 64)
-                    .anchorPreference(key: IOSPlayerArtworkAnchorKey.self, value: .bounds) { [.header: $0] }
-                    .accessibilityHidden(true)
+                Button {
+                    chrome.wake()
+                    withAnimation(panelAnimation) {
+                        player.nowPlayingPanel = nil
+                    }
+                } label: {
+                    Color.clear
+                        .frame(width: 64, height: 64)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .disabled(panel != .lyrics)
+                .anchorPreference(key: IOSPlayerArtworkAnchorKey.self, value: .bounds) { [.header: $0] }
+                .accessibilityLabel("显示专辑封面")
+                .accessibilityHint("关闭歌词并展开专辑封面")
+                .accessibilityIdentifier("nowPlayingArtwork")
+                .accessibilityHidden(panel != .lyrics)
             }
             VStack(alignment: .leading, spacing: 3) {
                 FavoriteTrackTitle(
@@ -244,10 +359,13 @@ struct IOSNowPlayingView: View {
         }
     }
 
-    private var playerArtwork: some View {
+    private func playerArtwork(compact: Bool) -> some View {
         ArtworkView(seed: player.currentTrack?.coverSeed ?? "elk",
-                    url: player.currentTrack?.coverURL, cornerRadius: 12,
+                    url: player.currentTrack?.coverURL, cornerRadius: isDismissing ? 6 : 12,
                     showsNote: player.currentTrack == nil, targetSize: 460)
+            .shadow(color: .black.opacity(compact || isDismissing ? 0 : 0.25),
+                    radius: compact || isDismissing ? 0 : 18,
+                    y: compact || isDismissing ? 0 : 10)
     }
 
     private var fullControls: some View {
@@ -275,7 +393,7 @@ struct IOSNowPlayingView: View {
     private func panelButton(_ selection: PlayerInspector, title: String, symbol: String) -> some View {
         Button {
             chrome.wake()
-            withAnimation(reduceMotion ? nil : .spring(duration: 0.4, bounce: 0)) {
+            withAnimation(panelAnimation) {
                 if selection == .lyrics { player.toggleNowPlayingLyrics() }
                 else { player.toggleNowPlayingQueue() }
             }
@@ -289,7 +407,7 @@ struct IOSNowPlayingView: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(panel == selection ? "显示专辑封面" : "显示\(title)")
+        .accessibilityLabel(panel == selection ? (selection == .queue ? "隐藏播放队列" : "显示专辑封面") : "显示\(title)")
         .accessibilityValue(panel == selection ? "已选择" : "未选择")
     }
 
@@ -322,6 +440,48 @@ private struct IOSPlayerArtworkAnchorKey: PreferenceKey {
     static func reduce(value: inout [IOSPlayerArtworkPlacement: Anchor<CGRect>],
                        nextValue: () -> [IOSPlayerArtworkPlacement: Anchor<CGRect>]) {
         value.merge(nextValue(), uniquingKeysWith: { _, next in next })
+    }
+}
+
+private enum IOSPlayerDismissalControlPlacement: Hashable {
+    case playPause
+    case next
+}
+
+private struct IOSPlayerDismissalControlAnchorKey: PreferenceKey {
+    static var defaultValue: [IOSPlayerDismissalControlPlacement: Anchor<CGRect>] { [:] }
+
+    static func reduce(value: inout [IOSPlayerDismissalControlPlacement: Anchor<CGRect>],
+                       nextValue: () -> [IOSPlayerDismissalControlPlacement: Anchor<CGRect>]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, next in next })
+    }
+}
+
+private struct IOSPlayerDismissalControl<Label: View>: View {
+    let frame: CGRect
+    let destination: CGRect
+    let namespace: Namespace.ID?
+    let sourceID: UUID?
+    let isVisible: Bool
+    @ViewBuilder let label: Label
+
+    var body: some View {
+        ZStack {
+            if let namespace, let sourceID {
+                // Mirror the accessory inside the modal: matched geometry
+                // cannot directly connect different fullScreenCover hosts.
+                Color.clear
+                    .frame(width: destination.width, height: destination.height)
+                    .matchedGeometryEffect(id: sourceID, in: namespace)
+                    .position(x: destination.midX, y: destination.midY)
+                label
+                    .matchedGeometryEffect(id: sourceID, in: namespace, isSource: false)
+                    .position(x: frame.midX, y: frame.midY)
+            } else {
+                label.position(x: destination.midX, y: destination.midY)
+            }
+        }
+        .opacity(isVisible ? 1 : 0)
     }
 }
 #endif

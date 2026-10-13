@@ -177,9 +177,17 @@ nonisolated struct PyncmdArtworkRequest {
         await presentation.load(artistID: artistRecord.localID, includesAlbums: false, context: context)
         precondition(presentation.tracks.count == 999, "Inverse membership deletion invalidates artist detail")
         let album = albums[0]
+        let fullAlbumIDs = [
+            CatalogEntityID(source: .qq, kind: .album, providerID: "detail-qq-album"),
+            CatalogEntityID(source: .netease, kind: .album, providerID: "detail-netease-album")
+        ]
+        album.providerReferencesData = try JSONEncoder().encode(fullAlbumIDs)
+        try await publish(context)
         await presentation.load(albumID: album.localID, context: context)
         precondition(presentation.tracks.count == 100)
         precondition(presentation.tracks.map(\.trackNumber) == Array(1...100))
+        precondition(Set(presentation.fullAlbums.map(\.id)) == Set(fullAlbumIDs),
+                     "Local album detail must expose every provider destination for its full-album button")
         let track = album.tracks.first!
         track.title = "Updated album song"
         try await publish(context)
@@ -196,6 +204,8 @@ nonisolated struct PyncmdArtworkRequest {
         await presentation.load(albumID: album.localID, context: context)
         precondition(presentation.album?.name == "Updated during cancelled reload",
                      "Cancelled detail refresh must not mark the old presentation current")
+        precondition(presentation.fullAlbums.allSatisfy { $0.title == "Updated during cancelled reload" },
+                     "Full-album links must refresh with the displayed album metadata")
         track.album = nil
         try await publish(context)
         await presentation.load(albumID: album.localID, context: context)

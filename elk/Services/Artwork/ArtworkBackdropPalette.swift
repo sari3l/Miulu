@@ -33,13 +33,25 @@ nonisolated enum ArtworkBackdropPaletteError: Error, Sendable {
 actor ArtworkBackdropPaletteProvider {
     static let shared = ArtworkBackdropPaletteProvider()
 
-    private static let analysisPointSize: CGFloat = 96
+    nonisolated private static let analysisPointSize: CGFloat = 96
 
-    private let palettes = NSCache<NSString, ArtworkBackdropPaletteBox>()
+    nonisolated private let palettes = ArtworkBackdropPaletteCache()
     private var inFlight: [String: InFlightArtworkBackdropPalette] = [:]
 
-    private init() {
-        palettes.countLimit = 256
+    private init() {}
+
+    /// A rebuilt player can use its cover colors on the very first frame.
+    /// This reads only the bounded, thread-safe memory cache; it never decodes.
+    nonisolated func cachedPalette(for reference: String?) -> ArtworkBackdropPalette? {
+        guard let reference,
+              let request = ArtworkImageRequest(
+                reference: reference,
+                targetSize: Self.analysisPointSize,
+                displayScale: 1
+              ),
+              let colors = palettes.colors(for: Self.paletteCacheKey(for: request))
+        else { return nil }
+        return ArtworkBackdropPalette(colors: colors)
     }
 
     func palette(for reference: String) async -> ArtworkBackdropPalette? {
@@ -60,7 +72,7 @@ actor ArtworkBackdropPaletteProvider {
     func clear() {
         let pending = inFlight.values.map(\.task)
         inFlight.removeAll(keepingCapacity: false)
-        palettes.removeAllObjects()
+        palettes.clear()
         for task in pending {
             task.cancel()
         }
@@ -68,8 +80,8 @@ actor ArtworkBackdropPaletteProvider {
 
     private func colors(for request: ArtworkImageRequest) async throws -> [ArtworkBackdropColor] {
         let key = Self.paletteCacheKey(for: request)
-        if let cached = palettes.object(forKey: key as NSString) {
-            return cached.colors
+        if let cached = palettes.colors(for: key) {
+            return cached
         }
 
         let pending: InFlightArtworkBackdropPalette
@@ -93,10 +105,7 @@ actor ArtworkBackdropPaletteProvider {
         do {
             let colors = try await pending.task.value
             if inFlight[key]?.id == pending.id {
-                palettes.setObject(
-                    ArtworkBackdropPaletteBox(colors: colors),
-                    forKey: key as NSString
-                )
+                palettes.insert(colors, for: key)
                 inFlight[key] = nil
             }
             try Task.checkCancellation()
@@ -429,6 +438,24 @@ nonisolated private extension ArtworkBackdropColor {
     var packedValue: Int {
         (Int(red * 255) << 16) | (Int(green * 255) << 8) | Int(blue * 255)
     }
+}
+
+/// NSCache synchronizes its own reads, writes and eviction. The only mutable
+/// storage lives inside that cache; boxes contain immutable Sendable colors.
+nonisolated private final class ArtworkBackdropPaletteCache: @unchecked Sendable {
+    private let storage = NSCache<NSString, ArtworkBackdropPaletteBox>()
+
+    init() { storage.countLimit = 256 }
+
+    func colors(for key: String) -> [ArtworkBackdropColor]? {
+        storage.object(forKey: key as NSString)?.colors
+    }
+
+    func insert(_ colors: [ArtworkBackdropColor], for key: String) {
+        storage.setObject(ArtworkBackdropPaletteBox(colors: colors), forKey: key as NSString)
+    }
+
+    func clear() { storage.removeAllObjects() }
 }
 
 nonisolated private final class ArtworkBackdropPaletteBox: NSObject {

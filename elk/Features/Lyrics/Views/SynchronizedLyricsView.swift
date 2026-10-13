@@ -131,6 +131,9 @@ private struct TimedLyricsView: View {
     @State private var isCatchingUpScroll = false
     @State private var catchUpTrigger = 0
     @State private var scrollFollow = LyricsScrollFollowState()
+#if os(iOS)
+    @State private var scrollWave = LyricsScrollWave()
+#endif
 
     let lines: [LyricsLine]
     let activeLineID: LyricsLine.ID?
@@ -233,12 +236,14 @@ private struct TimedLyricsView: View {
                 scrollNowPlaying(to: latestID)
             }
         }
+#if !os(iOS)
         .task(id: rowMotion.trigger) {
             await completeNowPlayingRowMotion()
         }
         .task(id: catchUpTrigger) {
             await completeCatchUpScroll()
         }
+#endif
         .task(id: scrollFollow.resumeTrigger) {
             await resumeNowPlayingAfterManualBrowse()
         }
@@ -304,6 +309,24 @@ private struct TimedLyricsView: View {
         viewportHeight: CGFloat
     ) {
         guard !scrollFollow.isManuallyBrowsing else { return }
+#if os(iOS)
+        if let motion = makeRowMotion(
+            from: oldID,
+            to: newID,
+            spacing: spacing,
+            anchor: LyricsScrollBehavior.nowPlayingAnchor,
+            layoutContext: layoutContext,
+            viewportHeight: viewportHeight,
+            requiresScrollableInspectorLines: false
+        ), let oldIndex = motion.oldIndex, let newIndex = motion.newIndex {
+            scrollWave.advance(travel: motion.travel, from: oldIndex, to: newIndex)
+        } else {
+            resetScrollWave()
+        }
+        // Move the actual viewport from the first frame, keeping lazy row
+        // realization and position-based effects in step with the text.
+        scrollNowPlaying(to: newID)
+#else
         if rowMotion.isActive {
             // Fast consecutive lines and seeks must not wait for an older wave.
             cancelRowMotion()
@@ -330,6 +353,7 @@ private struct TimedLyricsView: View {
 
         rowMotionTargetID = newID
         rowMotion = motion
+#endif
     }
 
     private func positionInspector(
@@ -431,6 +455,9 @@ private struct TimedLyricsView: View {
     }
 
     private func beginCatchUpScroll() {
+#if os(iOS)
+        guard presentation != .nowPlaying else { return }
+#endif
         isCatchingUpScroll = true
         catchUpTrigger &+= 1
     }
@@ -462,6 +489,9 @@ private struct TimedLyricsView: View {
         var transaction = Transaction(animation: nil)
         transaction.disablesAnimations = true
         withTransaction(transaction) {
+#if os(iOS)
+            scrollWave = LyricsScrollWave()
+#endif
             // Invalidate the completion task before a seek can choose a new target.
             rowMotion.trigger &+= 1
             rowMotion.isActive = false
@@ -486,11 +516,23 @@ private struct TimedLyricsView: View {
     }
 
     private func scrollNowPlaying(to lineID: LyricsLine.ID) {
+#if !os(iOS)
         beginCatchUpScroll()
+#endif
         withAnimation(reduceMotion ? nil : LyricsScrollBehavior.nowPlayingScrollAnimation) {
             nowPlayingScrollPosition.scrollTo(id: lineID)
         }
     }
+
+#if os(iOS)
+    private func resetScrollWave() {
+        var transaction = Transaction(animation: nil)
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            scrollWave = LyricsScrollWave()
+        }
+    }
+#endif
 
     private func seek(to line: LyricsLine, scroll: () -> Void) {
         guard player.canSeek else { return }
@@ -679,6 +721,15 @@ private struct TimedLyricsView: View {
                     reduceMotion: reduceMotion
                 )
             )
+#if os(iOS)
+            .modifier(
+                IOSLyricsScrollWaveModifier(
+                    lineIndex: index,
+                    wave: presentation == .nowPlaying ? scrollWave : LyricsScrollWave(),
+                    reduceMotion: reduceMotion
+                )
+            )
+#endif
             .id(line.id)
         }
     }
@@ -696,7 +747,7 @@ private enum LyricsScrollBehavior {
     static let leadingVisibleLineCount = 4
     static let inspectorAnchor = UnitPoint(x: 0.5, y: 0.36)
     static let nowPlayingAnchor = UnitPoint(x: 0.5, y: 0.30)
-    static let nowPlayingScrollDuration: TimeInterval = 0.35
+    static let nowPlayingScrollDuration = LyricsScrollWave.duration
     static let nowPlayingScrollAnimation = Animation.smooth(
         duration: nowPlayingScrollDuration,
         extraBounce: 0

@@ -1,10 +1,21 @@
 import SwiftUI
 
 struct ArtworkKeyLightBackdrop: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let artworkReference: String?
     let fallbackSeed: String
 
     @State private var loadedPalette: LoadedArtworkBackdropPalette?
+
+    init(artworkReference: String?, fallbackSeed: String) {
+        self.artworkReference = artworkReference
+        self.fallbackSeed = fallbackSeed
+        _loadedPalette = State(initialValue: artworkReference.flatMap { reference in
+            ArtworkBackdropPaletteProvider.shared.cachedPalette(for: reference).map {
+                LoadedArtworkBackdropPalette(reference: reference, palette: $0)
+            }
+        })
+    }
 
     var body: some View {
         let colors = resolvedColors
@@ -56,7 +67,6 @@ struct ArtworkKeyLightBackdrop: View {
 
             Color.black.opacity(artworkReference == nil ? 0.48 : 0.18)
         }
-        .animation(.easeInOut(duration: 0.85), value: loadedPalette)
         .task(id: artworkReference) {
             await loadPalette()
         }
@@ -66,13 +76,17 @@ struct ArtworkKeyLightBackdrop: View {
     }
 
     private var resolvedColors: [Color] {
-        guard let loadedPalette,
-              loadedPalette.reference == artworkReference,
-              loadedPalette.palette.colors.count >= 4
+        let palette = loadedPalette?.reference == artworkReference
+            ? loadedPalette?.palette
+            : ArtworkBackdropPaletteProvider.shared.cachedPalette(for: artworkReference)
+        guard let palette, palette.colors.count >= 4
         else {
-            return ArtworkPalette.colors(from: fallbackSeed)
+            // Awaiting real artwork must not flash unrelated generated colors.
+            return artworkReference == nil
+                ? ArtworkPalette.colors(from: fallbackSeed)
+                : Array(repeating: Color(white: 0.12), count: 4)
         }
-        return loadedPalette.palette.colors.prefix(4).map {
+        return palette.colors.prefix(4).map {
             Color(red: $0.red, green: $0.green, blue: $0.blue)
         }
     }
@@ -80,6 +94,16 @@ struct ArtworkKeyLightBackdrop: View {
     private func loadPalette() async {
         guard let artworkReference else {
             loadedPalette = nil
+            return
+        }
+        if let palette = ArtworkBackdropPaletteProvider.shared.cachedPalette(for: artworkReference) {
+            let loaded = LoadedArtworkBackdropPalette(reference: artworkReference, palette: palette)
+            guard loadedPalette != loaded else { return }
+            var transaction = Transaction(animation: nil)
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                loadedPalette = loaded
+            }
             return
         }
         let palette = await ArtworkBackdropPaletteProvider.shared.palette(
@@ -92,7 +116,9 @@ struct ArtworkKeyLightBackdrop: View {
             palette: palette
         )
         if loadedPalette != loaded {
-            loadedPalette = loaded
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.35)) {
+                loadedPalette = loaded
+            }
         }
     }
 }

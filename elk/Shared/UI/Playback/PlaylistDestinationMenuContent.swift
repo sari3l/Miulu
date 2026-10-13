@@ -14,6 +14,9 @@ extension View {
         sheet(item: item) { request in
             CreateLocalPlaylistSheet(initialTrack: request.track)
         }
+#if os(macOS)
+        .onAppear { MacPlaylistMenuSeparator.install() }
+#endif
     }
 }
 
@@ -25,6 +28,12 @@ struct PlaylistDestinationMenuContent: View {
     var body: some View {
         Button("创建歌单", systemImage: "plus", action: onCreate)
             .accessibilityIdentifier("playlist-create")
+
+#if !os(macOS)
+        if !groups.isEmpty {
+            Divider()
+        }
+#endif
 
         ForEach(groups) { group in
             Section(group.title) {

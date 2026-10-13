@@ -373,7 +373,7 @@ struct ContentView: View {
                         .withMusicDestinations()
                 }
             }
-            Tab("搜索", systemImage: "magnifyingglass", value: AppTab.search) {
+            Tab("搜索", systemImage: "magnifyingglass", value: AppTab.search, role: .search) {
                 NavigationStack(path: navigationPath($searchPath)) {
                     SearchView()
                         .mobileMusicToolbar()

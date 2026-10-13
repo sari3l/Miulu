@@ -146,6 +146,9 @@ struct NowPlayingView: View {
             Button(action: player.previous) {
                 Image(systemName: "backward.fill").font(.title)
             }
+            .disabled(!player.canPlayPreviousTrack)
+            .opacity(player.canPlayPreviousTrack ? 1 : 0.35)
+            .accessibilityLabel("上一首")
             Button(action: player.toggle) {
                 Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
                     .font(.system(size: 44))
@@ -155,6 +158,9 @@ struct NowPlayingView: View {
             Button(action: player.next) {
                 Image(systemName: "forward.fill").font(.title)
             }
+            .disabled(!player.canPlayNextTrack)
+            .opacity(player.canPlayNextTrack ? 1 : 0.35)
+            .accessibilityLabel("下一首")
         }
         .foregroundStyle(.white)
         .buttonStyle(PlaybackControlButtonStyle())

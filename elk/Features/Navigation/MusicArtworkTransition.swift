@@ -4,6 +4,10 @@ extension EnvironmentValues {
     @Entry var musicArtworkNamespace: Namespace.ID? = nil
     @Entry var musicArtworkSourceID: UUID? = nil
     @Entry var miniPlayerArtworkSourceID: UUID? = nil
+#if os(iOS)
+    @Entry var miniPlayerPlayPauseSourceID: UUID? = nil
+    @Entry var miniPlayerNextSourceID: UUID? = nil
+#endif
 }
 
 /// Each rendered entry owns its identity, so the same album in two shelves

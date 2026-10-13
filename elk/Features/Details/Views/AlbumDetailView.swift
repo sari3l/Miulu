@@ -20,7 +20,8 @@ struct AlbumDetailView: View {
                 LocalAlbumDetailContent(
                     album: album, title: album.name, artistName: album.artistName,
                     artworkURL: album.pictureID, seed: albumArtworkSeed(album),
-                    tracks: presentation.tracks, snapshotID: presentation.snapshotID
+                    tracks: presentation.tracks, snapshotID: presentation.snapshotID,
+                    fullAlbums: presentation.fullAlbums
                 )
             } else if albums.isEmpty {
                 ContentUnavailableView("找不到专辑", systemImage: "square.stack")
@@ -43,7 +44,7 @@ struct LocalAlbumDetailContent: View {
     let tracks: [Track]
     let snapshotID: UUID
     var fallbackFavoriteRecord: LibraryAlbumValue? = nil
-    var fullAlbums: [MusicAlbumSnapshot] = []
+    let fullAlbums: [MusicAlbumSnapshot]
     @Environment(PlayerController.self) private var player
     @Environment(\.modelContext) private var modelContext
     @State private var detailHeaderHeight: CGFloat = 0
