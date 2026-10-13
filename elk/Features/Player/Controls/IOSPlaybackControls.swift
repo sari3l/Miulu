@@ -17,6 +17,8 @@ struct IOSPlaybackTransportControls: View {
             }
             .accessibilityLabel("上一首")
             .accessibilityIdentifier("nowPlayingPrevious")
+            .disabled(!player.canPlayPreviousTrack)
+            .opacity(player.canPlayPreviousTrack ? 1 : 0.35)
             Button(action: player.toggle) {
                 ZStack {
                     Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
@@ -43,6 +45,8 @@ struct IOSPlaybackTransportControls: View {
             }
             .accessibilityLabel("下一首")
             .accessibilityIdentifier("nowPlayingNext")
+            .disabled(!player.canPlayNextTrack)
+            .opacity(player.canPlayNextTrack ? 1 : 0.35)
             LyricsPictureInPictureButton()
         }
         .labelStyle(.iconOnly)
@@ -123,6 +127,8 @@ struct IOSPlaybackVolumeControls: View {
                 onEditingChanged(editing)
             }
                 .accessibilityLabel("播放器音量")
+                .disabled(!player.supportsAppVolume)
+                .accessibilityHint(player.supportsAppVolume ? "" : "Apple Music 请使用系统音量")
             Image(systemName: "speaker.wave.3.fill")
                 .accessibilityHidden(true)
         }

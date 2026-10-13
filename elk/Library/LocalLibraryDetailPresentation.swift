@@ -15,6 +15,7 @@ final class LocalLibraryDetailPresentation {
     private(set) var artist: Artist?
     private(set) var album: Album?
     private(set) var tracks: [Track] = []
+    private(set) var fullAlbums: [MusicAlbumSnapshot] = []
     private(set) var snapshotID = UUID()
     private(set) var albums: [Album] = []
     private(set) var albumQueues: [UUID: [Track]] = [:]
@@ -102,6 +103,12 @@ final class LocalLibraryDetailPresentation {
             }
             guard current() else { return }
             self.artist = artist?.projection(in: snapshot); self.album = album?.projection(in: snapshot)
+            self.fullAlbums = album.map { album in
+                album.providerIDs.map { endpoint in
+                    MusicAlbumSnapshot(source: endpoint.source, providerID: endpoint.providerID,
+                        title: album.title, artworkURL: album.artworkURL, releaseDate: album.releaseDate)
+                }
+            } ?? []
             self.tracks = tracks; self.albums = albums; albumQueues = queues
             snapshotID = UUID(); loadedKey = key; buildCount += 1
         } catch { }

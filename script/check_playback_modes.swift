@@ -41,18 +41,29 @@ import SwiftData
                                             object: player.routePlayer.currentItem!)
         }
 
+        let empty = PlayerController(catalog: MusicCatalogService { _ in audioURL },
+                                     library: LibraryCollectionStore())
+        check(!empty.canPlayPreviousTrack && !empty.canPlayNextTrack,
+              "An empty player has no previous or next navigation")
+
         for mode in RepeatMode.allCases {
             let p = player(["manual-A", "manual-B", "manual-C"])
             p.repeatMode = mode
             try await ready(p)
+            check(!p.canPlayPreviousTrack && p.canPlayNextTrack,
+                  "\(mode): first song has pending music but no playback history")
             let oldItem = p.routePlayer.currentItem!
             p.next()
             check(p.currentTrack?.providerID == "manual-B", "\(mode): manual next always leaves the current song")
             try await ready(p)
             p.seek(8)
+            check(p.canPlayPreviousTrack && p.canPlayNextTrack,
+                  "\(mode): middle song exposes history and pending music")
             p.previous()
             check(p.currentTrack?.providerID == "manual-A", "\(mode): previous returns actual history even after three seconds")
             try await ready(p)
+            check(!p.canPlayPreviousTrack && p.canPlayNextTrack,
+                  "\(mode): going back to the first song exhausts history and restores pending music")
             p.next()
             try await ready(p)
             NotificationCenter.default.post(name: .AVPlayerItemDidPlayToEndTime, object: oldItem)
@@ -70,12 +81,15 @@ import SwiftData
               && single.upcoming.count == 1, "Natural repeat-one reuses the same song without consuming pending music")
         single.next()
         try await ready(single)
+        check(single.canPlayPreviousTrack && !single.canPlayNextTrack,
+              "Repeat-one at queue end has history but no manual next destination")
         single.next()
         check(!single.isPlaying && single.currentTrack?.providerID == "single-B",
               "Manual next at queue end does not restart repeat-one")
 
         let shuffled = player(["shuffle-A", "shuffle-B", "shuffle-C", "shuffle-D"])
         shuffled.isShuffled = true
+        check(shuffled.canPlayNextTrack, "Shuffle keeps pending songs available for manual next")
         shuffled.next()
         check(shuffled.currentTrack?.providerID == "shuffle-D" && shuffled.upcoming.map(\.providerID) == ["shuffle-B", "shuffle-C"],
               "Shuffle draws only from pending entries and removes the chosen entry")
@@ -93,6 +107,12 @@ import SwiftData
 
         let loop = player(["loop-A", "loop-B", "loop-C"])
         loop.repeatMode = .all
+        let oneSongLoop = player(["loop-only"])
+        oneSongLoop.repeatMode = .all
+        check(oneSongLoop.canPlayNextTrack, "Repeat-all keeps the existing single-song cycle available")
+        oneSongLoop.repeatMode = .off
+        check(!oneSongLoop.canPlayNextTrack, "Disabling repeat-all removes the exhausted queue's next destination")
+        oneSongLoop.pause()
         loop.next(); loop.next(); loop.next()
         check(loop.currentTrack?.providerID == "loop-A" && loop.upcoming.map(\.providerID) == ["loop-B", "loop-C"],
               "Repeat-all rebuilds the exhausted queue from the completed cycle in playback order")
@@ -131,6 +151,8 @@ import SwiftData
             delayed.recommendationGate = gate
             waiting.setAutoplayEnabled(true, context: context, accounts: delayed)
             try await waitUntil("recommendations suspended") { await gate.hasEntered(id) }
+            check(!waiting.canPlayNextTrack,
+                  "An in-flight autoplay request without queued music has no next destination yet")
             try await ready(waiting)
             ended(waiting)
             if action == "pause" { waiting.pause() }

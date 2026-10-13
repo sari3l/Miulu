@@ -5,6 +5,11 @@ struct MiniPlayerView: View {
     @Environment(\.miniPlayerArtworkSourceID) private var artworkSourceID
 #if os(iOS)
     @Environment(\.tabViewBottomAccessoryPlacement) private var placement
+    @Environment(\.miniPlayerPlayPauseSourceID) private var playPauseSourceID
+    @Environment(\.miniPlayerNextSourceID) private var nextSourceID
+    @State private var artworkFrame: CGRect = .zero
+    @State private var playPauseFrame: CGRect = .zero
+    @State private var nextFrame: CGRect = .zero
 #endif
 
     private var isInline: Bool {
@@ -25,8 +30,19 @@ struct MiniPlayerView: View {
                 }
             } label: {
                 HStack(spacing: 10) {
-                    artwork(size: isInline ? 28 : 40)
+                    artwork(size: isInline ? 28 : 32)
                         .musicArtworkSource(id: artworkSourceID)
+#if os(iOS)
+                        .onGeometryChange(for: CGRect.self) { geometry in
+                            geometry.frame(in: .global)
+                        } action: { frame in
+                            artworkFrame = frame
+                        }
+                        .preference(key: IOSMiniPlayerArtworkFrameKey.self, value: artworkFrame)
+                        // The modal renders the shared cover until it has
+                        // completely returned, so never show two copies.
+                        .opacity(player.showNowPlaying ? 0 : 1)
+#endif
                     VStack(alignment: .leading, spacing: 2) {
                         FavoriteTrackTitle(
                             title: MusicDisplayText.simplified(player.currentTrack?.name ?? "未在播放"),
@@ -60,6 +76,16 @@ struct MiniPlayerView: View {
                         }
                     }
                     .frame(width: 44, height: 44)
+#if os(iOS)
+                    .onGeometryChange(for: CGRect.self) { geometry in
+                        geometry.frame(in: .global)
+                    } action: { frame in
+                        playPauseFrame = frame
+                    }
+                    .preference(key: IOSMiniPlayerPlayPauseFrameKey.self, value: playPauseFrame)
+                    .modifier(IOSMiniPlayerControlSource(sourceID: playPauseSourceID))
+                    .opacity(player.showNowPlaying ? 0 : 1)
+#endif
                 }
                 .buttonStyle(PlaybackControlButtonStyle())
                 .accessibilityLabel(player.isPlaying ? "暂停" : "播放")
@@ -70,9 +96,19 @@ struct MiniPlayerView: View {
                         Image(systemName: "forward.fill")
                             .font(.title3)
                             .frame(width: 44, height: 44)
+#if os(iOS)
+                            .onGeometryChange(for: CGRect.self) { geometry in
+                                geometry.frame(in: .global)
+                            } action: { frame in
+                                nextFrame = frame
+                            }
+                            .modifier(IOSMiniPlayerControlSource(sourceID: nextSourceID))
+                            .opacity(player.showNowPlaying ? 0 : 1)
+#endif
                     }
                     .buttonStyle(PlaybackControlButtonStyle())
-                    .disabled(player.currentTrack == nil)
+                    .disabled(!player.canPlayNextTrack)
+                    .opacity(player.canPlayNextTrack ? 1 : 0.35)
                     .accessibilityLabel("下一首")
                 }
             } else {
@@ -88,7 +124,14 @@ struct MiniPlayerView: View {
                 }
             }
         }
-        .padding(.horizontal, isInline ? 6 : 8)
+#if os(iOS)
+        .padding(.horizontal, isInline ? 10 : 16)
+        .preference(key: IOSMiniPlayerNextFrameKey.self,
+                    value: isInline || player.currentTrack == nil ? .zero : nextFrame)
+#else
+        .padding(.leading, 16)
+        .padding(.trailing, 8)
+#endif
     }
 
     @ViewBuilder
@@ -114,3 +157,51 @@ struct MiniPlayerView: View {
         }
     }
 }
+
+#if os(iOS)
+/// The full-screen player uses the visible accessory's actual bounds, including
+/// its inline placement, as the shared artwork's return destination.
+struct IOSMiniPlayerArtworkFrameKey: PreferenceKey {
+    static var defaultValue: CGRect { .zero }
+
+    static func reduce(value: inout CGRect, nextValue: () -> CGRect) {
+        let frame = nextValue()
+        if frame.width > 0, frame.height > 0 {
+            value = frame
+        }
+    }
+}
+
+struct IOSMiniPlayerPlayPauseFrameKey: PreferenceKey {
+    static var defaultValue: CGRect { .zero }
+
+    static func reduce(value: inout CGRect, nextValue: () -> CGRect) {
+        let frame = nextValue()
+        if frame.width > 0, frame.height > 0 { value = frame }
+    }
+}
+
+struct IOSMiniPlayerNextFrameKey: PreferenceKey {
+    static var defaultValue: CGRect { .zero }
+
+    static func reduce(value: inout CGRect, nextValue: () -> CGRect) {
+        let frame = nextValue()
+        if !frame.isEmpty { value = frame }
+    }
+}
+
+private struct IOSMiniPlayerControlSource: ViewModifier {
+    let sourceID: UUID?
+    @Environment(PlayerController.self) private var player
+    @Environment(\.musicArtworkNamespace) private var namespace
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if let namespace, let sourceID {
+            content.matchedGeometryEffect(id: sourceID, in: namespace, isSource: !player.showNowPlaying)
+        } else {
+            content
+        }
+    }
+}
+#endif

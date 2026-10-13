@@ -164,7 +164,20 @@ final class PlayerController {
     var isInspectorPresented = false
     var inspector: PlayerInspector = .lyrics
 #if os(iOS)
-    var nowPlayingPanel: PlayerInspector? = .lyrics
+    private var isNowPlayingLyricsEnabled = true
+    private var isNowPlayingQueuePresented = false
+    var nowPlayingPanel: PlayerInspector? {
+        get {
+            isNowPlayingQueuePresented ? .queue : isNowPlayingLyricsEnabled ? .lyrics : nil
+        }
+        set {
+            isNowPlayingQueuePresented = newValue == .queue
+            // The queue temporarily covers the content without changing lyrics.
+            if newValue != .queue {
+                isNowPlayingLyricsEnabled = newValue == .lyrics
+            }
+        }
+    }
 #else
     var nowPlayingPanel: PlayerInspector? = nil
 #endif
@@ -432,6 +445,20 @@ final class PlayerController {
         return Array(queue[next...])
     }
 
+    var canPlayPreviousTrack: Bool {
+        currentTrack != nil && !sessionPlaybackHistory.isEmpty
+    }
+
+    var canPlayNextTrack: Bool {
+        guard let currentTrack else { return false }
+        // Checking availability must not draw a random shuffle candidate.
+        if queue.indices.contains(queueIndex + 1) { return true }
+        if isAutoplayEnabled { return !autoplayQueue.isEmpty }
+        guard repeatMode == .all else { return false }
+        return !failedTrackIDs.contains(currentTrack.localID)
+            || cycleHistory.contains { !failedTrackIDs.contains($0.localID) }
+    }
+
     var queueOriginTitle: String {
         guard let title = queueOrigin?.title, !title.isEmpty else {
             return "当前播放列表"
@@ -482,7 +509,11 @@ final class PlayerController {
     }
 
     func toggleNowPlayingQueue() {
+#if os(iOS)
+        isNowPlayingQueuePresented.toggle()
+#else
         nowPlayingPanel = nowPlayingPanel == .queue ? nil : .queue
+#endif
     }
 
     func clearUpcoming() {

@@ -22,6 +22,8 @@
 
 ## 布局与状态
 
+- 播放队列的打开与关闭不改变歌词开关；歌词开启时关闭队列回到歌词，歌词关闭时关闭队列回到封面。
+- 歌词展开时，点击顶部缩小的专辑封面会关闭歌词并展开大封面；歌词、队列和封面入口统一使用 0.16 秒减速动画完成封面大小切换，减少动态效果时不执行缩放动画。
 - 竖屏封面页显示大封面与完整播放控制；歌词页使用紧凑歌曲标题，把空间交给歌词。内容超出可用高度时允许滚动。
 - 横屏左侧为封面，右侧为歌曲信息和当前内容；歌词／队列模式仅保留底部模式切换与 AirPlay 入口，封面模式提供完整播放控制。
 - 仅播放页允许横屏；其他页面保持竖屏，从横屏播放器收起时恢复竖屏。方向策略按窗口管理，导航栈不重建。
@@ -205,3 +207,16 @@ xcodebuild -project elk.xcodeproj -scheme elk -configuration Debug \
 - iOS 详情页在系统安全区之上增加 24pt 底部留白，不写死 Tab 栏或播放器高度；“显示完整专辑”隐藏系统额外的 disclosure，保留按钮内的单个箭头。
 - iPhone 17 / iOS 27 实际检查首页滚动收起、完整专辑长列表收起、返回单曲资料库专辑时的 inline，以及展开状态下滚动到底后的按钮留白与专辑跳转。截图：`.build/ios-qa/album-accessory-expanded.jpg`、`album-accessory-inline.jpg`、`catalog-accessory-inline.jpg`、`tabbar-inline.jpg`。为检查临时收藏的歌曲已取消收藏。
 - iOS Simulator 与 macOS Debug 构建通过；歌词画中画关闭的回调回归及模拟器限制见 [NowPlaying.md](NowPlaying.md)。
+
+## 本地专辑完整跳转入口（2026-10-11）
+
+- `AlbumDetailView` 现在传入详情快照中的完整专辑来源；`LocalAlbumDetailContent.fullAlbums` 改为必填，避免首页最近播放、艺人专辑等本地入口遗漏参数后隐藏“显示完整专辑”。已保留原有底部安全间距。
+- iPhone 17 / iOS 27 实际检查：首页最近播放的“第二天堂”显示底部入口，点击后从单首本地歌曲进入 15 首歌曲的完整专辑；资料库单曲专辑也显示入口。iOS／macOS 构建与 `check_playlist_presentation.sh`、`check_library_browse.sh` 通过，新增多来源专辑跳转信息和元数据刷新的断言。截图：`.build/ios-qa/local-album-full-link-restored.png`。
+
+## 歌词滚动连续性与播放页背景首帧（2026-10-13）
+
+- iOS 自动跟随从第一帧滚动真实视口，后续行用双轨关键帧计算滞后位移，再应用单个绘制变换保留逐行错峰。移除文字先移动、约 410ms 后重置位移并提交滚动位置的交接；密集换句累加目标位移，直接续接当前动画。点选跳转、手动浏览及 3 秒后恢复跟随继续保留。
+- iPhone 17 Pro / iOS 27 模拟器使用同一组 80 行、长短句和翻译歌词比较：普通换句的真实滚动偏移原先约 441ms 后单帧改变 160.7pt，修改后约 50ms 开始连续变化，最大单次采样变化 17.7pt。这里测量的是视口偏移，并非文字开始运动的延迟或真机掉帧率。180ms 间隔密集换句、反向跳转、点选歌词、手动拖动后恢复已检查。对照数据：`.build/lyrics-scroll-qa/before.json`、`after.json`。
+- 背景使用固定网格渐变，没有逐帧取色或持续变形。之前视图重建后先显示 seed 生成的彩色占位，再异步读取已缓存的封面颜色，并每次执行 850ms 变色动画。现在选歌时由持续挂载的 iOS 播放器宿主预取颜色；页面首帧同步读取按封面身份缓存的结果，未完成首次取色时使用中性色底。仅首次异步取色完成时短暂过渡，支持减少动态效果。
+- `check_lyrics_follow.sh`、`check_lyrics_measurements.sh`、`check_artwork_transition_cache.sh` 通过；新增 `check_artwork_backdrop.sh` 使用真实取色／解码及 SwiftUI 渲染验证 20 个并发请求合并、反复打开的首帧像素一致、冷加载中性色、封面隔离、内部尺寸归一化、失败及清缓存。iOS Simulator 与 macOS Debug 编译通过，未测量真机 GPU／帧率。
+- 后续纠正：最初的两个相反 `offset` 在渲染时抵消了错峰，视口检查未覆盖这个退化。改用同一时间轴的双轨关键帧和单个 `GeometryEffect`，并固定每行首次出现时的动画初值，避免换句时重置到终点。iPhone 17 / iOS 27 模拟器画面采样中，后两行相对当前行分别滞后 13.5pt、30.5pt，最终残余位移均为 0；上一版相同行距变化不超过 0.5pt。证据：`.build/lyrics-wave-qa/rendered-motion.json`、`previous-sampled/`、`fixed-sampled/`。`check_lyrics_follow.sh` 新增真实关键帧时间轴检查，覆盖逐行起动、零延迟当前行位置有效性、密集换句衔接及最终行距恢复。

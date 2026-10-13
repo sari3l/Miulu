@@ -2,39 +2,57 @@ import SwiftUI
 import SwiftData
 
 struct MacMiniPlayerView: View {
-    private static let horizontalMargin: CGFloat = 30
-    private static let buttonSpacing: CGFloat = 5
-    private static let leftControlWidth: CGFloat = 132
-    private static let mimumWidth: CGFloat = 450
-    private static let maximumWidth: CGFloat = 700
+    private static let horizontalMargin: CGFloat = 24
+    private static let contentPadding: CGFloat = 14
+    private static let buttonSpacing: CGFloat = 6
+    private static let buttonWidth: CGFloat = 28
+    private static let buttonHeight: CGFloat = 36
+    private static let buttonSymbolSize: CGFloat = 17
+    private static let transportButtonSpacing: CGFloat = 4
+    private static let transportButtonWidth: CGFloat = 24
+    private static let transportSymbolSize: CGFloat = 14
+    private static let playPauseButtonSize: CGFloat = 36
+    private static let leftControlWidth = transportButtonWidth * 4 + playPauseButtonSize + transportButtonSpacing * 4
+    private static let accessoryControlWidth = buttonWidth * 3 + buttonSpacing * 2
+    private static let rightControlWidth = accessoryControlWidth + buttonWidth + buttonSpacing
+    private static let minimumWidth: CGFloat = 480
+    private static let maximumWidth: CGFloat = 760
 
     @Environment(PlayerController.self) private var player
     @Environment(\.appTheme) private var appTheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
     @State private var isVolumeExpanded = false
 
     var body: some View {
         @Bindable var player = player
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                HStack(spacing: Self.buttonSpacing) {
-                    iconButton("shuffle", active: player.isShuffled) {
+                HStack(spacing: Self.transportButtonSpacing) {
+                    iconButton("shuffle", active: player.isShuffled, isTransport: true) {
                         player.isShuffled.toggle()
                     }
                     .accessibilityLabel("随机播放")
                     .accessibilityValue(player.isShuffled ? "已开启" : "已关闭")
-                    iconButton("backward.fill") { player.previous() }
+                    iconButton("backward.fill", isTransport: true) { player.previous() }
+                        .disabled(!player.canPlayPreviousTrack)
+                        .opacity(player.canPlayPreviousTrack ? 1 : 0.35)
+                        .accessibilityLabel("上一首")
                     Button(action: player.toggle) {
                         Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                            .font(.title2)
-                            .frame(width: 32, height: 32)
+                            .font(.system(size: 25))
+                            .frame(width: Self.playPauseButtonSize, height: Self.playPauseButtonSize)
+                            .contentShape(Rectangle())
                             .playbackControlTransition(symbol: player.isPlaying ? "pause.fill" : "play.fill")
                     }
                     .buttonStyle(PlaybackControlButtonStyle())
                     .accessibilityLabel(player.isPlaying ? "暂停" : "播放")
                     .disabled(player.currentTrack == nil)
-                    iconButton("forward.fill") { player.next() }
-                    iconButton(repeatSymbol, active: player.repeatMode != .off) {
+                    iconButton("forward.fill", isTransport: true) { player.next() }
+                        .disabled(!player.canPlayNextTrack)
+                        .opacity(player.canPlayNextTrack ? 1 : 0.35)
+                        .accessibilityLabel("下一首")
+                    iconButton(repeatSymbol, active: player.repeatMode != .off, isTransport: true) {
                         player.cycleRepeat()
                     }
                     .accessibilityLabel("循环模式")
@@ -50,16 +68,20 @@ struct MacMiniPlayerView: View {
                 HStack(spacing: Self.buttonSpacing) {
                     ZStack(alignment: .trailing) {
                         if isVolumeExpanded {
-                            Slider(value: $player.volume, in: 0...1)
-                                .frame(width: 78)
-                                .controlSize(.small)
-                                .accessibilityLabel("音量")
-                                .disabled(!player.supportsAppVolume)
-                                .help(player.supportsAppVolume ? "调整音量" : "Apple Music 请使用系统音量")
-                                .transition(
-                                    .move(edge: .trailing)
-                                        .combined(with: .opacity)
-                                )
+                            Group {
+                                if player.supportsAppVolume {
+                                    Slider(value: $player.volume, in: 0...1)
+                                        .controlSize(.small)
+                                        .tint(colorScheme == .dark ? .white : .black)
+                                        .accessibilityLabel("音量")
+                                } else {
+                                    Text("使用系统音量")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            .frame(width: Self.accessoryControlWidth)
+                            .transition(.move(edge: .trailing).combined(with: .opacity))
                         } else {
                             HStack(spacing: Self.buttonSpacing) {
                                 iconButton(
@@ -85,9 +107,10 @@ struct MacMiniPlayerView: View {
 #if os(macOS)
                                 AirPlayRoutePicker(
                                     player: player.routePlayer,
+                                    normalColor: NSColor(appTheme.tint),
                                     activeColor: NSColor(appTheme.tint)
                                 )
-                                    .frame(width: 28, height: 28)
+                                    .frame(width: Self.buttonWidth, height: Self.buttonHeight)
                                     .accessibilityLabel("隔空播放")
                                     .disabled(player.activeEngineKind == .appleMusic)
                                     .help(player.activeEngineKind == .appleMusic ? "Apple Music 请使用系统音频输出设置" : "选择隔空播放设备")
@@ -96,37 +119,53 @@ struct MacMiniPlayerView: View {
                             .transition(.opacity)
                         }
                     }
-                    .frame(width: 78, height: 28, alignment: .trailing)
+                    .frame(width: Self.accessoryControlWidth, height: Self.buttonHeight, alignment: .trailing)
                     .clipped()
 
                     Button {
                         isVolumeExpanded.toggle()
                     } label: {
-                        Image(systemName: volumeSymbol)
+                        MacMiniPlayerVolumeSymbol(
+                            volume: player.supportsAppVolume ? player.volume : 1,
+                            pointSize: Self.buttonSymbolSize
+                        )
                             .foregroundStyle(.primary)
-                            .frame(width: 20, height: 28)
+                            .frame(width: Self.buttonWidth, height: Self.buttonHeight)
                             .contentShape(Rectangle())
-                            .playbackControlTransition(symbol: volumeSymbol)
                     }
                     .buttonStyle(PlaybackControlButtonStyle())
                     .accessibilityLabel(isVolumeExpanded ? "收起音量控制" : "展开音量控制")
-                    .accessibilityValue("\(Int((player.volume * 100).rounded()))%")
-                    .help(isVolumeExpanded ? "收起音量控制" : "调整音量")
+                    .accessibilityValue(player.supportsAppVolume ? "\(Int((player.volume * 100).rounded()))%" : "使用系统音量")
+                    .help(player.supportsAppVolume ? (isVolumeExpanded ? "收起音量控制" : "调整音量") : "Apple Music 请使用系统音量")
                 }
-                .frame(width: 103, alignment: .trailing)
+                .frame(width: Self.rightControlWidth, alignment: .trailing)
+                .background {
+                    Capsule()
+                        .fill(.primary.opacity(0.035))
+                        .overlay {
+                            Capsule().strokeBorder(.white.opacity(0.7), lineWidth: 1)
+                        }
+                        .padding(.horizontal, -6)
+                        .padding(.vertical, -3)
+                        .opacity(isVolumeExpanded ? 1 : 0)
+                        .allowsHitTesting(false)
+                }
                 .animation(
                     reduceMotion ? nil : PlaybackControlMotion.panel,
                     value: isVolumeExpanded
                 )
+                .onChange(of: player.supportsAppVolume) {
+                    isVolumeExpanded = false
+                }
             }
-            .padding(.horizontal, 12)
+            .padding(.horizontal, Self.contentPadding)
             .padding(.vertical, 4)
-            .elkGlass()
+            .glassEffect(.clear.interactive(), in: .capsule)
             .contentShape(.interaction, Capsule())
             .padding(.horizontal, Self.horizontalMargin)
             Color.clear.frame(height: 4).allowsHitTesting(false)
         }
-        .frame(minWidth: Self.mimumWidth, maxWidth: Self.maximumWidth)
+        .frame(minWidth: Self.minimumWidth, maxWidth: Self.maximumWidth)
         .fixedSize(horizontal: false, vertical: true)
     }
 
@@ -157,22 +196,66 @@ struct MacMiniPlayerView: View {
         }
     }
 
-    private var volumeSymbol: String {
-        if player.volume <= 0.001 { return "speaker.slash.fill" }
-        if player.volume < 0.34 { return "speaker.wave.1.fill" }
-        if player.volume < 0.67 { return "speaker.wave.2.fill" }
-        return "speaker.wave.3.fill"
-    }
-
-    private func iconButton(_ systemName: String, active: Bool = false, action: @escaping () -> Void) -> some View {
+    private func iconButton(
+        _ systemName: String,
+        active: Bool = false,
+        isTransport: Bool = false,
+        action: @escaping () -> Void
+    ) -> some View {
         Button(action: action) {
             Image(systemName: systemName)
+                .font(.system(size: isTransport ? Self.transportSymbolSize : Self.buttonSymbolSize))
                 .foregroundStyle(active ? appTheme.accentForeground : Color.primary)
-                .frame(width: 20, height: 28)
+                .frame(width: isTransport ? Self.transportButtonWidth : Self.buttonWidth, height: Self.buttonHeight)
                 .contentShape(Rectangle())
                 .playbackControlTransition(symbol: systemName, isActive: active)
         }
         .buttonStyle(PlaybackControlButtonStyle())
+    }
+}
+
+private struct MacMiniPlayerVolumeSymbol: View {
+    private static let symbols = [
+        "speaker.slash.fill", "speaker.wave.1.fill",
+        "speaker.wave.2.fill", "speaker.wave.3.fill"
+    ]
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var symbolWidths: [String: CGFloat] = [:]
+
+    let volume: Double
+    let pointSize: CGFloat
+
+    private var symbol: String {
+        if volume <= 0.001 { return Self.symbols[0] }
+        if volume < 0.34 { return Self.symbols[1] }
+        if volume < 0.67 { return Self.symbols[2] }
+        return Self.symbols[3]
+    }
+
+    var body: some View {
+        // Leading alignment keeps shared paths together. Add their opacity
+        // during the fade so the speaker stays solid while new waves appear.
+        ZStack(alignment: .leading) {
+            ForEach(Self.symbols, id: \.self) { name in
+                glyph(name)
+                    .opacity(name == symbol ? 1 : 0)
+                    .blendMode(.plusLighter)
+            }
+        }
+        .compositingGroup()
+        .frame(width: symbolWidths[symbol], alignment: .leading)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: symbol)
+        .accessibilityHidden(true)
+    }
+
+    private func glyph(_ name: String) -> some View {
+        Image(systemName: name)
+            .font(.system(size: pointSize))
+            .fixedSize()
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+                symbolWidths[name] = width
+            }
     }
 }
 

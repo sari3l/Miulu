@@ -17,8 +17,96 @@ struct CreateLocalPlaylistSheet: View {
     @State private var isShowingError = false
     @State private var isSaving = false
     @State private var operation: Task<Void, Never>?
+    @FocusState private var isNameFocused: Bool
 
     var body: some View {
+        Group {
+#if os(macOS)
+            desktopContent
+#else
+            mobileContent
+#endif
+        }
+        .tint(appTheme.accentText(in: colorScheme))
+        .interactiveDismissDisabled(isSaving)
+#if os(iOS)
+        .preferredColorScheme(appTheme == .northern ? .dark : systemColorScheme)
+        .presentationDetents([.medium])
+        .presentationDragIndicator(.hidden)
+#endif
+        .onDisappear { operation?.cancel() }
+        .onChange(of: ObjectIdentifier(modelContext)) { operation?.cancel() }
+        .alert("无法创建歌单", isPresented: $isShowingError) {
+            Button("好", role: .cancel) {}
+        } message: {
+            Text(errorMessage)
+        }
+    }
+
+#if os(macOS)
+    private var desktopContent: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            Text("创建歌单")
+                .font(.title2.weight(.semibold))
+
+            VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("名称")
+                        .font(.subheadline.weight(.medium))
+                    TextField("歌单名称", text: $name)
+                        .textFieldStyle(.roundedBorder)
+                        .focused($isNameFocused)
+                        .accessibilityLabel("名称")
+                        .accessibilityIdentifier("playlist-create-name")
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("描述（可选）")
+                        .font(.subheadline.weight(.medium))
+                    TextField("为歌单添加描述", text: $descriptionText, axis: .vertical)
+                        .textFieldStyle(.roundedBorder)
+                        .lineLimit(3...5)
+                        .accessibilityLabel("描述（可选）")
+                }
+
+                creationHint
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .controlSize(.large)
+            .disabled(isSaving)
+
+            Divider()
+
+            HStack(spacing: 12) {
+                if isSaving {
+                    ProgressView()
+                        .controlSize(.small)
+                }
+                Spacer()
+                Button("取消") {
+                    operation?.cancel()
+                    dismiss()
+                }
+                .keyboardShortcut(.cancelAction)
+                .disabled(isSaving)
+
+                Button("创建", action: create)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(!canCreate)
+                    .accessibilityIdentifier("playlist-create-save")
+            }
+            .controlSize(.large)
+        }
+        .padding(24)
+        .frame(width: 440)
+        .fixedSize(horizontal: false, vertical: true)
+        .background(appTheme.background)
+        .defaultFocus($isNameFocused, true)
+    }
+#else
+    private var mobileContent: some View {
         NavigationStack {
             Form {
                 Section {
@@ -27,11 +115,7 @@ struct CreateLocalPlaylistSheet: View {
                     TextField("描述（可选）", text: $descriptionText, axis: .vertical)
                         .lineLimit(2...4)
                 } footer: {
-                    if let initialTrack {
-                        Text("创建后将“\(initialTrack.name)”加入歌单。")
-                    } else {
-                        Text("Miulu 歌单可收录不同音源的歌曲。")
-                    }
+                    creationHint
                 }
                 .disabled(isSaving)
             }
@@ -53,32 +137,28 @@ struct CreateLocalPlaylistSheet: View {
                     Button("创建") {
                         create()
                     }
-                    .disabled(isSaving || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(!canCreate)
                     .accessibilityIdentifier("playlist-create-save")
                 }
             }
         }
-        .tint(appTheme.accentText(in: colorScheme))
-        .interactiveDismissDisabled(isSaving)
-#if os(iOS)
-        .preferredColorScheme(appTheme == .northern ? .dark : systemColorScheme)
-        .presentationDetents([.medium])
-        .presentationDragIndicator(.hidden)
+    }
 #endif
-#if os(macOS)
-        .frame(width: 420, height: 220)
-#endif
-        .onDisappear { operation?.cancel() }
-        .onChange(of: ObjectIdentifier(modelContext)) { operation?.cancel() }
-        .alert("无法创建歌单", isPresented: $isShowingError) {
-            Button("好", role: .cancel) {}
-        } message: {
-            Text(errorMessage)
+
+    private var canCreate: Bool {
+        !isSaving && !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var creationHint: Text {
+        if let initialTrack {
+            Text("创建后将“\(initialTrack.name)”加入歌单。")
+        } else {
+            Text("Miulu 歌单可收录不同音源的歌曲。")
         }
     }
 
     private func create() {
-        guard !isSaving else { return }
+        guard canCreate else { return }
         let requestedName = name, requestedDescription = descriptionText
         isSaving = true
         operation = Task { @MainActor in

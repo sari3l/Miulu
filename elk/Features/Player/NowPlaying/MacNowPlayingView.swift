@@ -175,6 +175,9 @@ struct MacNowPlayingView: View {
                 }
                 Spacer(minLength: 28)
                 transportButton("backward.fill") { player.previous() }
+                    .disabled(!player.canPlayPreviousTrack)
+                    .opacity(player.canPlayPreviousTrack ? 1 : 0.35)
+                    .accessibilityLabel("上一首")
                 Spacer(minLength: 28)
                 Button(action: player.toggle) {
                     ZStack {
@@ -193,6 +196,9 @@ struct MacNowPlayingView: View {
                 .disabled(player.currentTrack == nil || player.isResolving)
                 Spacer(minLength: 28)
                 transportButton("forward.fill") { player.next() }
+                    .disabled(!player.canPlayNextTrack)
+                    .opacity(player.canPlayNextTrack ? 1 : 0.35)
+                    .accessibilityLabel("下一首")
                 Spacer(minLength: 28)
                 transportButton(player.repeatMode == .one ? "repeat.1" : "repeat", active: player.repeatMode != .off) {
                     player.cycleRepeat()
