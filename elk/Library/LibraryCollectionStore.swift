@@ -86,13 +86,33 @@ final class PlaylistSyncProgressStore {
 @MainActor
 @Observable
 final class LibraryCollectionStore {
+    nonisolated struct PlaylistAdditionOutcome: Sendable {
+        struct Destination: Sendable {
+            let playlist: LibraryPlaylistValue
+            let addedTrackCounts: [String: Int]
+        }
+        struct Failure: Sendable {
+            let playlistID: UUID
+            let title: String
+            let message: String
+        }
+        var destinations: [Destination] = []
+        var failures: [Failure] = []
+        var addedTrackCount: Int {
+            var counts: [String: Int] = [:]
+            for destination in destinations {
+                counts.merge(destination.addedTrackCounts, uniquingKeysWith: max)
+            }
+            return counts.values.reduce(0, +)
+        }
+    }
     nonisolated struct AccountSession: Equatable, Sendable {
         let accountID: String
         let version: UInt64
     }
     nonisolated enum CollectionError: LocalizedError {
         case playlistNotEditable, incompatibleSource, accountServiceUnavailable, missingTrack
-        case invalidName, duplicateName, playlistCannotBeDeleted
+        case invalidName, duplicateName, playlistCannotBeDeleted, playlistChanged
         var errorDescription: String? {
             switch self {
             case .playlistNotEditable: "这个歌单不可编辑"
@@ -101,6 +121,7 @@ final class LibraryCollectionStore {
             case .missingTrack: "歌单条目中的歌曲已不存在"
             case .invalidName: "歌单名称不能为空"
             case .duplicateName: "已经有同名的本地歌单"
+            case .playlistChanged: "歌单内容已发生变化，请重新打开编辑后再试"
             case .playlistCannotBeDeleted: "系统列表或账号歌单不能在本地删除"
             }
         }
@@ -189,6 +210,19 @@ final class LibraryCollectionStore {
         guard let id = track.displayValue?.localID, let current = snapshot.resolve(.track, id: id) else { return false }
         return snapshot.tracksByID[current]?.isFavorite == true
     }
+    /// Explicit collection membership is independent of favorites and playlists.
+    func saveToLibrary(_ tracks: [Track], in context: ModelContext) async throws {
+        let commands = try tracks.map { try CatalogSearchImporter.command(for: $0) }
+        try await write(in: context) { context, engine in
+            for command in commands {
+                let track = try CatalogSearchImporter.materialize(command, in: context, engine: engine)
+                guard let record = track.entityRecord else { throw CollectionError.missingTrack }
+                engine.capture(record)
+                record.isExplicitlySaved = true
+            }
+        }
+    }
+
     func toggleFavorite(_ selected: Track, in context: ModelContext) async throws {
         let command = try CatalogSearchImporter.command(for: selected)
         let readScope: LibraryReadUpdateScope = command.recordingID == nil ? .full : .systemCollection(.favorites)
@@ -268,7 +302,7 @@ final class LibraryCollectionStore {
                 && !Self.contains(track, in: playlist, snapshot: snapshot)
         }
     }
-    private static func contains(_ track: Track, in playlist: LibraryPlaylistValue, snapshot: LibraryReadSnapshot) -> Bool {
+    static func contains(_ track: Track, in playlist: LibraryPlaylistValue, snapshot: LibraryReadSnapshot) -> Bool {
         if playlist.ownership == .local, let requested = track.displayValue?.localID {
             guard let canonical = snapshot.resolve(.track, id: requested) else { return false }
             return snapshot.playlistIDsByRecordingID[canonical]?.contains(playlist.localID) == true
@@ -282,13 +316,14 @@ final class LibraryCollectionStore {
     }
 
     @discardableResult
-    func createLocalPlaylist(name: String, description: String, initialTrack: Track? = nil,
+    func createLocalPlaylist(name: String, description: String, initialTrack: Track? = nil, artworkReference: String? = nil,
                              in context: ModelContext) async throws -> LibraryPlaylistValue {
         let command = try initialTrack.map { try CatalogSearchImporter.command(for: $0) }
         let id = try await write(in: context) { context, engine in
             let playlist = try LibraryCollectionMutation.createLocalPlaylistWithinAccess(
                 name: name, description: description, in: context
             )
+            playlist.pictureID = artworkReference
             if let command {
                 let track = try CatalogSearchImporter.materialize(command, in: context, engine: engine)
                 LibraryCollectionMutation.append(track, to: playlist, in: context)
@@ -298,6 +333,28 @@ final class LibraryCollectionStore {
         }
         return try playlistValue(id, in: context)
     }
+    /// A public catalog playlist is saved as a local, editable snapshot.
+    func saveCatalogPlaylist(_ value: MusicPlaylistSnapshot, tracks: [Track], favorite: Bool,
+                             in context: ModelContext) async throws -> LibraryPlaylistValue {
+        let key = "miulu-catalog:\(value.id)"
+        let commands = try tracks.map { try CatalogSearchImporter.command(for: $0) }
+        let id = try await write(in: context) { context, engine in
+            let playlist = try context.fetch(FetchDescriptor<Playlist>(predicate: #Predicate { $0.providerID == key })).first
+                ?? LibraryCollectionMutation.createLocalPlaylistWithinAccess(name: value.title, description: value.subtitle, in: context)
+            engine.captureHeader(playlist)
+            playlist.providerID = key
+            playlist.pictureID = value.artworkURL
+            playlist.isFavorite = playlist.isFavorite || favorite
+            for command in commands {
+                let track = try CatalogSearchImporter.materialize(command, in: context, engine: engine)
+                LibraryCollectionMutation.append(track, to: playlist, in: context)
+            }
+            LibraryCollectionMutation.normalize(playlist, in: context)
+            return playlist.localID
+        }
+        return try playlistValue(id, in: context)
+    }
+
     func updateLocalPlaylist(_ selected: LibraryPlaylistValue, name: String, description: String, in context: ModelContext) async throws {
         let id = selected.localID
         let permit = try await mutationLock.acquire([id]); defer { mutationLock.release(permit) }
@@ -307,6 +364,36 @@ final class LibraryCollectionStore {
             try LibraryCollectionMutation.updateLocalPlaylistWithinAccess(playlist, name: name, description: description, in: context)
         }
     }
+    /// Commit metadata, artwork and entry order together. A stale draft cannot erase new songs.
+    func editLocalPlaylist(_ selected: LibraryPlaylistValue, name: String, description: String,
+                           artworkReference: String?, updatesArtwork: Bool,
+                           originalEntryIDs: [UUID], orderedEntryIDs: [UUID], in context: ModelContext) async throws {
+        let id = selected.localID
+        let permit = try await mutationLock.acquire([id]); defer { mutationLock.release(permit) }
+        try await write(in: context) { context, engine in
+            let playlist = try LibraryCollectionMutation.playlist(id, in: context)
+            guard playlist.ownership == .local, playlist.kind == .playlist, playlist.isEditable,
+                  !playlist.isSystemCollection else { throw CollectionError.playlistNotEditable }
+            let entries = playlist.orderedEntries
+            guard entries.map(\.localID) == originalEntryIDs,
+                  Set(orderedEntryIDs).count == orderedEntryIDs.count,
+                  Set(orderedEntryIDs).isSubset(of: Set(originalEntryIDs)) else { throw CollectionError.playlistChanged }
+            engine.captureHeader(playlist)
+            try LibraryCollectionMutation.updateLocalPlaylistWithinAccess(playlist, name: name, description: description, in: context)
+            if updatesArtwork { playlist.pictureID = artworkReference }
+            let positions = Dictionary(uniqueKeysWithValues: orderedEntryIDs.enumerated().map { ($0.element, $0.offset) })
+            for entry in entries {
+                engine.capture(entry)
+                if let position = positions[entry.localID] { entry.position = position }
+                else {
+                    LibraryCollectionMutation.retain(entry, in: playlist, engine: engine)
+                    LibraryCollectionMutation.delete(entry, from: playlist, in: context)
+                }
+            }
+            LibraryCollectionMutation.normalize(playlist, in: context)
+        }
+    }
+
     func deleteLocalPlaylist(_ selected: LibraryPlaylistValue, in context: ModelContext) async throws {
         let id = selected.localID
         let permit = try await mutationLock.acquire([id]); defer { mutationLock.release(permit) }
@@ -454,6 +541,139 @@ final class LibraryCollectionStore {
         }
     }
 
+    /// Local collections commit an entire album/playlist atomically. Account
+    /// collections retain the provider's validated, recoverable write path.
+    func add(_ tracks: [Track], to playlist: LibraryPlaylistValue, in context: ModelContext,
+             allowingDuplicates: Bool = false) async throws {
+        guard !tracks.isEmpty else { return }
+        if playlist.ownership == .account {
+            for track in tracks {
+                try Task.checkCancellation()
+                try await add(track, to: playlist, in: context)
+            }
+            return
+        }
+        let commands = try tracks.map { try CatalogSearchImporter.command(for: $0) }
+        let permit = try await mutationLock.acquire([playlist.localID])
+        defer { mutationLock.release(permit) }
+        let snapshot = try await mutationSnapshot(in: context)
+        let target = try mutationTarget(playlist, snapshot: snapshot)
+        guard target.playlist.canAddTracks else { throw CollectionError.playlistNotEditable }
+        try await commitMutation([target], in: context) { context, engine, playlists in
+            let destination = playlists[0]
+            guard destination.canAddTracks else { throw CollectionError.playlistNotEditable }
+            for command in commands {
+                try Task.checkCancellation()
+                let track = try CatalogSearchImporter.materialize(command, in: context, engine: engine)
+                LibraryCollectionMutation.append(track, to: destination, in: context, allowingDuplicates: allowingDuplicates)
+            }
+            LibraryCollectionMutation.normalize(destination, in: context)
+        }
+    }
+
+    /// Destination picking skips existing songs unless local repeats are requested.
+    /// Report each committed destination even if another destination fails.
+    func addToPlaylists(_ tracks: [Track], destinations: [LibraryPlaylistValue],
+                        in context: ModelContext, allowingDuplicates: Bool = false) async -> PlaylistAdditionOutcome {
+        var outcome = PlaylistAdditionOutcome()
+        var visited = Set<UUID>()
+        for selected in destinations where visited.insert(selected.localID).inserted {
+            let before = LibraryReadStore.shared(in: context).snapshot
+            guard let playlist = before.playlistsByID[selected.localID], playlist.canAddTracks else {
+                outcome.failures.append(.init(playlistID: selected.localID, title: selected.name,
+                    message: CollectionError.playlistNotEditable.localizedDescription))
+                continue
+            }
+            let accepted = tracks.filter { playlist.accepts($0) }
+            guard !accepted.isEmpty else {
+                outcome.failures.append(.init(playlistID: playlist.localID, title: playlist.name,
+                    message: CollectionError.incompatibleSource.localizedDescription))
+                continue
+            }
+            let addAgain = allowingDuplicates && playlist.ownership == .local
+            let missing = accepted.filter { addAgain || !Self.contains($0, in: playlist, snapshot: before) }
+            var failure: Error?
+            do { try await add(missing, to: playlist, in: context, allowingDuplicates: addAgain) } catch { failure = error }
+            let after = LibraryReadStore.shared(in: context).snapshot
+            let updated = after.playlistsByID[playlist.localID] ?? playlist
+            func counts(_ entries: [LibraryEntryValue]) -> [String: Int] {
+                var result: [String: Int] = [:]
+                for entry in entries {
+                    let key = entry.recordingID.flatMap { after.resolve(.track, id: $0) }?.uuidString ?? entry.providerReference?.searchID
+                    if let key { result[key, default: 0] += 1 }
+                }
+                return result
+            }
+            let previous = counts(playlist.orderedEntries(in: before)), current = counts(updated.orderedEntries(in: after))
+            let additions = current.reduce(into: [String: Int]()) { result, pair in
+                let count = pair.value - previous[pair.key, default: 0]
+                if count > 0 { result[pair.key] = count }
+            }
+            if failure == nil || !additions.isEmpty {
+                outcome.destinations.append(.init(playlist: updated, addedTrackCounts: additions))
+            }
+            if let failure {
+                outcome.failures.append(.init(playlistID: playlist.localID, title: playlist.name, message: failure.localizedDescription))
+            }
+        }
+        return outcome
+    }
+
+    /// A complete selection is removed; a partial selection is filled in. Local
+    /// albums commit in one transaction so a failed save cannot remove half an album.
+    func toggle(_ tracks: [Track], in playlist: LibraryPlaylistValue, context: ModelContext) async throws {
+        guard !tracks.isEmpty else { return }
+        if playlist.ownership == .account {
+            let snapshot = try await mutationSnapshot(in: context)
+            let target = try mutationTarget(playlist, snapshot: snapshot)
+            let complete = tracks.allSatisfy { Self.contains($0, in: target.playlist, snapshot: snapshot) }
+            for track in tracks {
+                try Task.checkCancellation()
+                if complete { try await remove(track, from: target.playlist, in: context) }
+                else if !Self.contains(track, in: target.playlist, snapshot: snapshot) {
+                    try await add(track, to: target.playlist, in: context)
+                }
+            }
+            return
+        }
+        let permit = try await mutationLock.acquire([playlist.localID])
+        defer { mutationLock.release(permit) }
+        let snapshot = try await mutationSnapshot(in: context)
+        let target = try mutationTarget(playlist, snapshot: snapshot)
+        let missing = tracks.filter { !Self.contains($0, in: target.playlist, snapshot: snapshot) }
+        let removing = missing.isEmpty
+        guard removing ? target.playlist.canRemoveEntries : target.playlist.canAddTracks else {
+            throw CollectionError.playlistNotEditable
+        }
+        let commands = try missing.map { try CatalogSearchImporter.command(for: $0) }
+        let selectedEntries = removing ? tracks.compactMap {
+            Self.membershipEntry(for: $0, in: target.playlist, snapshot: snapshot)
+        } : []
+        let recordingIDs = Set(selectedEntries.compactMap(\.recordingID))
+        let entryIDs = Set(target.playlist.orderedEntries(in: snapshot).filter {
+            $0.recordingID.map(recordingIDs.contains) == true
+        }.map(\.localID))
+        try await commitMutation([target], in: context) { context, engine, playlists in
+            let destination = playlists[0]
+            if removing {
+                guard destination.canRemoveEntries else { throw CollectionError.playlistNotEditable }
+                for id in entryIDs {
+                    try Task.checkCancellation()
+                    let entry = try LibraryCollectionMutation.entry(id, in: destination, context: context)
+                    LibraryCollectionMutation.delete(entry, from: destination, in: context)
+                }
+            } else {
+                guard destination.canAddTracks else { throw CollectionError.playlistNotEditable }
+                for command in commands {
+                    try Task.checkCancellation()
+                    let track = try CatalogSearchImporter.materialize(command, in: context, engine: engine)
+                    LibraryCollectionMutation.append(track, to: destination, in: context)
+                }
+            }
+            LibraryCollectionMutation.normalize(destination, in: context)
+        }
+    }
+
     func remove(_ selected: LibraryEntryValue, from playlist: LibraryPlaylistValue, in context: ModelContext) async throws {
         let permit = try await mutationLock.acquire([playlist.localID]); defer { mutationLock.release(permit) }
         let snapshot = try await mutationSnapshot(in: context)
@@ -491,12 +711,21 @@ final class LibraryCollectionStore {
     }
     func remove(_ track: Track, from playlist: LibraryPlaylistValue, in context: ModelContext) async throws {
         let snapshot = LibraryReadStore.shared(in: context).snapshot
-        let id = track.displayValue.flatMap { snapshot.resolve(.track, id: $0.localID) }
-        guard let entry = snapshot.playlistsByID[playlist.localID]?.orderedEntries(in: snapshot).first(where: {
-            if playlist.ownership == .local, let id, let recordID = $0.recordingID { return snapshot.resolve(.track, id: recordID) == id }
-            return $0.providerReference?.searchID == track.providerReference.searchID
-        }) else { return }
+        guard let current = snapshot.playlistsByID[playlist.localID],
+              let entry = Self.membershipEntry(for: track, in: current, snapshot: snapshot) else { return }
         try await remove(entry, from: playlist, in: context)
+    }
+
+    private static func membershipEntry(for track: Track, in playlist: LibraryPlaylistValue,
+                                        snapshot: LibraryReadSnapshot) -> LibraryEntryValue? {
+        let id = track.displayValue.flatMap { snapshot.resolve(.track, id: $0.localID) }
+        let endpoint = destinationReference(for: track, playlist: playlist)
+        return playlist.orderedEntries(in: snapshot).first {
+            if playlist.ownership == .local, let id, let recordID = $0.recordingID {
+                return snapshot.resolve(.track, id: recordID) == id
+            }
+            return endpoint != nil && $0.providerReference?.searchID == endpoint?.searchID
+        }
     }
 
     func move(_ selected: LibraryEntryValue, from source: LibraryPlaylistValue, to destination: LibraryPlaylistValue,
@@ -1057,14 +1286,18 @@ private nonisolated enum LibraryCollectionMutation {
     static func append(
         _ track: Track,
         to playlist: Playlist,
-        in context: ModelContext
+        in context: ModelContext,
+        allowingDuplicates: Bool = false
     ) {
-        guard !contains(track, in: playlist) else { return }
-        context.insert(PlaylistEntry(
+        let alreadyPresent = contains(track, in: playlist)
+        guard !alreadyPresent || allowingDuplicates && playlist.ownership == .local && !playlist.isSystemCollection else { return }
+        let entry = PlaylistEntry(
             position: playlist.entries.count,
             playlist: playlist,
             track: track
-        ))
+        )
+        entry.isIntentionalDuplicate = alreadyPresent
+        context.insert(entry)
     }
 
     static func entries(for track: Track, in playlist: Playlist) -> [PlaylistEntry] {
@@ -1108,7 +1341,8 @@ private nonisolated enum LibraryCollectionMutation {
         var valid: [PlaylistEntry] = []
         for entry in playlist.orderedEntries {
             let identity = playlist.ownership == .local ? entry.resolvedLibraryIdentity : entry.resolvedSourceIdentity
-            guard let identity, seen.insert(identity).inserted else {
+            let intentional = entry.isIntentionalDuplicate && playlist.ownership == .local && !playlist.isSystemCollection
+            guard let identity, intentional || seen.insert(identity).inserted else {
                 if let engine { retain(entry, in: playlist, engine: engine) }
                 delete(entry, from: playlist, in: context)
                 continue

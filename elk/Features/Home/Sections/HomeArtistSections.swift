@@ -46,6 +46,12 @@ struct HomeArtistSections: View {
             }
             ForEach(content.works) { work in
                 VStack(alignment: .leading, spacing: 14) {
+#if os(iOS)
+                    Text("\(work.interest.artist.displayName) · 更多作品")
+                        .font(.title2.bold())
+                        .accessibilityAddTraits(.isHeader)
+                        .padding(.horizontal, 20)
+#else
                     NavigationLink(value: Route.catalogArtist(work.interest.artist)) {
                         HStack {
                             Text("\(work.interest.artist.displayName) · 更多作品").font(.title2.bold())
@@ -54,6 +60,7 @@ struct HomeArtistSections: View {
                         }.frame(minHeight: 44)
                     }
                     .buttonStyle(.plain).padding(.horizontal, 20)
+#endif
                     albumsRow(work.albums)
                 }
             }

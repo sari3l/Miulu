@@ -16,6 +16,9 @@ struct SearchLandingView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: sectionSpacing) {
+#if os(iOS)
+                MobileMusicPageHeader(title: "搜索")
+#endif
                 VStack(alignment: .leading, spacing: 16) {
                     HStack {
                         Text("最近搜索").font(.title2.bold())

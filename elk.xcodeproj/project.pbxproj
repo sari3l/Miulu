@@ -8,6 +8,10 @@
 
 /* Begin PBXBuildFile section */
 		E10000000000000000000001 /* ElkWidgets.appex in Embed Extensions */ = {isa = PBXBuildFile; fileRef = E10000000000000000000002 /* ElkWidgets.appex */; platformFilter = ios; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		E20000000000000000000001 /* MiuluMessages.appex in Embed Extensions */ = {isa = PBXBuildFile; fileRef = E20000000000000000000002; platformFilter = ios; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		E20000000000000000000011 /* MusicContentLink.swift in Sources */ = {isa = PBXBuildFile; fileRef = E20000000000000000000014; };
+		E20000000000000000000012 /* LyricsShareSelection.swift in Sources */ = {isa = PBXBuildFile; fileRef = E20000000000000000000015; };
+		E20000000000000000000013 /* LyricsModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = E20000000000000000000016; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -17,6 +21,13 @@
 			proxyType = 1;
 			remoteGlobalIDString = E10000000000000000000004;
 			remoteInfo = ElkWidgets;
+		};
+		E20000000000000000000003 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = C217FD85304016E200B43A93;
+			proxyType = 1;
+			remoteGlobalIDString = E20000000000000000000004;
+			remoteInfo = MiuluMessages;
 		};
 /* End PBXContainerItemProxy section */
 
@@ -28,6 +39,7 @@
 			dstSubfolderSpec = 13;
 			files = (
 				E10000000000000000000001 /* ElkWidgets.appex in Embed Extensions */,
+				E20000000000000000000001 /* MiuluMessages.appex in Embed Extensions */,
 			);
 			name = "Embed Extensions";
 			runOnlyForDeploymentPostprocessing = 0;
@@ -37,6 +49,10 @@
 /* Begin PBXFileReference section */
 		C217FD8D304016E200B43A93 /* Miulu.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Miulu.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		E10000000000000000000002 /* ElkWidgets.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = ElkWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		E20000000000000000000002 /* MiuluMessages.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = MiuluMessages.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		E20000000000000000000014 /* MusicContentLink.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = elk/Sharing/MusicContentLink.swift; sourceTree = SOURCE_ROOT; };
+		E20000000000000000000015 /* LyricsShareSelection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = elk/Sharing/LyricsShareSelection.swift; sourceTree = SOURCE_ROOT; };
+		E20000000000000000000016 /* LyricsModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = elk/Lyrics/LyricsModels.swift; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -53,6 +69,11 @@
 				Info.plist,
 			);
 			target = E10000000000000000000004 /* ElkWidgets */;
+		};
+		E20000000000000000000006 /* Exceptions for MiuluMessages */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (Info.plist, );
+			target = E20000000000000000000004;
 		};
 /* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
@@ -78,6 +99,12 @@
 			path = LyricsActivityExtension;
 			sourceTree = "<group>";
 		};
+		E20000000000000000000008 /* MiuluMessages */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (E20000000000000000000006, );
+			path = MiuluMessages;
+			sourceTree = "<group>";
+		};
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -95,6 +122,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		E2000000000000000000000C = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -104,6 +132,8 @@
 				C217FD8F304016E200B43A93 /* elk */,
 				E10000000000000000000007 /* Shared */,
 				E10000000000000000000008 /* LyricsActivityExtension */,
+				E20000000000000000000008 /* MiuluMessages */,
+				E20000000000000000000017 /* Message Shared Sources */,
 				C217FD8E304016E200B43A93 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -113,10 +143,12 @@
 			children = (
 				C217FD8D304016E200B43A93 /* Miulu.app */,
 				E10000000000000000000002 /* ElkWidgets.appex */,
+				E20000000000000000000002 /* MiuluMessages.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
 		};
+		E20000000000000000000017 /* Message Shared Sources */ = {isa = PBXGroup; children = (E20000000000000000000014, E20000000000000000000015, E20000000000000000000016, ); name = "Message Shared Sources"; sourceTree = "<group>"; };
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
@@ -133,6 +165,7 @@
 			);
 			dependencies = (
 				E10000000000000000000009 /* PBXTargetDependency */,
+				E20000000000000000000009 /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				C217FD8F304016E200B43A93 /* elk */,
@@ -166,6 +199,18 @@
 			productReference = E10000000000000000000002 /* ElkWidgets.appex */;
 			productType = "com.apple.product-type.app-extension";
 		};
+		E20000000000000000000004 /* MiuluMessages */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = E2000000000000000000000A;
+			buildPhases = (E2000000000000000000000B, E2000000000000000000000C, E2000000000000000000000D, );
+			buildRules = ();
+			dependencies = ();
+			fileSystemSynchronizedGroups = (E20000000000000000000008, );
+			name = MiuluMessages;
+			productName = MiuluMessages;
+			productReference = E20000000000000000000002;
+			productType = "com.apple.product-type.app-extension.messages";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -196,6 +241,7 @@
 			projectRoot = "";
 			targets = (
 				E10000000000000000000004 /* ElkWidgets */,
+				E20000000000000000000004 /* MiuluMessages */,
 				C217FD8C304016E200B43A93 /* elk */,
 			);
 		};
@@ -216,6 +262,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		E2000000000000000000000D = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
@@ -233,6 +280,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		E2000000000000000000000B = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (E20000000000000000000011, E20000000000000000000012, E20000000000000000000013, ); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -242,6 +290,7 @@
 			target = E10000000000000000000004 /* ElkWidgets */;
 			targetProxy = E10000000000000000000003 /* PBXContainerItemProxy */;
 		};
+		E20000000000000000000009 = {isa = PBXTargetDependency; platformFilter = ios; target = E20000000000000000000004; targetProxy = E20000000000000000000003; };
 /* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
@@ -252,11 +301,11 @@
 				"ASSETCATALOG_COMPILER_APPICON_NAME[sdk=macosx*]" = "AppIcon-macOS";
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = elk/elk.entitlements;
-				"CODE_SIGN_ENTITLEMENTS[sdk=macosx*]" = Configuration/MacOS.entitlements;
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]" = "$(ELK_CARPLAY_ENTITLEMENTS)";
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = Configuration/CarPlay.entitlements;
+				"CODE_SIGN_ENTITLEMENTS[sdk=macosx*]" = Configuration/MacOS.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 6;
+				CURRENT_PROJECT_VERSION = 7;
 				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_TEAM = 29V78U76L9;
 				ELK_CARPLAY_ENTITLEMENTS = Configuration/CarPlay.entitlements;
@@ -308,11 +357,11 @@
 				"ASSETCATALOG_COMPILER_APPICON_NAME[sdk=macosx*]" = "AppIcon-macOS";
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = elk/elk.entitlements;
-				"CODE_SIGN_ENTITLEMENTS[sdk=macosx*]" = Configuration/MacOS.entitlements;
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]" = "$(ELK_CARPLAY_ENTITLEMENTS)";
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = Configuration/CarPlay.entitlements;
+				"CODE_SIGN_ENTITLEMENTS[sdk=macosx*]" = Configuration/MacOS.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 6;
+				CURRENT_PROJECT_VERSION = 7;
 				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_TEAM = 29V78U76L9;
 				ELK_CARPLAY_ENTITLEMENTS = Configuration/CarPlay.entitlements;
@@ -483,7 +532,7 @@
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_ENTITLEMENTS = Configuration/Widgets.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 6;
+				CURRENT_PROJECT_VERSION = 7;
 				DEVELOPMENT_TEAM = 29V78U76L9;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = LyricsActivityExtension/Info.plist;
@@ -512,7 +561,7 @@
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_ENTITLEMENTS = Configuration/Widgets.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 6;
+				CURRENT_PROJECT_VERSION = 7;
 				DEVELOPMENT_TEAM = 29V78U76L9;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = LyricsActivityExtension/Info.plist;
@@ -530,6 +579,56 @@
 				SKIP_INSTALL = YES;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SWIFT_DEFAULT_ACTOR_ISOLATION = nonisolated;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		E2000000000000000000000E /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				ASSETCATALOG_COMPILER_APPICON_NAME = "iMessage App Icon";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 7;
+				DEVELOPMENT_TEAM = 29V78U76L9;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = MiuluMessages/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = Miulu;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.5;
+				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks", );
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = app.eonsen.elk.messages;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		E2000000000000000000000F /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				ASSETCATALOG_COMPILER_APPICON_NAME = "iMessage App Icon";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 7;
+				DEVELOPMENT_TEAM = 29V78U76L9;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = MiuluMessages/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = Miulu;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.5;
+				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks", );
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = app.eonsen.elk.messages;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
@@ -565,6 +664,7 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
+		E2000000000000000000000A = {isa = XCConfigurationList; buildConfigurations = (E2000000000000000000000E, E2000000000000000000000F, ); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
 /* End XCConfigurationList section */
 	};
 	rootObject = C217FD85304016E200B43A93 /* Project object */;

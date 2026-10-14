@@ -169,6 +169,9 @@ struct ArtworkView: View {
         for request: ArtworkImageRequest,
         retryFailedRequest: Bool
     ) async throws -> Data {
+        if LocalPlaylistArtworkStore.recognizes(request.reference) {
+            return try await LocalPlaylistArtworkStore.shared.data(for: request.reference)
+        }
         if let pyncmdRequest = PyncmdArtworkRequest(reference: request.reference) {
             return try await cancellationAwareArtworkData {
                 try await PyncmdArtworkCache.shared.data(

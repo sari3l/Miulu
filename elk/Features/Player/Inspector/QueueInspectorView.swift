@@ -49,11 +49,16 @@ private struct QueuePanelModeIcon: View {
                 .font(.system(size: 18, weight: .semibold))
                 .frame(width: 22, height: 18)
         case .automix:
-            HStack(spacing: -6) {
-                Circle().strokeBorder(lineWidth: 2.8)
-                Circle().strokeBorder(lineWidth: 2.8)
+            ZStack(alignment: .leading) {
+                Circle()
+                    .strokeBorder(lineWidth: 2.2)
+                    .opacity(0.5)
+                Circle()
+                    .strokeBorder(lineWidth: 5)
+                    .offset(x: 11)
             }
-            .frame(width: 22, height: 16)
+            .frame(width: 16, height: 16)
+            .frame(width: 27, alignment: .leading)
             .compositingGroup()
         }
     }
@@ -123,8 +128,8 @@ struct QueueInspectorView: View {
 
                             if !player.upcoming.isEmpty {
                                 Section {
-                                    ForEach(player.upcoming) { track in
-                                        queueRow(track, placement: .upcoming)
+                                    ForEach(Array(player.upcoming.enumerated()), id: \.offset) { offset, track in
+                                        queueRow(track, placement: .upcoming, queueIndex: player.queueIndex + 1 + offset)
                                             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
                                                 upcomingRowHeight = $0
                                             }
@@ -235,13 +240,15 @@ struct QueueInspectorView: View {
 
     private func queueRow(
         _ track: Track,
-        placement: InspectorQueuePlacement
+        placement: InspectorQueuePlacement,
+        queueIndex: Int? = nil
     ) -> some View {
         VStack(spacing: 0) {
             InspectorQueueRow(
                 track: track,
                 placement: placement,
-                playlists: playlists
+                playlists: playlists,
+                queueIndex: queueIndex
             )
             rowDivider
         }
@@ -479,6 +486,7 @@ private struct InspectorQueueRow: View {
     let track: Track
     let placement: InspectorQueuePlacement
     let playlists: [LibraryPlaylistValue]
+    var queueIndex: Int? = nil
 
     @Environment(PlayerController.self) private var player
     @Environment(LibraryCollectionStore.self) private var library
@@ -516,24 +524,13 @@ private struct InspectorQueueRow: View {
             }
             .buttonStyle(.plain)
 
-            Menu {
-                actionsMenu
-            } label: {
-                Image(systemName: "ellipsis")
-                    .font(.body.weight(.semibold))
-                    .frame(width: 28, height: 34)
-                    .contentShape(Rectangle())
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .help("更多歌曲操作")
-            .accessibilityLabel("\(track.name)的更多歌曲操作")
+            MusicTrackMenu(track: track, play: play, additionalActions: queueActions)
+                .accessibilityValue(track.name)
         }
         .frame(maxWidth: .infinity, minHeight: 48)
         .padding(.horizontal, 16)
         .contentShape(Rectangle())
-        .unhighlightedContextMenu { actionsMenu }
+        .musicTrackContextMenu(track, play: play, additionalActions: queueActions)
         .alert("操作失败", isPresented: $isShowingError) {
             Button("好", role: .cancel) {}
         } message: {
@@ -543,36 +540,9 @@ private struct InspectorQueueRow: View {
         .playlistCreationSheet(item: $playlistCreation)
     }
 
-    @ViewBuilder
-    private var actionsMenu: some View {
-        Button(action: play) {
-            Label("播放", systemImage: "play.fill")
-        }
-
-        Button(action: playNext) {
-            Label("下一首播放", systemImage: "text.line.first.and.arrowtriangle.forward")
-        }
-
-        Button(action: toggleFavorite) {
-            Label(
-                track.isFavorite ? "取消喜欢" : "喜欢",
-                systemImage: track.isFavorite ? "star.slash" : "star"
-            )
-        }
-
-        Menu {
-            PlaylistDestinationMenuContent(destinations: addDestinations,
-                onCreate: { playlistCreation = PlaylistCreationRequest(track: track) }, onAdd: add)
-        } label: {
-            Label("添加到", systemImage: "text.badge.plus")
-        }
-
-        if placement != .history {
-            Divider()
-            Button(role: .destructive, action: removeFromQueue) {
-                Label("从队列中移除", systemImage: "xmark")
-            }
-        }
+    private var queueActions: [MusicMenuItem] {
+        guard placement != .history else { return [] }
+        return [.button("从队列中移除", "xmark", destructive: true, action: removeFromQueue)]
     }
 
     private var trackDetail: String {
@@ -596,7 +566,7 @@ private struct InspectorQueueRow: View {
         case .history:
             player.play(track, context: modelContext)
         case .upcoming:
-            player.playFromCurrentQueue(track, context: modelContext)
+            player.playFromCurrentQueue(track, at: queueIndex, context: modelContext)
         case .autoplay:
             player.playFromAutoplayQueue(track, context: modelContext)
         }
@@ -635,7 +605,7 @@ private struct InspectorQueueRow: View {
         case .history:
             break
         case .upcoming:
-            player.removeFromQueue(track)
+            if let queueIndex { player.removeFromQueue(track, at: queueIndex) }
         case .autoplay:
             player.removeFromAutoplayQueue(track)
         }

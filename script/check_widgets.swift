@@ -21,11 +21,11 @@ struct WidgetChecks {
         check(ElkWidgetRoute(url: route.url) == route, "Opaque IDs survive URL escaping")
         check(ElkWidgetRoute(url: ElkWidgetRoute.open(.home).url) != route, "Open is never playback")
         let rejected = [
-            "https://widget/play?item=x", "elk://other/play?item=x", "elk://widget/play",
-            "elk://widget/play?item=", "elk://widget/play?item=a&item=b", "elk://widget/play?item=a&autoplay=true",
-            "elk://widget/open?page=unknown", "elk://widget/open?page=home&item=x",
-            "elk://widget/play?item=x#secret", "elk://user@widget/play?item=x",
-            "elk://widget:123/play?item=x", "elk://widget/play?item=%0Ax"
+            "https://widget/play?item=x", "miulu://other/play?item=x", "miulu://widget/play",
+            "miulu://widget/play?item=", "miulu://widget/play?item=a&item=b", "miulu://widget/play?item=a&autoplay=true",
+            "miulu://widget/open?page=unknown", "miulu://widget/open?page=home&item=x",
+            "miulu://widget/play?item=x#secret", "miulu://user@widget/play?item=x",
+            "miulu://widget:123/play?item=x", "miulu://widget/play?item=%0Ax"
         ]
         for value in rejected {
             check(ElkWidgetRoute(url: URL(string: value)!) == nil, "Reject malformed route: \(value)")

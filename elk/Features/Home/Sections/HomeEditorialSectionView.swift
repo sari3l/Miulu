@@ -12,6 +12,7 @@ struct HomeEditorialSectionView: View {
                     Text(section.slot.title).font(.title2.bold()).accessibilityAddTraits(.isHeader)
                     Text(section.slot.subtitle).font(.subheadline).foregroundStyle(.secondary)
                 }
+#if !os(iOS)
                 Spacer(minLength: 8)
                 if !section.playlists.isEmpty {
                     NavigationLink(value: Route.homeEditorialPlaylists(title: section.slot.title, playlists: section.playlists)) {
@@ -21,6 +22,7 @@ struct HomeEditorialSectionView: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel("查看全部\(section.slot.title)")
                 }
+#endif
             }
             .padding(.horizontal, 20)
 

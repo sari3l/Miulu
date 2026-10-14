@@ -1,0 +1,8 @@
+{
+  "applinks": {
+    "details": [{
+      "appIDs": ["29V78U76L9.app.eonsen.elk"],
+      "components": [{ "/": "/v1/*", "comment": "Miulu public music links" }]
+    }]
+  }
+}

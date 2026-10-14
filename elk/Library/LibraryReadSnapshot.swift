@@ -34,6 +34,7 @@ nonisolated struct LibraryReadSnapshot: Sendable {
     let genres: [LibraryGenreValue]
     let aliases: [LibraryIdentityAliasValue]
     let tracksByID: [UUID: LibraryTrackValue]
+    let trackIDsBySourceIdentity: [String: UUID]
     let albumsByID: [UUID: LibraryAlbumValue]
     let artistsByID: [UUID: LibraryArtistValue]
     let playlistsByID: [UUID: LibraryPlaylistValue]
@@ -61,6 +62,13 @@ nonisolated struct LibraryReadSnapshot: Sendable {
         savedLibraryContentSignature = signatures.0
         savedLibraryStatisticsSignature = signatures.1
         tracksByID = Dictionary(tracks.map { ($0.localID, $0) }, uniquingKeysWith: { _, last in last })
+        var sourceTracks: [String: UUID] = [:]
+        for track in tracks {
+            for reference in track.providerReferences {
+                sourceTracks["\(reference.id.source.rawValue):\(reference.playbackID)"] = track.localID
+            }
+        }
+        trackIDsBySourceIdentity = sourceTracks
         albumsByID = Dictionary(albums.map { ($0.localID, $0) }, uniquingKeysWith: { _, last in last })
         artistsByID = Dictionary(artists.map { ($0.localID, $0) }, uniquingKeysWith: { _, last in last })
         playlistsByID = Dictionary(playlists.map { ($0.localID, $0) }, uniquingKeysWith: { _, last in last })
@@ -131,7 +139,7 @@ nonisolated struct LibraryReadSnapshot: Sendable {
             return current
         }
         let trackIDs = Set(savedEntries.compactMap { $0.recordingID.flatMap { terminal(.track, $0) } })
-        let savedTracks = tracks.filter { trackIDs.contains($0.localID) }.sorted { $0.localID.uuidString < $1.localID.uuidString }
+        let savedTracks = tracks.filter { $0.isInLibrary || trackIDs.contains($0.localID) }.sorted { $0.localID.uuidString < $1.localID.uuidString }
         let albumIDs = Set(savedTracks.compactMap { $0.albumID.flatMap { terminal(.album, $0) } })
         let savedAlbums = albums.filter { albumIDs.contains($0.localID) || $0.matchKey.hasPrefix("library-group:") }.sorted { $0.localID.uuidString < $1.localID.uuidString }
         let artistIDs = Set((savedTracks.flatMap(\.artistIDs) + savedAlbums.compactMap(\.artistID)).compactMap { terminal(.artist, $0) })
@@ -228,7 +236,7 @@ nonisolated struct LibraryReadSnapshot: Sendable {
         var playlistFetch = FetchDescriptor<Playlist>()
         playlistFetch.relationshipKeyPathsForPrefetching = [\.entries]
         let playlistModels = try context.fetch(playlistFetch).filter { !$0.isDeleted }
-        var saved = Set<UUID>(), favorite = Set<UUID>()
+        var saved = Set(trackModels.filter(\.isExplicitlySaved).map(\.localID)), favorite = Set<UUID>()
         for entry in entryModels {
             guard let id = entry.record?.localID, let parent = entry.playlist else { continue }
             if parent.kind == .playlist || parent.kind == .favorites { saved.insert(id) }
@@ -278,6 +286,7 @@ nonisolated struct LibraryTrackValue: Identifiable, Hashable, Codable, Sendable 
     let providerReferences: [CatalogTrackReference]
     var isFavorite: Bool
     var isInLibrary: Bool
+    var isExplicitlySaved: Bool = false
 
     init(_ record: LocalTrackRecord, knownMembership: (favorite: Bool, saved: Bool)? = nil) {
         localID = record.localID; matchKey = record.matchKey; title = record.title
@@ -288,7 +297,8 @@ nonisolated struct LibraryTrackValue: Identifiable, Hashable, Codable, Sendable 
         artworkURL = record.artworkURL; albumID = record.album.flatMap { $0.isDeleted ? nil : $0.localID }; artistIDs = record.artists.filter { !$0.isDeleted }.map(\.localID)
         providerReferences = record.providerReferences
         isFavorite = knownMembership?.favorite ?? record.entries.contains { !$0.isDeleted && $0.playlist?.isDeleted == false && $0.playlist?.kind == .favorites && $0.playlist?.ownership == .local }
-        isInLibrary = knownMembership?.saved ?? record.entries.contains { !$0.isDeleted && $0.playlist?.isDeleted == false && ($0.playlist?.kind == .playlist || $0.playlist?.kind == .favorites) }
+        isExplicitlySaved = record.isExplicitlySaved
+        isInLibrary = record.isExplicitlySaved || (knownMembership?.saved ?? record.entries.contains { !$0.isDeleted && $0.playlist?.isDeleted == false && ($0.playlist?.kind == .playlist || $0.playlist?.kind == .favorites) })
     }
 
     func catalogSnapshot(reference: CatalogTrackReference? = nil,
@@ -496,6 +506,12 @@ nonisolated struct LibraryEntryValue: Identifiable, Hashable, Codable, Sendable 
     let remoteEntryID: String?
     let recentPlayCount: Int
 
+    /// A read-only browse reference for a directly saved recording, not a playlist entry.
+    init(savedTrack: LibraryTrackValue) {
+        localID = savedTrack.localID; playlistID = nil; recordingID = savedTrack.localID
+        providerReference = savedTrack.providerReferences.first; position = 0; addedAt = savedTrack.addedAt
+        lastPlayedAt = nil; remoteEntryID = nil; recentPlayCount = 0
+    }
     init(_ entry: PlaylistEntry) {
         localID = entry.localID; playlistID = entry.playlist?.localID
         recordingID = (entry.record ?? entry.track?.identityRecord).flatMap { $0.isDeleted ? nil : $0.localID }
@@ -678,7 +694,7 @@ nonisolated extension LibraryReadSnapshot {
                 guard affectedTrackIDs.contains(original.localID) else { return original }
                 var value = replacements[original.localID] ?? original
                 value.isFavorite = favorite.contains(value.localID)
-                value.isInLibrary = saved.contains(value.localID)
+                value.isInLibrary = value.isExplicitlySaved || saved.contains(value.localID)
                 return value
             }
             let trackByID = Dictionary(tracks.map { ($0.localID, $0) }, uniquingKeysWith: { _, last in last })

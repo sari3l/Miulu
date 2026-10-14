@@ -5,7 +5,12 @@ enum AppTheme: String, CaseIterable, Identifiable, Sendable {
     case nativeAdaptive = "nativeAdaptive"
 
     static let storageKey = "elk.theme.selection.v1"
-    private static let nativeAccent: Color = .pink
+    private static let nativeAccent = Color(
+        .sRGB,
+        red: 250.0 / 255.0,
+        green: 35.0 / 255.0,
+        blue: 59.0 / 255.0
+    )
 
     var id: String { rawValue }
 
@@ -23,7 +28,7 @@ enum AppTheme: String, CaseIterable, Identifiable, Sendable {
         case .northern:
             "深色炭黑背景，搭配雪白、冰灰与钢蓝。"
         case .nativeAdaptive:
-            "跟随系统明暗，使用 Miulu 原有的红色强调色。"
+            "跟随系统明暗，搭配明亮的音乐红。"
         }
     }
 
@@ -45,20 +50,10 @@ enum AppTheme: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    func accentText(in colorScheme: ColorScheme) -> Color {
-        switch self {
-        case .northern:
-            return Palette.ice
-        case .nativeAdaptive:
-            if colorScheme == .light {
-                return Color(
-                    red: 216.0 / 255.0,
-                    green: 27.0 / 255.0,
-                    blue: 96.0 / 255.0
-                )
-            }
-            return Self.nativeAccent
-        }
+    func accentText(in _: ColorScheme) -> Color {
+        // Text, symbols and the system tab bar share the same accent. A separate
+        // light-appearance override made the native theme look dark and purple.
+        accentForeground
     }
 
     var background: Color {

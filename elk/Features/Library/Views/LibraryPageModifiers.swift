@@ -56,6 +56,19 @@ private struct LibraryPlaylistLoadingModifier: ViewModifier {
                     }
                 }
             }
+#if os(iOS)
+            // Library work belongs to the content. An automatic
+            // toolbar item joins the account buttons' shared glass background.
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if isLoading || errorMessage != nil {
+                    loadingStatus
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(.bar)
+                }
+            }
+#else
             .toolbar {
                 ToolbarItem(placement: .automatic) {
                     if isLoading {
@@ -66,5 +79,35 @@ private struct LibraryPlaylistLoadingModifier: ViewModifier {
                     }
                 }
             }
+#endif
     }
+
+#if os(iOS)
+    private var loadingStatus: some View {
+        HStack(spacing: 8) {
+            if isLoading {
+                ProgressView()
+                    .controlSize(.small)
+                    .tint(.secondary)
+                    .accessibilityHidden(true)
+                Text("正在更新资料库…")
+            } else if let errorMessage {
+                Image(systemName: "exclamationmark.circle")
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("资料库更新失败")
+                    Text(errorMessage)
+                        .font(.caption)
+                        .lineLimit(2)
+                }
+                Spacer(minLength: 8)
+                Button("重试") { revision += 1 }
+                    .foregroundStyle(.tint)
+                    .accessibilityLabel("重试载入歌单")
+            }
+        }
+        .font(.footnote)
+        .foregroundStyle(.secondary)
+    }
+#endif
 }

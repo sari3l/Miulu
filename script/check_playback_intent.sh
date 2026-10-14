@@ -41,15 +41,18 @@ xcrun swiftc "${baseline_sources[@]}" -Onone -g -parse-as-library -swift-version
     "$project_root/elk/Playback/PlaybackEngine.swift" \
     "$project_root/elk/Playback/AVPlayerPlaybackEngine.swift" \
     "$project_root/elk/Playback/PlaybackDispatcher.swift" \
+    "$project_root/elk/Playback/PlaybackAudition.swift" \
     "$project_root/elk/Playback/MusicKitPlaybackEngine.swift" \
     "$project_root/elk/Services/AppleMusic/AppleMusicAccessError.swift" \
     "$project_root/elk/Playback/UnlockFailurePlaybackPolicy.swift" \
     "$project_root/elk/Playback/LocalAutoplayRanking.swift" \
     "$project_root/elk/Lyrics/LyricsModels.swift" \
+    "$project_root/elk/Sharing/LyricsShareSelection.swift" \
     "${PLAYBACK_CONTROLLER_SOURCE:-$project_root/elk/Playback/PlayerController.swift}" \
     "$project_root/elk/Services/MusicExperimentStore.swift" \
     "$project_root/script/check_playback_intent.swift" \
     "$project_root/script/check_playback_modes.swift" \
     "$project_root/script/check_playback_failure.swift" \
+    "$project_root/script/check_playback_audition.swift" \
     "$project_root/script/check_native_playback.swift" -o "$probe_dir/probe"
 "$probe_dir/probe" "$@"

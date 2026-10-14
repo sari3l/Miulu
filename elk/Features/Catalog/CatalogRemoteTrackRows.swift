@@ -201,7 +201,7 @@ struct CatalogAlbumTrackRow: View {
         .onDisappear {
             hoverState.clearHovered(hoverID)
         }
-        .unhighlightedContextMenu { contextMenu }
+        .musicTrackContextMenu(CatalogSearchImporter.transientTrack(from: track), play: togglePlayback)
         .alert("操作失败", isPresented: $isShowingError) {
             Button("好", role: .cancel) {}
         } message: {
@@ -224,24 +224,8 @@ struct CatalogAlbumTrackRow: View {
     }
 
     private var actionsMenuButton: some View {
-        Menu {
-            contextMenu
-        } label: {
-            Image(systemName: "ellipsis")
-                .font(.body.weight(.semibold))
-                .foregroundStyle(isCurrent ? Color.white : Color.primary)
-                .frame(
-                    width: PlaylistTrackColumnMetrics.actionsWidth,
-                    height: 28
-                )
-                .contentShape(Rectangle())
-        }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .help("更多歌曲操作")
-        .accessibilityLabel("更多歌曲操作")
-        .accessibilityValue(track.title)
+        MusicTrackMenu(track: CatalogSearchImporter.transientTrack(from: track), play: togglePlayback)
+            .accessibilityValue(track.title)
     }
 
     @ViewBuilder

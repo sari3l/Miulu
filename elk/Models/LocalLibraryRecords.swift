@@ -13,6 +13,7 @@ nonisolated final class LocalTrackRecord {
     var genreName: String = ""
     var addedAt: Date = Date.distantPast
     var playCount: Int = 0
+    var isExplicitlySaved: Bool = false
     var metadataSourceRaw: String?
     var localStreamURL: String?
     var embeddedLyrics: String = ""
@@ -109,7 +110,7 @@ nonisolated enum LibraryIdentityKey {
 
 extension LocalTrackRecord {
     var isInLibrary: Bool {
-        entries.contains { $0.playlist?.kind == .playlist || $0.playlist?.kind == .favorites }
+        isExplicitlySaved || entries.contains { $0.playlist?.kind == .playlist || $0.playlist?.kind == .favorites }
     }
     var providerReferences: [CatalogTrackReference] {
         let values = providerReferencesData.flatMap { try? JSONDecoder().decode([CatalogTrackReference].self, from: $0) } ?? []

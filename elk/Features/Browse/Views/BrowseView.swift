@@ -4,8 +4,14 @@ struct BrowseView: View {
     @Environment(MusicDiscoveryStore.self) private var discovery
     var body: some View {
         ScrollView {
-            PublicMusicDiscoveryView()
-                .padding(.bottom, 20)
+            VStack(alignment: .leading, spacing: 24) {
+#if os(iOS)
+                MobileMusicPageHeader(title: "新发现")
+                    .padding(.horizontal, 20)
+#endif
+                PublicMusicDiscoveryView()
+            }
+            .padding(.bottom, 20)
         }
         .refreshable {
             await withTaskGroup(of: Void.self) { group in

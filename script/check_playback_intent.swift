@@ -26,7 +26,7 @@ nonisolated struct MusicCatalogService: Sendable {
         registry = MusicSourceRegistry(services: Dictionary(uniqueKeysWithValues:
             sources.map { source in
                 (source, source == .appleMusic
-                    ? FixtureNativePlaybackSource() as any MusicCatalogSourceService
+                    ? FixtureNativePlaybackSource(preview: stream) as any MusicCatalogSourceService
                     : FixturePlaybackSource(source: source) as any MusicCatalogSourceService)
             }), isSourceEnabled: isSourceEnabled)
         self.stream = stream
@@ -43,8 +43,10 @@ nonisolated struct FixturePlaybackSource: MusicCatalogSourceService, MusicOffici
 }
 nonisolated struct FixtureNativePlaybackSource: MusicCatalogSourceService, MusicNativePlaybackService {
     let source = CatalogSource.appleMusic
+    let preview: @Sendable (CatalogPlaybackRequest) async throws -> URL
     func search(_ query: String, page: Int, limit: Int) async throws -> [MusicTrackSnapshot] { [] }
     func nativePlaybackID(for request: CatalogPlaybackRequest) async throws -> String { request.playbackID }
+    func previewURL(for request: CatalogPlaybackRequest) async throws -> URL { try await preview(request) }
 }
 @MainActor enum PlayerFixturePersistence {
     static func write<Value: Sendable>(in context: ModelContext,
@@ -224,6 +226,30 @@ nonisolated enum ProbeFailure: Error { case failed(String) }
             await Task.yield()
         }
     }
+    static func menuQueueActions() async throws {
+        let f = try IntentFixture()
+        let original = f.player.currentTrack?.localID
+        let newTrack = CatalogSearchImporter.transientTrack(from: IntentFixture.snapshot("E"))
+        f.player.enqueue([f.tracks[2], newTrack, newTrack], next: true, context: f.context)
+        check(f.player.queue.map(\.providerID) == ["A", "D", "E", "C"], "batch play-next preserves order and deduplicates upcoming items")
+        f.player.enqueue([f.tracks[2]], next: false, context: f.context)
+        check(f.player.queue.map(\.providerID) == ["A", "E", "C", "D"], "play-later moves an existing queued track to the end")
+        check(f.player.currentTrack?.localID == original && f.player.queueIndex == 0, "queue menu edits preserve the active track and index")
+        let duplicate = CatalogSearchImporter.transientTrack(from: IntentFixture.snapshot("E"))
+        f.player.enqueue([duplicate], next: false, context: f.context)
+        check(f.player.queue.filter { $0.providerID == "E" }.count == 1, "different transient objects for the same recording do not duplicate the queue")
+
+        let a = f.tracks[0], c = f.tracks[1], d = f.tracks[2]
+        f.player.play(a, in: [a, c, c, d], context: f.context)
+        f.player.playFromCurrentQueue(c, at: 2, context: f.context)
+        check(f.player.queueIndex == 2 && f.player.upcoming.map(\.providerID) == ["D"], "selecting a repeated queue row plays that occurrence")
+        f.player.play(a, in: [a, c, c, d], context: f.context)
+        f.player.removeFromQueue(c, at: 2)
+        check(f.player.queue.map(\.providerID) == ["A", "C", "D"], "removing a repeated queue row preserves the other occurrence")
+        f.player.play(c, in: [a, c, c, d], startingAt: 2, context: f.context)
+        check(f.player.queue.map(\.providerID) == ["C", "D"], "playlist playback starts at the selected occurrence")
+    }
+
     static func explicitActions() async throws {
         let actions: [(String, (IntentFixture) -> Void)] = [
             ("direct play", { $0.player.play($0.tracks[2], context: $0.context, originTitle: "latest") }),
@@ -644,6 +670,7 @@ nonisolated enum ProbeFailure: Error { case failed(String) }
         check(!staleAutoplay.player.isLoadingAutoplay, "seed change cannot leave autoplay loading after owner exits")
         check(staleAutoplay.player.autoplayQueue.first?.providerID == "seed-C-recommendation",
               "new seed receives current recommendations")
+        try await menuQueueActions()
         try await explicitActions()
         try await upstreamIntentAndOwnership()
         try await autoplayOwnership()
@@ -653,6 +680,7 @@ nonisolated enum ProbeFailure: Error { case failed(String) }
         try await terminalPlaybackFailures()
         try await playbackModesAndTransitions()
         try await nativePlaybackDispatch()
+        try await playbackAuditions()
         if failures > 0 { log("FAILED \(failures) playback-intent regressions"); exit(1) }
         log("PASS playback-intent scenarios")
 #endif

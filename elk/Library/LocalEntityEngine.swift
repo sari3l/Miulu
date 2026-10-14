@@ -438,6 +438,7 @@ nonisolated final class LocalEntityEngine {
         if tracksChanges { retainForTransaction([other] + other.entries.map { $0 as any PersistentModel }) }
         try recordAlias(.track, from: other.localID, to: record.localID, in: context)
         record.playCount += other.playCount
+        record.isExplicitlySaved = record.isExplicitlySaved || other.isExplicitlySaved
         for entry in other.entries { entry.record = record }
         for variant in other.variants { variant.localRecord = record }
         if record.title.isEmpty || priority(other.metadataSourceRaw) > priority(record.metadataSourceRaw) {

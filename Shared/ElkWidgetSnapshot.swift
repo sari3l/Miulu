@@ -98,7 +98,7 @@ nonisolated enum ElkWidgetRoute: Equatable, Sendable {
 
     init?(url: URL) {
         guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
-              parts.scheme?.lowercased() == "elk", parts.host?.lowercased() == "widget",
+              parts.scheme?.lowercased() == "miulu", parts.host?.lowercased() == "widget",
               parts.user == nil, parts.password == nil, parts.port == nil,
               parts.fragment == nil else { return nil }
         let query = parts.queryItems ?? []
@@ -114,7 +114,7 @@ nonisolated enum ElkWidgetRoute: Equatable, Sendable {
 
     var url: URL {
         var parts = URLComponents()
-        parts.scheme = "elk"
+        parts.scheme = "miulu"
         parts.host = "widget"
         switch self {
         case .open(let page):

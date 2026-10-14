@@ -23,6 +23,10 @@ nonisolated struct ArtworkImageRequest: Hashable, Sendable {
         if let request = PyncmdArtworkRequest(reference: reference) {
             normalizedReference = request.reference
             sourceLimit = request.size
+        } else if reference.hasPrefix("playlist-artwork:"),
+                  let id = UUID(uuidString: String(reference.dropFirst("playlist-artwork:".count))) {
+            normalizedReference = "playlist-artwork:" + id.uuidString
+            sourceLimit = 1_200
         } else {
             guard let components = URLComponents(string: reference),
                   components.scheme?.lowercased() == "https",

@@ -299,6 +299,7 @@ nonisolated final class Track {
     }
 
     var sourceIdentity: String { "\(sourceRaw):\(playbackID)" }
+    var libraryIdentity: String { displayValue?.localID.uuidString ?? identityRecord?.localID.uuidString ?? sourceIdentity }
 
     /// Presentation can use another endpoint's metadata without changing the
     /// original provider payload or the playback route.
@@ -525,6 +526,8 @@ nonisolated final class PlaylistEntry {
     var providerReferenceData: Data?
     /// Aggregated listens for a recently played recording. Zero migrates legacy history.
     var recentPlayCount: Int = 0
+    /// Explicit "add again" entries survive routine local playlist deduplication.
+    var isIntentionalDuplicate: Bool = false
     @Attribute(.unique) var localID: UUID
     var position: Int
     var addedAt: Date

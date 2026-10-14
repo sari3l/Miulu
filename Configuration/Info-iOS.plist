@@ -2,6 +2,18 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+    <key>NSUserActivityTypes</key>
+    <array>
+        <string>INPlayMediaIntent</string>
+    </array>
+    <key>INIntentsSupported</key>
+    <array>
+        <string>INPlayMediaIntent</string>
+    </array>
+    <key>INSupportedMediaCategories</key>
+    <array>
+        <string>INMediaCategoryMusic</string>
+    </array>
     <key>NSAppleMusicUsageDescription</key>
     <string>用于搜索 Apple Music 曲库，并在 Miulu 中播放你选择的音乐。</string>
 	<key>CFBundleDisplayName</key>
@@ -11,7 +23,7 @@
     <key>NSSupportsLiveActivities</key><true/>
     <key>CFBundleURLTypes</key><array><dict>
         <key>CFBundleURLName</key><string>app.eonsen.elk</string>
-        <key>CFBundleURLSchemes</key><array><string>elk</string></array>
+        <key>CFBundleURLSchemes</key><array><string>miulu</string></array>
     </dict></array>
     <key>NSAppTransportSecurity</key>
     <dict>

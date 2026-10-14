@@ -5,12 +5,18 @@ struct LibraryHomeView: View {
     @Environment(\.modelContext) private var context
     @State private var searchText = ""
     @State private var presentation = LibraryHomePresentation()
+    @State private var isCreatingPlaylist = false
 #if !os(macOS) && !os(iOS)
     @State private var isShowingAccounts = false
 #endif
 
     var body: some View {
         List {
+#if os(iOS)
+            MobileMusicPageHeader(title: "资料库", onCreatePlaylist: { isCreatingPlaylist = true })
+                .listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 12, trailing: 20))
+                .listRowSeparator(.hidden)
+#endif
             Section {
                 NavigationLink(value: Route.libraryPlaylists) {
                     LibraryLinkRow(title: "播放列表", systemImage: "music.note.list")
@@ -52,6 +58,9 @@ struct LibraryHomeView: View {
             }
         }
         .navigationTitle("资料库")
+#if os(iOS)
+        .sheet(isPresented: $isCreatingPlaylist) { CreateLocalPlaylistSheet() }
+#endif
         .task(id: presentation.request(query: searchText, context: context)) {
             await presentation.load(in: context, query: searchText)
         }

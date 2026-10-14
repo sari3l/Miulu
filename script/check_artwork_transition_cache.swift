@@ -10,6 +10,7 @@ struct ArtworkTransitionCacheProbe {
         let pipeline = ArtworkImagePipeline.shared
         pipeline.clear()
         let data = imageData()
+        await verifyLocalPlaylistArtwork(data: data, pipeline: pipeline)
         await verifyCardDecodeSizes(data: data, pipeline: pipeline)
         await verifyAppleMusicBorders(pipeline: pipeline)
         let thumbnail = request("https://example.com/cover.jpg", size: 40)
@@ -48,6 +49,24 @@ struct ArtworkTransitionCacheProbe {
         precondition(pipeline.cachedPreviewImage(for: internalSmall) == nil,
                      "Clearing the cache must also clear transition previews")
         print("PASS: thumbnail-to-hero continuity, exact-size upgrade, source isolation, bounded-cache reuse and clear")
+    }
+
+    private static func verifyLocalPlaylistArtwork(data: Data, pipeline: ArtworkImagePipeline) async {
+        do {
+            let store = LocalPlaylistArtworkStore.shared
+            let prepared = try await store.prepare(data)
+            let reference = try await store.save(prepared)
+            let bytes = try await LocalPlaylistArtworkStore().data(for: reference)
+            precondition(bytes == prepared, "Custom covers remain readable by a fresh store instance")
+            let cover = ArtworkImageRequest(reference: reference, targetSize: 900, displayScale: 3)!
+            let image = await pipeline.image(data: bytes, for: cover)!
+            precondition(image.width <= 1200 && image.height <= 1200, "Selected images are downsampled before persistence")
+            precondition(ArtworkImageRequest(reference: "playlist-artwork:../../invalid", targetSize: 100, displayScale: 2) == nil)
+            await store.remove(reference)
+            do { _ = try await store.data(for: reference); preconditionFailure("Cover should be removed") } catch { }
+            do { _ = try await store.prepare(Data("invalid image".utf8)); preconditionFailure("Invalid data should be rejected") } catch { }
+            print("PASS: custom playlist artwork persists, decodes through shared pipeline, downsamples and rejects invalid images")
+        } catch { preconditionFailure("Custom artwork failed: \(error)") }
     }
 
     private static func verifyAppleMusicBorders(pipeline: ArtworkImagePipeline) async {

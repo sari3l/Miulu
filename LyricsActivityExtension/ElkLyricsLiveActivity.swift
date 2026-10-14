@@ -12,7 +12,7 @@ struct ElkLyricsLiveActivity: Widget {
                 .padding(18)
                 .activityBackgroundTint(.black.opacity(0.86))
                 .activitySystemActionForegroundColor(.white)
-                .widgetURL(URL(string: "elk://now-playing"))
+                .widgetURL(URL(string: "miulu://now-playing"))
         } dynamicIsland: { context in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
@@ -48,7 +48,7 @@ struct ElkLyricsLiveActivity: Widget {
                     .accessibilityLabel("Miulu 歌词")
             }
             .keylineTint(.mint)
-            .widgetURL(URL(string: "elk://now-playing"))
+            .widgetURL(URL(string: "miulu://now-playing"))
         }
     }
 

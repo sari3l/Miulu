@@ -39,6 +39,10 @@ struct PlaylistDetailView: View {
     @State private var detailHeaderHeight: CGFloat = 0
     @State private var presentation = PlaylistTrackPresentation()
     @State private var deletionTask: Task<Void, Never>?
+#if os(iOS)
+    @State private var musicSession: PlaylistAddSession?
+    @State private var isAddingMusic = false
+#endif
 
     init(
         localID: UUID,
@@ -62,9 +66,11 @@ struct PlaylistDetailView: View {
 #if os(iOS)
             let rowLayout: PlaylistTrackLayout? = nil
             let rowPresentation = TrackRowPresentation.compact
+            let showsEmptyOverlay = !playlist.canAddTracks
 #else
             let rowLayout: PlaylistTrackLayout? = layout
             let rowPresentation = TrackRowPresentation.standard
+            let showsEmptyOverlay = true
 #endif
             List {
                 PlaylistDetailHeader(
@@ -130,6 +136,22 @@ struct PlaylistDetailView: View {
                         .listRowSeparator(.hidden)
                 }
 
+#if os(iOS)
+                if playlist.kind != .recentlyPlayed {
+                    PlaylistAddMusicRow(isEnabled: playlist.canAddTracks) {
+                        if musicSession?.playlist.localID != playlist.localID {
+                            musicSession = PlaylistAddSession(playlist: playlist)
+                        }
+                        isAddingMusic = true
+                    }
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.visible)
+                    .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] + PlaylistTrackColumnMetrics.separatorLeadingInset }
+                    .alignmentGuide(.listRowSeparatorTrailing) { $0[.trailing] - PlaylistTrackColumnMetrics.separatorTrailingInset }
+                }
+#endif
+
                 if !tracks.isEmpty {
                     TrackCollectionSummary(
                         trackCount: tracks.count,
@@ -139,6 +161,17 @@ struct PlaylistDetailView: View {
                     .listRowSeparator(.hidden)
                     .listRowBackground(Color.clear)
                 }
+
+#if os(iOS)
+                if playlist.canAddTracks, let musicSession {
+                    PlaylistSuggestionsView(session: musicSession)
+                        .id(playlist.localID)
+                        .padding(.horizontal, 20).padding(.vertical, 12)
+                        .listRowInsets(EdgeInsets())
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
+                }
+#endif
 
                 RelatedArtistsSection(
                     artists: isPreparing ? [] : presentation.relatedArtists
@@ -150,7 +183,7 @@ struct PlaylistDetailView: View {
             .listStyle(.plain)
             .contentMargins(.horizontal, 0, for: .scrollContent)
             .overlay {
-                if tracks.isEmpty, !isRefreshing, !isPreparing {
+                if tracks.isEmpty, !isRefreshing, !isPreparing, showsEmptyOverlay {
                     CenteredContentState(topInset: detailHeaderHeight) {
                         ContentUnavailableView {
                             Label("播放列表为空", systemImage: "music.note.list")
@@ -173,25 +206,46 @@ struct PlaylistDetailView: View {
                 }
             }
             .collectionDetailNavigationTitle(playlist.name)
+#if os(iOS)
+            .sheet(isPresented: $isAddingMusic) {
+                if let musicSession { PlaylistAddMusicSheet(session: musicSession) }
+            }
+            .onChange(of: musicSession?.errorMessage) { _, message in
+                guard !isAddingMusic, let message else { return }
+                alertTitle = "无法更新歌单"
+                errorMessage = message
+                isShowingError = true
+                musicSession?.errorMessage = nil
+            }
+#endif
             .librarySearch($playlistSearchText, prompt: "在播放列表中查找")
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
-                    LibraryFilterSortMenu(allTitle: "所有歌曲", favoritesOnly: $favoritesOnly,
-                                          field: $sortField, direction: $sortDirection) {
-                        Divider()
-                        actionsMenu(playlist: playlist, tracks: visibleTracks, hasAnyTracks: !tracks.isEmpty)
+                    MusicCollectionMenu(title: playlist.name, tracks: tracks, playlist: playlist, isReady: !isPreparing && !isRefreshing) {
+                        playlistMenuItems(playlist)
                     }
                 }
             }
             .task(id: sourceKey) { await presentation.load(playlistID: playlist.localID, context: modelContext) }
             .task(id: orderRequest) { await presentation.order(orderRequest) }
             .task(id: playlist.localID) {
+#if os(iOS)
+                if musicSession?.playlist.localID != playlist.localID {
+                    musicSession = PlaylistAddSession(playlist: playlist)
+                }
+#endif
                 guard playlist.ownership == .account,
                       playlist.lastSyncedAt == nil
                 else { return }
                 await refreshAccountPlaylist(playlist, forceRefresh: false)
             }
             .onDisappear {
+#if os(iOS)
+                if !isAddingMusic {
+                    musicSession?.cancel()
+                    player.stopAudition()
+                }
+#endif
                 // Deleting this playlist also removes this List. Let its own
                 // completed delete deliver the navigation callback.
                 if playlists.contains(where: { $0.localID == localID }) { deletionTask?.cancel() }
@@ -242,71 +296,30 @@ struct PlaylistDetailView: View {
         }
     }
 
-    private func actionsMenu(
-        playlist: LibraryPlaylistValue,
-        tracks: [Track],
-        hasAnyTracks: Bool
-    ) -> some View {
-        Menu {
-            if canEditMetadata(playlist) {
-                Button("编辑…", systemImage: "pencil") {
-                    editingPlaylist = playlist
-                }
-                Divider()
-            }
-
-            Button("下载", systemImage: "arrow.down") {
-                presentDownloadNotice()
-            }
-            .disabled(!hasAnyTracks)
-
-            Divider()
-
-            Button("播放", systemImage: "play.fill") {
-                play(tracks, from: playlist)
-            }
-            .disabled(tracks.isEmpty)
-
-            Button("随机播放", systemImage: "shuffle") {
-                play(tracks.shuffled(), from: playlist)
-            }
-            .disabled(tracks.isEmpty)
-
-            Button("插播", systemImage: "text.line.first.and.arrowtriangle.forward") {
-                playNext(tracks, from: playlist)
-            }
-            .disabled(tracks.isEmpty)
-
-            Divider()
-
-            Button(
-                playlist.isFavorite ? "取消喜爱" : "喜爱",
-                systemImage: playlist.isFavorite ? "star.slash" : "star"
-            ) {
-                toggleFavorite(playlist)
-            }
-
-            if playlist.ownership == .account {
-                Divider()
-                Button("刷新播放列表", systemImage: "arrow.clockwise") {
-                    refresh(playlist)
-                }
-                .disabled(isRefreshing)
-            }
-
-            if canDeletePlaylist(playlist) {
-                Divider()
-                Button("删除播放列表", systemImage: "trash", role: .destructive) {
-                    deletePlaylist(playlist)
-                }
-            }
-        } label: {
-            Label("播放列表操作", systemImage: "ellipsis")
+    private func playlistMenuItems(_ playlist: LibraryPlaylistValue) -> [MusicMenuItem] {
+        var items: [MusicMenuItem] = []
+        if canEditMetadata(playlist) {
+            items.append(.button("编辑", "pencil") { editingPlaylist = playlist })
         }
-        .tint(.primary)
-        .menuIndicator(.hidden)
-        .help("更多播放列表操作")
-        .accessibilityLabel("播放列表操作")
+        items.append(.submenu("筛选", "line.3.horizontal.decrease", [
+            .button("所有歌曲", favoritesOnly ? "" : "checkmark") { favoritesOnly = false },
+            .button("仅收藏", favoritesOnly ? "checkmark" : "") { favoritesOnly = true }
+        ]))
+        items.append(.submenu("排序方式", "arrow.up.arrow.down", [
+            .group("field", PlaylistTrackSortField.allCases.map { field in
+                .button(field.title, sortField == field ? "checkmark" : "") { sortField = field }
+            }),
+            .group("direction", LibrarySortDirection.allCases.map { direction in
+                .button(direction.title, sortDirection == direction ? "checkmark" : "") { sortDirection = direction }
+            })
+        ]))
+        if playlist.ownership == .account {
+            items.append(.button("刷新播放列表", "arrow.clockwise", disabled: isRefreshing) { refresh(playlist) })
+        }
+        if canDeletePlaylist(playlist) {
+            items.append(.button("删除播放列表", "trash", destructive: true) { deletePlaylist(playlist) })
+        }
+        return items
     }
 
     private func canEditMetadata(_ playlist: LibraryPlaylistValue) -> Bool {
@@ -350,12 +363,6 @@ struct PlaylistDetailView: View {
                 present(error, title: "无法删除播放列表")
             }
         }
-    }
-
-    private func presentDownloadNotice() {
-        alertTitle = "下载播放列表"
-        errorMessage = "离线歌曲缓存尚未接入；当前不会伪装成已经下载。"
-        isShowingError = true
     }
 
     private func refresh(_ playlist: LibraryPlaylistValue) {

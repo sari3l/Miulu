@@ -108,7 +108,7 @@ struct RemoteTrackRow: View {
         .contentShape(Rectangle())
         .onHover { isHovering = $0 }
         .onDisappear { isHovering = false }
-        .unhighlightedContextMenu { contextMenu }
+        .musicTrackContextMenu(CatalogSearchImporter.transientTrack(from: result), play: togglePlayback)
         .alert("操作失败", isPresented: $isShowingError) {
             Button("好", role: .cancel) {}
         } message: {
@@ -162,54 +162,13 @@ struct RemoteTrackRow: View {
     }
 #endif
 
-    @ViewBuilder
     private var actionsMenuButton: some View {
-#if os(iOS)
-        IOSPlayerMenuButton(symbol: "ellipsis", accessibilityTitle: "更多歌曲操作") {
-            makeActionsMenu()
-        }
-        .frame(width: actionTargetSize, height: actionTargetSize)
-        .accessibilityValue(result.title)
-#else
-        Menu {
-            contextMenu
-        } label: {
-            Image(systemName: "ellipsis")
-                .font(.body.weight(.semibold))
-                .foregroundStyle(.primary)
-                .frame(width: actionTargetSize, height: actionTargetSize)
-                .contentShape(Rectangle())
-        }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .focused($isActionsFocused)
-        .opacity(showsControls ? 1 : 0)
-        .allowsHitTesting(showsControls)
-        .animation(
-            showsControls ? .easeInOut(duration: 0.14) : nil,
-            value: showsControls
-        )
-        .help("更多歌曲操作")
-        .accessibilityLabel("更多歌曲操作")
-        .accessibilityValue(result.title)
-#endif
+        MusicTrackMenu(track: CatalogSearchImporter.transientTrack(from: result), play: togglePlayback)
+            .focused($isActionsFocused)
+            .opacity(showsControls ? 1 : 0)
+            .allowsHitTesting(showsControls)
+            .accessibilityValue(result.title)
     }
-
-#if os(iOS)
-    private func makeActionsMenu() -> UIMenu {
-        let playing = isCurrent && player.isPlaying
-        let favorite = metadata.isFavorite(.track(result))
-        let destinationActions = PlaylistDestinationMenuContent.uiElements(destinations: addDestinations,
-            onCreate: createPlaylist, onAdd: add)
-        return UIMenu(children: [
-            UIAction(title: playing ? "暂停" : "播放", image: UIImage(systemName: playing ? "pause.fill" : "play.fill")) { _ in togglePlayback() },
-            UIAction(title: "下一首播放", image: UIImage(systemName: "text.line.first.and.arrowtriangle.forward")) { _ in playNext() },
-            UIAction(title: favorite ? "取消喜欢" : "喜欢", image: UIImage(systemName: favorite ? "star.slash" : "star")) { _ in toggleFavorite() },
-            UIMenu(title: "添加到", image: UIImage(systemName: "text.badge.plus"), children: destinationActions),
-        ])
-    }
-#endif
 
     private var actionTargetSize: CGFloat {
 #if os(iOS)
@@ -220,18 +179,7 @@ struct RemoteTrackRow: View {
     }
 
     private var addMenuButton: some View {
-        Menu {
-            addDestinationMenuContent
-        } label: {
-            Image(systemName: "plus")
-                .font(.body.weight(.medium))
-                .foregroundStyle(.primary)
-                .frame(width: 28, height: 28)
-                .contentShape(Rectangle())
-        }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
+        MusicPlaylistAddButton(track: CatalogSearchImporter.transientTrack(from: result))
         .focused($isAddFocused)
         .opacity(showsControls ? 1 : 0)
         .allowsHitTesting(showsControls)

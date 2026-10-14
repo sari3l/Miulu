@@ -22,6 +22,7 @@ struct IOSNowPlayingView: View {
     @Environment(\.miniPlayerPlayPauseSourceID) private var playPauseSourceID
     @Environment(\.miniPlayerNextSourceID) private var nextSourceID
     @State private var chrome = IOSPlaybackChromeState()
+    @Namespace private var headerNamespace
 
     private var panel: PlayerInspector? { player.nowPlayingPanel }
     private var panelAnimation: Animation? {
@@ -48,6 +49,7 @@ struct IOSNowPlayingView: View {
         .foregroundStyle(.white)
         .tint(.white)
         .environment(\.colorScheme, .dark)
+        .musicPlaylistAdditionFeedback(bottomInset: contentInsets.bottom + 90)
         .onChange(of: canAutoHide, initial: true) { _, enabled in
             chrome.setAutoHideEnabled(enabled)
         }
@@ -335,14 +337,13 @@ struct IOSNowPlayingView: View {
                 .accessibilityHidden(panel != .lyrics)
             }
             VStack(alignment: .leading, spacing: 3) {
-                FavoriteTrackTitle(
-                    title: MusicDisplayText.simplified(player.currentTrack?.name ?? "未在播放"),
-                    isFavorite: player.currentTrack?.isFavorite == true,
-                    lineLimit: 2
-                )
+                Text(MusicDisplayText.simplified(player.currentTrack?.name ?? "未在播放"))
+                    .lineLimit(2)
                     .font(showsArtwork || panel != nil ? .headline : .title2.bold())
+                    .matchedGeometryEffect(id: "title", in: headerNamespace, properties: .position, anchor: .leading)
                 Text(MusicDisplayText.simplified(player.currentTrack?.artistName ?? "选择一首歌曲开始聆听"))
                     .font(.body)
+                    .matchedGeometryEffect(id: "subtitle", in: headerNamespace, properties: .position, anchor: .leading)
                     .foregroundStyle(.white.opacity(0.65))
                     .lineLimit(2)
             }
@@ -354,7 +355,12 @@ struct IOSNowPlayingView: View {
                 }
             }
             if let track = player.currentTrack {
-                CurrentTrackActionsMenu(track: track, onPresentationChange: menuChanged)
+                HStack(spacing: 2) {
+                    TrackFavoriteButton(track: track)
+                        .matchedGeometryEffect(id: "favorite", in: headerNamespace, properties: .position)
+                    CurrentTrackActionsMenu(track: track, onNavigate: onNavigate, onPresentationChange: menuChanged)
+                        .matchedGeometryEffect(id: "actions", in: headerNamespace, properties: .position)
+                }
             }
         }
     }
@@ -407,8 +413,11 @@ struct IOSNowPlayingView: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .disabled(selection == .lyrics && !player.canShowNowPlayingLyrics)
+        .opacity(selection == .lyrics && !player.canShowNowPlayingLyrics ? 0.3 : 1)
         .accessibilityLabel(panel == selection ? (selection == .queue ? "隐藏播放队列" : "显示专辑封面") : "显示\(title)")
-        .accessibilityValue(panel == selection ? "已选择" : "未选择")
+        .accessibilityValue(selection == .lyrics && !player.canShowNowPlayingLyrics
+            ? "暂无可用歌词" : panel == selection ? "已选择" : "未选择")
     }
 
     private func editingChanged(_ editing: Bool) {

@@ -1200,6 +1200,7 @@ nonisolated final class PlaylistWorkerGate: @unchecked Sendable {
             return
         }
         if CommandLine.arguments.contains("--local-create") {
+            try await scenario("menuLibraryAndEditing") { try await menuLibraryAndEditing() }
             try await scenario("localPlaylistCreation") { try await localPlaylistCreation() }
             try await scenario("multiplePlaylistMembership") { try await multiplePlaylistMembership() }
             try await scenario("destinationMembership") { try await destinationMembership() }

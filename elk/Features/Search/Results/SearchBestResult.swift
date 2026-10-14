@@ -64,6 +64,16 @@ struct BestSearchResultCard: View {
     @FocusState private var focusedControl: FocusedControl?
 
     var body: some View {
+        Group {
+            if case .track(let track) = item {
+                card.musicTrackContextMenu(CatalogSearchImporter.transientTrack(from: track), play: playbackAction)
+            } else {
+                card.unhighlightedContextMenu { menuActions }
+            }
+        }
+    }
+
+    private var card: some View {
         ZStack(alignment: .bottomTrailing) {
             label
                 .accessibilityHidden(true)
@@ -87,7 +97,6 @@ struct BestSearchResultCard: View {
         .frame(maxWidth: .infinity, minHeight: size.height, maxHeight: size.height)
         .contentShape(.rect(cornerRadius: 10))
         .onHover { isHovering = $0 }
-        .unhighlightedContextMenu { menuActions }
         .buttonStyle(.plain)
         .alert("操作失败", isPresented: $isShowingError) {
             Button("好", role: .cancel) {}
@@ -238,6 +247,10 @@ struct BestSearchResultCard: View {
     }
 
     private var actionsMenuButton: some View {
+        Group {
+            if case .track(let track) = item {
+                MusicTrackMenu(track: CatalogSearchImporter.transientTrack(from: track), play: playbackAction)
+            } else {
         Menu {
             menuActions
         } label: {
@@ -251,9 +264,11 @@ struct BestSearchResultCard: View {
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .fixedSize()
+            }
+        }
         .focused($focusedControl, equals: .actions)
-        .opacity(showsControls ? 1 : 0)
-        .allowsHitTesting(showsControls)
+        .opacity(showsActions ? 1 : 0)
+        .allowsHitTesting(showsActions)
         .animation(.easeInOut(duration: 0.14), value: showsControls)
         .help("更多\(title)操作")
         .accessibilityLabel("更多操作")
@@ -330,6 +345,14 @@ struct BestSearchResultCard: View {
 
     private var showsControls: Bool {
         isHovering || focusedControl != nil
+    }
+
+    private var showsActions: Bool {
+#if os(iOS)
+        true
+#else
+        showsControls
+#endif
     }
 
     private var isCurrent: Bool {

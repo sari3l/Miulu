@@ -32,6 +32,9 @@ struct HomeView: View {
             LazyVStack(alignment: .leading, spacing: 30) {
 #if os(macOS)
                 HomeHeader()
+#elseif os(iOS)
+                MobileMusicPageHeader(title: "主页")
+                    .padding(.horizontal, 20)
 #elseif !os(iOS)
                 Text(greeting)
                     .font(.largeTitle.weight(.bold))
@@ -39,32 +42,36 @@ struct HomeView: View {
                     .padding(.top, 8)
 #endif
 
-                if let picks = editorial.sections.first {
-                    HomeEditorialSectionView(section: picks, retry: retryEditorial)
-                }
-                HomeRecentlyPlayedContainer()
-                HomeListeningSection()
-                featuredSection
-
-                if let scene = editorial.sections.dropFirst().first {
-                    HomeEditorialSectionView(section: scene, retry: retryEditorial)
-                }
-
-                if !homePlaylists.isEmpty {
-                    Shelf(title: "你的歌单", items: homePlaylists) { playlist in
-                        LibraryPlayablePlaylistCard(playlist: playlist)
+                if showsDiscoveryUnavailable {
+                    discoveryUnavailableContent
+                } else {
+                    if let picks = editorial.sections.first {
+                        HomeEditorialSectionView(section: picks, retry: retryEditorial)
                     }
-                }
-                HomeArtistSections(content: artistContent) {
-                    Task { await loadArtistContent(forceRefresh: true) }
-                }
-                ForEach(editorial.sections.dropFirst(2)) { section in
-                    HomeEditorialSectionView(section: section, retry: retryEditorial)
-                }
+                    HomeRecentlyPlayedContainer()
+                    HomeListeningSection()
+                    featuredSection
+
+                    if let scene = editorial.sections.dropFirst().first {
+                        HomeEditorialSectionView(section: scene, retry: retryEditorial)
+                    }
+
+                    if !homePlaylists.isEmpty {
+                        Shelf(title: "你的歌单", items: homePlaylists) { playlist in
+                            LibraryPlayablePlaylistCard(playlist: playlist)
+                        }
+                    }
+                    HomeArtistSections(content: artistContent) {
+                        Task { await loadArtistContent(forceRefresh: true) }
+                    }
+                    ForEach(editorial.sections.dropFirst(2)) { section in
+                        HomeEditorialSectionView(section: section, retry: retryEditorial)
+                    }
 #if os(macOS)
-                PublicMusicDiscoveryView(sections: [.newReleases, .newAlbums])
-                HomeAlbumsSection(albums: newestAlbums, playAlbum: play)
+                    PublicMusicDiscoveryView(sections: [.newReleases, .newAlbums])
+                    HomeAlbumsSection(albums: newestAlbums, playAlbum: play)
 #endif
+                }
             }
             .padding(.bottom, 20)
         }
@@ -83,28 +90,6 @@ struct HomeView: View {
             async let publicContent: Void = editorial.load(using: discovery, forceRefresh: true)
             async let personalContent: Void = loadArtistContent(forceRefresh: true)
             _ = await (publicContent, personalContent)
-        }
-        .accessibilityHidden(showsDiscoveryUnavailable)
-        .overlay {
-            if showsDiscoveryUnavailable {
-                VStack(spacing: 16) {
-                    Image("ELKSymbol")
-                        .resizable().scaledToFit()
-                        .frame(width: 80, height: 80)
-                        .accessibilityHidden(true)
-                    Text("暂时没有可浏览的音乐").font(.title3.bold())
-                    Text("请稍后重试，也可以前往搜索发现音乐。")
-                        .font(.subheadline).foregroundStyle(.secondary)
-                    Button("重新加载") {
-                        retryEditorial()
-                    }
-                    .buttonStyle(.bordered)
-                }
-                .multilineTextAlignment(.center)
-                .padding(32)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(.background)
-            }
         }
 #if DEBUG
         .task {
@@ -138,6 +123,23 @@ struct HomeView: View {
 #else
         .navigationTitle("主页")
 #endif
+    }
+
+    private var discoveryUnavailableContent: some View {
+        VStack(spacing: 16) {
+            Image("ELKSymbol")
+                .resizable().scaledToFit()
+                .frame(width: 80, height: 80)
+                .accessibilityHidden(true)
+            Text("暂时没有可浏览的音乐").font(.title3.bold())
+            Text("请稍后重试，也可以前往搜索发现音乐。")
+                .font(.subheadline).foregroundStyle(.secondary)
+            Button("重新加载", action: retryEditorial)
+                .buttonStyle(.bordered)
+        }
+        .multilineTextAlignment(.center)
+        .padding(32)
+        .frame(maxWidth: .infinity, minHeight: 360)
     }
 
     private var showsDiscoveryUnavailable: Bool {
@@ -200,7 +202,7 @@ struct HomeView: View {
         }
             .sorted { lhs, rhs in
                 if lhs.isFavorite != rhs.isFavorite { return lhs.isFavorite }
-                return (lhs.lastSyncedAt ?? lhs.createdAt) > (rhs.lastSyncedAt ?? rhs.createdAt)
+                return HomeDiscoveryComposer.playlistCreationOrder(lhs, rhs)
             }
     }
 

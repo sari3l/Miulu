@@ -441,6 +441,13 @@ nonisolated protocol MusicOfficialPlaybackService: Sendable {
 nonisolated protocol MusicNativePlaybackService: Sendable {
     var source: CatalogSource { get }
     func nativePlaybackID(for request: CatalogPlaybackRequest) async throws -> String
+    func previewURL(for request: CatalogPlaybackRequest) async throws -> URL
+}
+
+extension MusicNativePlaybackService {
+    nonisolated func previewURL(for request: CatalogPlaybackRequest) async throws -> URL {
+        throw MusicServiceError.streamUnavailable
+    }
 }
 
 /// Official lyric capability. CatalogService owns the fallback policy so

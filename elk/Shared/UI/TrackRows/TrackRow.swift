@@ -72,7 +72,7 @@ struct TrackRow: View {
             else { hoverState.clearHovered(hoverID) }
         }
         .onDisappear { hoverState.clearHovered(hoverID) }
-        .unhighlightedContextMenu { contextMenu }
+        .musicTrackContextMenu(track, playlist: currentPlaylist, entry: playlistEntry, play: togglePlayback)
         .alert("操作失败", isPresented: $isShowingError) {
             Button("好", role: .cancel) {}
         } message: { Text(errorMessage) }
@@ -144,48 +144,15 @@ struct TrackRow: View {
     }
 
     private var actionsMenuButton: some View {
-        Menu {
-            contextMenu
-        } label: {
-            Image(systemName: "ellipsis")
-                .font(.body.weight(.semibold))
-                .foregroundStyle(
-                    playlistLayout != nil && isCurrent ? Color.white : Color.primary
-                )
-                .frame(
-                    width: PlaylistTrackColumnMetrics.actionsWidth,
-                    height: 28
-                )
-                .contentShape(Rectangle())
-        }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .focused($isActionsFocused)
-        .opacity(showsActionsMenu ? 1 : 0)
-        .allowsHitTesting(showsActionsMenu)
-        .animation(
-            showsActionsMenu ? .easeInOut(duration: 0.14) : nil,
-            value: showsActionsMenu
-        )
-        .help("更多歌曲操作")
-        .accessibilityLabel("更多歌曲操作")
-        .accessibilityValue(track.name)
+        MusicTrackMenu(track: track, playlist: currentPlaylist, entry: playlistEntry, play: togglePlayback)
+            .focused($isActionsFocused)
+            .opacity(showsActionsMenu ? 1 : 0)
+            .allowsHitTesting(showsActionsMenu)
+            .accessibilityValue(track.name)
     }
 
     private var addMenuButton: some View {
-        Menu {
-            addDestinationMenuContent
-        } label: {
-            Image(systemName: "plus")
-                .font(.body.weight(.medium))
-                .foregroundStyle(.primary)
-                .frame(width: 28, height: 28)
-                .contentShape(Rectangle())
-        }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
+        MusicPlaylistAddButton(track: track)
         .focused($isAddFocused)
         .opacity(showsCompactControls ? 1 : 0)
         .allowsHitTesting(showsCompactControls)
@@ -343,6 +310,7 @@ struct TrackRow: View {
         player.play(
             track,
             in: playbackQueue,
+            startingAt: playlistEntry == nil ? nil : index.map { $0 - 1 },
             context: modelContext,
             originPlaylist: currentPlaylist,
             originAlbum: currentAlbum,

@@ -9,6 +9,7 @@ xcrun swiftc -parse-as-library \
     "$probe_dir/ArtworkRequest.swift" \
     "$project_root/elk/Services/Artwork/ArtworkRequestGate.swift" \
     "$project_root/elk/Services/Artwork/ArtworkImagePipeline.swift" \
+    "$project_root/elk/Services/Artwork/LocalPlaylistArtworkStore.swift" \
     "$project_root/script/check_artwork_transition_cache.swift" \
     -o "$probe_dir/probe"
 "$probe_dir/probe"
