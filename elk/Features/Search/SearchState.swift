@@ -1,6 +1,12 @@
 import Foundation
 import Observation
 
+enum MusicSearchScope: String, CaseIterable, Identifiable {
+    case channels = "渠道"
+    case library = "资料库"
+    var id: Self { self }
+}
+
 private struct CatalogPageRequest: Hashable, Sendable {
     let route: CatalogQueryRoute
     let number: Int
@@ -16,6 +22,7 @@ nonisolated struct SearchSuggestionLoadRequest: Hashable, Sendable {
 @Observable
 @MainActor
 final class SearchState {
+    var scope = MusicSearchScope.channels
     var text = "" {
         didSet {
             if Self.normalized(text).isEmpty, !submittedQuery.isEmpty {
@@ -203,7 +210,7 @@ final class SearchState {
     var request: SearchRequest {
         SearchRequest(
             query: submittedQuery,
-            sources: activeSources
+            sources: scope == .channels ? activeSources : []
         )
     }
 
@@ -215,7 +222,7 @@ final class SearchState {
         SearchSuggestionLoadRequest(
             query: inputQuery,
             source: activeSource,
-            isActive: hasPendingQuery
+            isActive: scope == .channels && hasPendingQuery
         )
     }
 

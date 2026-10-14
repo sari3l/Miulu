@@ -26,9 +26,13 @@ final class SystemMediaControls {
     // Center and Dynamic Island. Its lifetime must match the audio player.
     private let session: MPNowPlayingSession
     private var isActivatingSession = false
+#if ELK_SYSTEM_MEDIA_TEST
+    private let mediaSuggestions = SystemMediaSuggestions(donateInteraction: { _ in })
 #else
-    private let nowPlayingInfoCenter: MPNowPlayingInfoCenter
+    private let mediaSuggestions = SystemMediaSuggestions()
 #endif
+#endif
+    private let nowPlayingInfoCenter: MPNowPlayingInfoCenter
     private var commandTargets: [(command: MPRemoteCommand, target: Any)] = []
     private var libraryObserver: NSObjectProtocol?
     private var savedTrackState: SavedTrackState?
@@ -42,7 +46,11 @@ final class SystemMediaControls {
         let session = MPNowPlayingSession(players: player.routePlayers)
         self.session = session
         urlCommandCenter = session.remoteCommandCenter
-        session.automaticallyPublishesNowPlayingInfo = true
+        // Automix owns two players, including an empty/prewarming standby.
+        // Publish the controller's selected item explicitly so the standby
+        // cannot replace the Lock Screen's metadata or paused timeline.
+        session.automaticallyPublishesNowPlayingInfo = false
+        nowPlayingInfoCenter = session.nowPlayingInfoCenter
 #else
         urlCommandCenter = .shared()
         nowPlayingInfoCenter = .default()
@@ -74,8 +82,9 @@ final class SystemMediaControls {
             setTransportCommandsEnabled(false)
 #if os(iOS)
             player?.routePlayer.currentItem?.nowPlayingInfo = nil
-#else
+#endif
             nowPlayingInfoCenter.nowPlayingInfo = nil
+#if os(macOS)
             nowPlayingInfoCenter.playbackState = .stopped
 #endif
             return
@@ -101,7 +110,13 @@ final class SystemMediaControls {
 #if os(iOS)
         // MusicKit publishes its own media session. Its transport commands still
         // route through Elk so Next can cross into another provider.
-        if player.activeEngineKind == .appleMusic { return }
+        if player.activeEngineKind == .appleMusic {
+            if player.isPlaybackActive {
+                mediaSuggestions.donate(track: track, artwork: artworkLoader.artwork(for: track.coverURL))
+            }
+            nowPlayingInfoCenter.nowPlayingInfo = nil
+            return
+        }
         // Audio-session activation is deliberately deferred until playback.
         // Promote after the engine starts, when the session becomes eligible.
         if player.isPlaybackActive, !session.isActive, !isActivatingSession {
@@ -114,20 +129,34 @@ final class SystemMediaControls {
         }
         // A track can change while its old item is still attached. Never label
         // the outgoing audio with the next song's title or cover.
-        guard let item = player.routePlayer.currentItem,
-              item.nowPlayingInfo?[MPNowPlayingInfoPropertyExternalContentIdentifier] as? String
+        guard let item = player.routePlayer.currentItem else {
+            nowPlayingInfoCenter.nowPlayingInfo = nil
+            return
+        }
+        guard item.nowPlayingInfo?[MPNowPlayingInfoPropertyExternalContentIdentifier] as? String
                 == track.localID.uuidString else { return }
-        item.nowPlayingInfo = metadata(for: track)
-#else
+#endif
         var info = metadata(for: track)
-        info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = player.currentTime
+        info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = player.currentTime.isFinite ? max(0, player.currentTime) : 0.0
         info[MPNowPlayingInfoPropertyPlaybackRate] = player.isPlaybackActive ? 1.0 : 0.0
         info[MPNowPlayingInfoPropertyDefaultPlaybackRate] = 1.0
-        if player.duration > 0 { info[MPMediaItemPropertyPlaybackDuration] = player.duration }
+        if player.duration.isFinite, player.duration > 0 {
+            info[MPMediaItemPropertyPlaybackDuration] = player.duration
+        }
         nowPlayingInfoCenter.nowPlayingInfo = info
+#if os(iOS)
+        if player.isPlaybackActive {
+            mediaSuggestions.donate(track: track, artwork: info[MPMediaItemPropertyArtwork] as? MPMediaItemArtwork)
+        }
+#endif
+#if os(macOS)
         nowPlayingInfoCenter.playbackState = player.isPlaying ? .playing : .paused
 #endif
     }
+
+#if ELK_SYSTEM_MEDIA_TEST
+    var publishedInfoForTesting: [String: Any]? { nowPlayingInfoCenter.nowPlayingInfo }
+#endif
 
     private func refreshAfterLibrarySave() {
         let state = player?.currentTrack.map(SavedTrackState.init)
@@ -153,8 +182,8 @@ final class SystemMediaControls {
         }
     }
 
-    /// Populate before AVPlayer sees the item so automatic publication never
-    /// exposes an unlabelled stream during a track or quality change.
+    /// Bind an item to its track before attachment. refresh() uses this identity
+    /// to avoid relabelling outgoing audio during a track or quality change.
     func prepare(_ item: AVPlayerItem, for track: Track) {
 #if os(iOS)
         item.nowPlayingInfo = metadata(for: track)

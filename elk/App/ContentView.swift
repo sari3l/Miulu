@@ -59,6 +59,7 @@ struct ContentView: View {
         }
         .environment(trackRowHoverState)
         .environment(radioContent)
+        .musicPlaylistAdditionFeedback()
         .task {
             do {
 #if os(iOS)
@@ -87,6 +88,22 @@ struct ContentView: View {
         } message: {
             Text(collectionErrorMessage)
         }
+        .onReceive(NotificationCenter.default.publisher(for: .musicNavigate)) { notification in
+            guard let request = notification.object as? MusicNavigationRequest else { return }
+            player.showNowPlaying = false
+#if os(iOS)
+            navigateFromPlayer(to: request.route)
+#else
+            macPath.append(request.route)
+#endif
+        }
+        .onOpenURL { url in openSharedContent(url) }
+        .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { activity in
+            if let url = activity.webpageURL { openSharedContent(url) }
+        }
+        .task(id: startupURL) {
+            if let startupURL { openSharedContent(startupURL) }
+        }
         .onChange(of: search.text) { _, newValue in
             if !newValue.isEmpty {
 #if os(iOS)
@@ -113,9 +130,33 @@ struct ContentView: View {
 #endif
     }
 
+    private func openSharedContent(_ url: URL) {
+        guard let link = MusicContentLink(url: url) else { return }
+        if link.playsOnOpen, let track = link.sharedTrack {
+#if os(iOS)
+            invalidateWidgetNavigation()
+#endif
+            player.playCatalog(track, in: [track], context: modelContext) {
+                player.nowPlayingPanel = nil
+                player.presentNowPlaying()
+            }
+            return
+        }
+        player.showNowPlaying = false
+#if os(iOS)
+        invalidateWidgetNavigation()
+        tab = .home
+        homePath = [link.route]
+#else
+        selection = .home
+        macPath = [link.route]
+#endif
+    }
+
 #if os(iOS)
     private func handleSystemURL(_ url: URL) {
-        if url.scheme == "elk", url.host == "now-playing" {
+        if MusicContentLink(url: url) != nil { return }
+        if url.scheme == "miulu", url.host == "now-playing" {
             invalidateWidgetNavigation()
             if player.currentTrack != nil { player.presentNowPlaying() }
             return
@@ -347,7 +388,7 @@ struct ContentView: View {
             Tab("主页", systemImage: "house.fill", value: AppTab.home) {
                 NavigationStack(path: navigationPath($homePath)) {
                     HomeView()
-                        .mobileMusicToolbar()
+                        .mobileMusicPage()
                         .withMusicDestinations()
                 }
                 .environment(\.recordsCatalogSearchHistory, false)
@@ -355,28 +396,28 @@ struct ContentView: View {
             Tab("新发现", systemImage: "square.grid.2x2.fill", value: AppTab.browse) {
                 NavigationStack(path: navigationPath($browsePath)) {
                     BrowseView()
-                        .mobileMusicToolbar()
+                        .mobileMusicPage()
                         .withMusicDestinations()
                 }
             }
             Tab("电台", systemImage: "dot.radiowaves.left.and.right", value: AppTab.radio) {
                 NavigationStack(path: navigationPath($radioPath)) {
                     RadioView()
-                        .mobileMusicToolbar()
+                        .mobileMusicPage()
                         .withMusicDestinations()
                 }
             }
             Tab("资料库", systemImage: "play.square.stack.fill", value: AppTab.library) {
                 NavigationStack(path: navigationPath($libraryPath)) {
                     LibraryHomeView()
-                        .mobileMusicToolbar()
+                        .mobileMusicPage()
                         .withMusicDestinations()
                 }
             }
             Tab("搜索", systemImage: "magnifyingglass", value: AppTab.search, role: .search) {
                 NavigationStack(path: navigationPath($searchPath)) {
                     SearchView()
-                        .mobileMusicToolbar()
+                        .mobileMusicPage(showsSearch: true)
                         .withMusicDestinations()
                 }
             }

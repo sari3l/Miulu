@@ -11,32 +11,22 @@ struct SearchView: View {
         @Bindable var search = search
 
         Group {
-            if let source = search.activeSource {
-                if search.submittedQuery.isEmpty {
-                    SearchLandingView(source: search.browseSource)
-                } else {
-                    ScrollView {
-                        SearchResultsContent(
-                            query: search.submittedQuery,
-                            source: source,
-                            remoteResults: search.remoteResults,
-                            isLoading: search.isLoading
-                        )
+#if os(iOS)
+            if search.scope == .library {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 20) {
+                        MobileMusicPageHeader(title: "搜索")
+                        LibraryMusicSearchContent(query: search.inputQuery)
                     }
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 20)
                 }
             } else {
-                CenteredContentState {
-                    ContentUnavailableView {
-                        Label("请选择搜索来源", systemImage: "music.note.list")
-                    } description: {
-                        Text("开启音乐来源后开始搜索。")
-                    } actions: {
-                        Button("开启所有音源") {
-                            search.enabledSources = Set(search.availableSources)
-                        }
-                    }
-                }
+                channelContent
             }
+#else
+            channelContent
+#endif
         }
         .catalogLibraryMetadata()
         .navigationTitle("搜索")
@@ -46,7 +36,20 @@ struct SearchView: View {
 #else
 #if os(iOS)
         .searchable(text: $search.text, placement: .navigationBarDrawer(displayMode: .always), prompt: "歌曲、艺人、歌词")
+        .safeAreaInset(edge: .top, spacing: 0) {
+            Picker("搜索范围", selection: $search.scope) {
+                ForEach(MusicSearchScope.allCases) { scope in Text(scope.rawValue).tag(scope) }
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal, 20)
+            .padding(.vertical, 8)
+            .background(.bar)
+            .accessibilityIdentifier("search-scope")
+        }
         .searchFocused($isSearchFocused)
+        .onChange(of: search.scope) {
+            if search.scope == .channels, !search.inputQuery.isEmpty { search.submitSearch() }
+        }
         .scrollDismissesKeyboard(.interactively)
 #else
         .searchable(text: $search.text, prompt: "歌曲、艺人、歌词")
@@ -89,6 +92,49 @@ struct SearchView: View {
         }
     }
 
+    private var channelContent: some View {
+        Group {
+            if let source = search.activeSource {
+                if search.submittedQuery.isEmpty {
+                    SearchLandingView(source: search.browseSource)
+                } else {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 24) {
+#if os(iOS)
+                            MobileMusicPageHeader(title: "搜索")
+                                .padding(.horizontal, 20)
+#endif
+                            SearchResultsContent(
+                                query: search.submittedQuery,
+                                source: source,
+                                remoteResults: search.remoteResults,
+                                isLoading: search.isLoading
+                            )
+                        }
+                    }
+                }
+            } else {
+                VStack(spacing: 24) {
+#if os(iOS)
+                    MobileMusicPageHeader(title: "搜索")
+                        .padding(.horizontal, 20)
+#endif
+                    CenteredContentState {
+                        ContentUnavailableView {
+                            Label("请选择搜索来源", systemImage: "music.note.list")
+                        } description: {
+                            Text("开启音乐来源后开始搜索。")
+                        } actions: {
+                            Button("开启所有音源") {
+                                search.enabledSources = Set(search.availableSources)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private func submitSearch(_ query: String? = nil) {
         search.submitSearch(query)
 #if os(iOS)
@@ -97,7 +143,8 @@ struct SearchView: View {
     }
 
     private var displayedSuggestions: [MusicSearchSuggestion] {
-        SearchSuggestionPresentation.make(
+        guard search.scope == .channels else { return [] }
+        return SearchSuggestionPresentation.make(
             query: search.inputQuery,
             source: search.activeSource,
             providerSuggestions: search.suggestions

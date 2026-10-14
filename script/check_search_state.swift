@@ -105,6 +105,16 @@ nonisolated struct MusicCatalogService: Sendable {
         precondition(state.activeRecentQueries == ["query 7", "query 6", "query 5", "query 4", "query 3"])
         state.submitSearch("query 5")
         precondition(state.activeRecentQueries == ["query 5", "query 7", "query 6", "query 4", "query 3"])
+        state.scope = .library
+        state.submitSearch("library-only-query")
+        await state.refreshRemoteResults()
+        precondition(state.remoteResults.isEmpty && state.request.sources.isEmpty, "Library scope does not issue provider searches")
+        let localSearchCalls = await calls.count("library-only-query", source: .qq)
+        precondition(localSearchCalls == 0)
+        state.text = "local typing"
+        precondition(!state.suggestionLoadRequest.isActive, "Library scope does not request provider suggestions")
+        state.scope = .channels
+        state.submitSearch("query 5")
         let artist = MusicArtistSnapshot(source: .qq, providerID: "jay", name: "周杰倫")
         state.recordRecentResult(.artist(artist))
         precondition(state.recentResult(for: "query 5")?.id == BestSearchResult.artist(artist).id)

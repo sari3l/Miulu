@@ -41,6 +41,7 @@ enum AppTab: Hashable {
 
 enum Route: Hashable {
     indirect case artwork(Route, sourceID: UUID)
+    case sharedTrack(MusicTrackSnapshot)
     case album(UUID)
     case playlist(UUID)
     case artist(UUID)
@@ -110,6 +111,8 @@ extension View {
                 switch route.destination {
                 case .artwork:
                     EmptyView()
+                case .sharedTrack(let track):
+                    SharedTrackDetailView(track: track)
                 case .album(let localID):
                     AlbumDetailView(localID: localID)
                 case .playlist(let localID):
@@ -154,6 +157,10 @@ extension View {
                     HomeEditorialCollectionView(title: title, playlists: playlists)
                 }
             }
+#if os(iOS)
+            .toolbar(.visible, for: .navigationBar)
+            .toolbar(removing: nil)
+#endif
             .modifier(PlaybackBarContentInset())
             .musicArtworkZoom(sourceID: route.artworkSourceID)
         }

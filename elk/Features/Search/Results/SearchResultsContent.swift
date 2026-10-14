@@ -318,8 +318,14 @@ struct SearchResultsContent: View {
     }
 
     private var matchingPlaylists: [LibraryPlaylistValue] {
+#if os(iOS)
+        // The iOS library scope has its own results; channel search must not
+        // silently mix in local playlist matches.
+        return []
+#else
         guard renderedRequest?.query == query else { return [] }
         return playlists.filter { matchingPlaylistIDs.contains($0.localID) }
+#endif
     }
 
     private var visibleArtistCount: Int {

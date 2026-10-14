@@ -2,9 +2,11 @@ import SwiftUI
 
 extension View {
     @ViewBuilder
-    func mobileMusicToolbar() -> some View {
+    func mobileMusicPage(showsSearch: Bool = false) -> some View {
 #if os(iOS)
-        modifier(MobileMusicToolbarModifier())
+        toolbar(showsSearch ? .visible : .hidden, for: .navigationBar)
+            .toolbarTitleDisplayMode(.inline)
+            .toolbar(removing: showsSearch ? .title : nil)
 #else
         self
 #endif
@@ -26,26 +28,45 @@ private enum MobileMusicAccountDestination: Identifiable {
     }
 }
 
-private struct MobileMusicToolbarModifier: ViewModifier {
+/// Lives inside the page's scroll content so the title and accounts leave
+/// together, without changing navigation-bar geometry during a scroll.
+struct MobileMusicPageHeader: View {
+    let title: String
+    var onCreatePlaylist: (() -> Void)? = nil
     @State private var destination: MobileMusicAccountDestination?
     @State private var pendingDestination: MobileMusicAccountDestination?
 
-    func body(content: Content) -> some View {
-        content
-            .toolbarTitleDisplayMode(.inlineLarge)
-            .toolbar {
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    accountButton(source: .qq)
-                    accountButton(source: .netease)
-                }
+    var body: some View {
+        HStack(alignment: .center, spacing: 16) {
+            Text(title)
+                .font(.largeTitle.bold())
+                .accessibilityAddTraits(.isHeader)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if let onCreatePlaylist {
+                Button("新建播放列表", systemImage: "plus", action: onCreatePlaylist)
+                    .labelStyle(.iconOnly)
+                    .font(.system(size: 20, weight: .regular))
+                    .frame(width: 44, height: 44)
+                    .buttonStyle(.plain)
+                    .glassEffect(.regular.interactive(), in: .circle)
+                    .accessibilityIdentifier("library-create-playlist")
             }
-            .musicAccountPresentation(item: $destination) { destination in
-                switch destination {
-                case .login(let source): MusicLoginSheet(source: source)
-                case .profile(let source): MusicAccountDetailSheet(source: source)
-                case .settings: MobileSettingsView()
-                }
+            HStack(spacing: 8) {
+                accountButton(source: .qq)
+                accountButton(source: .netease)
             }
+            .buttonStyle(.plain)
+            .padding(.horizontal, 4)
+            .glassEffect(.regular, in: .capsule)
+        }
+        .padding(.vertical, 8)
+        .musicAccountPresentation(item: $destination) { destination in
+            switch destination {
+            case .login(let source): MusicLoginSheet(source: source)
+            case .profile(let source): MusicAccountDetailSheet(source: source)
+            case .settings: MobileSettingsView()
+            }
+        }
     }
 
     private func accountButton(source: CatalogSource) -> some View {
@@ -76,7 +97,8 @@ private struct MobileMusicAccountButton: View {
         } label: {
             MusicSourceLogo(source: source, isLoggedIn: isLoggedIn)
                 .frame(width: 23, height: 23)
-                .frame(minWidth: 32, minHeight: 32)
+                .frame(width: 44, height: 44)
+                .contentShape(.rect)
         }
         .popover(isPresented: $isShowingAccounts, arrowEdge: .top) {
             MobileMusicAccountsPopover { destination in

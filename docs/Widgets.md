@@ -46,8 +46,8 @@ ElkWidgetPublisher.shared.publishLyrics(
 
 ## 点击行为与冷启动
 
-- 背景/标题：`elk://widget/open?page=home|recent|lyrics`，只打开对应页面。
-- 标记「播放」的入口：`elk://widget/play?item=<opaqueID>`，才显式解析并播放快照中的条目。
+- 背景/标题：`miulu://widget/open?page=home|recent|lyrics`，只打开对应页面。
+- 标记「播放」的入口：`miulu://widget/play?item=<opaqueID>`，才显式解析并播放快照中的条目。
 - `ElkWidgetRoute(url:)` 严格验证 scheme、host、路径和唯一参数。音乐地址不能直接由外部 URL 注入。
 - 主应用先完成资料库初始化，再调用 `tracksForPlayback(itemID:library:catalog:registry:in:)`，拿到队列后显式 `player.play`。目录条目失效或解析失败应显示错误，不能切换成另一首歌。
 - 直接启动应用或只打开小组件页面不恢复 currentTrack，不触发播放。历史保留在「最近播放」小组件/资料库中，不等于播放器启动状态。

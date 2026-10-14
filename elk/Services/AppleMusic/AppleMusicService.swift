@@ -60,6 +60,24 @@ nonisolated struct AppleMusicService: MusicCategorizedSearchSourceService, Music
         return request.playbackID
     }
 
+    /// Preview assets keep ApplicationMusicPlayer's current song and position intact.
+    func previewURL(for request: CatalogPlaybackRequest) async throws -> URL {
+        let id = try await nativePlaybackID(for: request)
+        let song: MusicKit.Song?
+        if id.hasPrefix("library:") {
+            var query = MusicLibraryRequest<MusicKit.Song>()
+            query.filter(matching: \.id, equalTo: MusicItemID(String(id.dropFirst("library:".count))))
+            query.limit = 1
+            song = try await query.response().items.first
+        } else {
+            let query = MusicCatalogResourceRequest<MusicKit.Song>(matching: \.id, equalTo: MusicItemID(id))
+            song = try await query.response().items.first
+        }
+        try Task.checkCancellation()
+        guard let url = song?.previewAssets?.first?.url else { throw AppleMusicAccessError.songUnavailable }
+        return url
+    }
+
     func search(_ query: String, page: Int, limit: Int) async throws -> [MusicTrackSnapshot] {
         try await categorizedSearch(query, page: page, limit: limit).tracks
     }

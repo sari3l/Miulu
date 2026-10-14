@@ -148,7 +148,8 @@ struct CatalogAlbumDetailView: View {
 #endif
                 ToolbarSpacer(.flexible, placement: .primaryAction)
                 ToolbarItem(placement: .primaryAction) {
-                    CatalogFavoriteButton(target: .album(album), tracks: tracks)
+                    MusicCollectionMenu(title: album.title, tracks: tracks.map(CatalogSearchImporter.transientTrack), album: album,
+                                        isReady: hasLoadedInitialPage && !hasMore && !isLoading && errorMessage == nil)
                 }
             }
         .task(id: album.id) {

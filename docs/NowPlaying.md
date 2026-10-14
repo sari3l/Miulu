@@ -1,6 +1,12 @@
 # iOS 系统播放与实时歌词
 
-系统播放和自定义歌词活动独立工作。系统播放使用绑定 AVPlayer 的 MPNowPlayingSession，向系统提供歌名、艺人、封面、进度、播放状态，以及播放/暂停、上一首/下一首、拖动进度和收藏命令。音频会话仅在用户明确发起播放后激活，启动应用不抢占其他应用音频。
+系统播放和自定义歌词活动独立工作。系统播放使用绑定 AVPlayer 的 MPNowPlayingSession，由应用向该会话的 nowPlayingInfoCenter 显式提供当前歌曲的歌名、艺人、封面、进度、时长和速率，以及播放/暂停、上一首/下一首、拖动进度和收藏命令。关闭双 AVPlayer 的自动发布，避免空闲或预热中的备用播放器覆盖系统信息；暂停保留歌曲与封面并将速率设为零，切换到 MusicKit 或清空播放时清理 URL 播放会话的信息。音频会话仅在用户明确发起播放后激活，启动应用不抢占其他应用音频。
+
+2026-10-13：iOS 播放页仅在当前歌曲已有可用的逐句或纯文本歌词时允许进入歌词面板。加载中、无歌词和加载失败时，歌词按钮置灰并禁用，显示原有封面页；切歌不会沿用上一首歌词的可用状态。队列与其他播放控制保留原行为。
+
+Miulu 通过 `INPlayMediaIntent` 提交一个可更新的“继续播放”建议，使用本地歌曲标识和 Miulu 自身的播放入口，不使用来源音乐应用的 URL。同一歌曲的周期更新不重复提交，封面加载完成后补充一次；提交串行执行，系统服务失败后至少间隔 60 秒重试。点击建议时，当前歌曲直接恢复，冷启动复用已保存的小组件播放快照；不可用或被新操作取代的请求返回失败。主应用同时处理 intent 和 user activity 入口。系统建议的选择与排序由 iOS 管理，不能通过 Miulu 移除 QQ 音乐自己的建议，参见 [Apple 媒体建议说明](https://developer.apple.com/documentation/sirikit/improving-siri-media-interactions-and-app-selection)。
+
+本次验证：iOS / macOS Debug 编译通过；`check_system_media.sh` 覆盖系统歌曲信息、延迟封面、暂停、双播放器交接、MusicKit 切换、清空、建议去重/重试及热启动/冷启动路由；`check_playback_intent.sh`、歌词、封面和控制栏回归通过。模拟器实际播放《Journey》时保留封面页且歌词按钮禁用，截图在 `.build/lyrics-system-media-qa/no-lyrics-disabled.png`；切换到《KeKe》后正常进入逐句歌词页，截图在同目录 `lyrics-available.png`。该模拟器的 Spotlight 在提交建议时返回 `CSIndexErrorDomain -1003`（系统服务连接失败），建议卡片实际出现、真机锁屏与灵动岛展示仍需真机验证。
 
 「设置 → 实时歌词 → 锁屏与灵动岛歌词」默认关闭。开启后，前台开始播放会创建 ActivityKit 活动；正在播放的音频进入后台仍随歌词行、暂停、切歌和跳转更新。关闭设置、播放失败或下次冷启动会结束活动。用户手动移除活动后，同一首歌不会反复创建。
 

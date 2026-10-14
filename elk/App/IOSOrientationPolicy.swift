@@ -2,8 +2,15 @@
 import SwiftUI
 import UIKit
 import OSLog
+import Intents
 
 final class IOSAppDelegate: NSObject, UIApplicationDelegate {
+    private let mediaIntentHandler = SystemMediaIntentHandler()
+
+    func application(_ application: UIApplication, handlerFor intent: INIntent) -> Any? {
+        intent is INPlayMediaIntent ? mediaIntentHandler : nil
+    }
+
     // The scene-delegate replacement is iOS 27-only; iOS 26 uses this callback.
     func application(
         _ application: UIApplication,

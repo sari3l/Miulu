@@ -97,7 +97,6 @@ extension Track {
         if let record = identityRecord, !record.title.isEmpty { return record.playCount }
         return (identityRecord?.variants ?? [self]).reduce(0) { $0 + $1.playCount }
     }
-    var libraryIdentity: String { displayValue?.localID.uuidString ?? identityRecord?.localID.uuidString ?? sourceIdentity }
     @MainActor var playbackVariants: [Track] {
         if let value = displayValue {
             let snapshot = LibraryReadSnapshot(tracks: [value], albums: [album?.displayValue].compactMap { $0 },
@@ -197,6 +196,13 @@ nonisolated enum LibraryReadDerivation {
                oldPriority > priority || (oldPriority == priority &&
                 (old.addedAt < entry.addedAt || (old.addedAt == entry.addedAt && old.localID.uuidString < entry.localID.uuidString))) { continue }
             selected[id] = entry; priorities[id] = priority
+        }
+        if !favoritesOnly {
+            for track in snapshot.tracks where track.isExplicitlySaved {
+                let id = track.localID.uuidString
+                if selected[id] == nil { selected[id] = LibraryEntryValue(savedTrack: track) }
+                dates[id] = max(dates[id] ?? .distantPast, track.addedAt)
+            }
         }
         return (selected, dates)
     }

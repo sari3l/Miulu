@@ -1,6 +1,9 @@
 import SwiftUI
 import SwiftData
 import OSLog
+#if os(iOS)
+import Intents
+#endif
 
 @main
 struct ElkApp: App {
@@ -19,6 +22,9 @@ struct ElkApp: App {
     @State private var startupTask: Task<Void, Error>?
     @State private var startupRevision = UUID()
     @State private var startupURL: URL?
+#if os(iOS)
+    @State private var mediaSuggestionError = false
+#endif
     @Environment(\.scenePhase) private var scenePhase
 #if os(macOS)
     private let desktopLyricsController: DesktopLyricsPanelController
@@ -165,6 +171,26 @@ struct ElkApp: App {
             .onOpenURL { url in
                 if !isLibraryReady { startupURL = url }
             }
+            .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { activity in
+                if !isLibraryReady, let url = activity.webpageURL { startupURL = url }
+            }
+#if os(iOS)
+            .onContinueUserActivity("INPlayMediaIntent") { activity in
+                guard let intent = activity.interaction?.intent as? INPlayMediaIntent else { return }
+                SystemMediaIntentHandler().handle(intent: intent) { response in
+                    if response.code == .success {
+                        player.presentNowPlaying()
+                    } else {
+                        mediaSuggestionError = true
+                    }
+                }
+            }
+            .alert("暂时无法播放", isPresented: $mediaSuggestionError) {
+                Button("好", role: .cancel) {}
+            } message: {
+                Text("这条播放建议已不可用，请在 Miulu 中重新选择歌曲。")
+            }
+#endif
         }
         .onChange(of: scenePhase, initial: true) { updateUnlockActivity(refresh: scenePhase == .active) }
         .onChange(of: player.isPlaying) { updateUnlockActivity() }

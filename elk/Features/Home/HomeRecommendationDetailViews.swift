@@ -41,6 +41,12 @@ struct HomeRemotePlaylistDetailView: View {
             playbackOrigin: .remotePlaylist(playlist.id),
             retry: retry
         )
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                MusicCollectionMenu(title: playlist.title, tracks: tracks.map(CatalogSearchImporter.transientTrack),
+                                    remotePlaylist: playlist, isReady: phase == .loaded || phase == .empty)
+            }
+        }
         .task(id: loadRequestID) {
             await loadTracks()
         }

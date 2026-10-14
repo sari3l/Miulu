@@ -144,6 +144,8 @@ final class PlayerController {
         }
     }
     var currentTime: TimeInterval = 0
+    let audition = PlaybackAudition()
+    @ObservationIgnored private var auditionResume: (intent: PlaybackIntent, wasPlaying: Bool)?
     private var engineIsPlaying = false
     /// Playback intent also covers resolving and buffering. Decorative activity
     /// must follow the active engine's actual state, while pause remains available early.
@@ -166,11 +168,20 @@ final class PlayerController {
 #if os(iOS)
     private var isNowPlayingLyricsEnabled = true
     private var isNowPlayingQueuePresented = false
+    var canShowNowPlayingLyrics: Bool {
+        guard let currentTrack, lyricsTrackID == currentTrack.localID,
+              lyricsState == .loaded else { return false }
+        guard let document = lyricsDocument else { return false }
+        return !document.lines.isEmpty
+            || document.plainText?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+    }
     var nowPlayingPanel: PlayerInspector? {
         get {
-            isNowPlayingQueuePresented ? .queue : isNowPlayingLyricsEnabled ? .lyrics : nil
+            if isNowPlayingQueuePresented { return .queue }
+            return isNowPlayingLyricsEnabled && canShowNowPlayingLyrics ? .lyrics : nil
         }
         set {
+            guard newValue != .lyrics || canShowNowPlayingLyrics else { return }
             isNowPlayingQueuePresented = newValue == .queue
             // The queue temporarily covers the content without changing lyrics.
             if newValue != .queue {
@@ -505,6 +516,9 @@ final class PlayerController {
     }
 
     func toggleNowPlayingLyrics() {
+#if os(iOS)
+        guard canShowNowPlayingLyrics else { return }
+#endif
         nowPlayingPanel = nowPlayingPanel == .lyrics ? nil : .lyrics
     }
 
@@ -544,6 +558,7 @@ final class PlayerController {
 
     @discardableResult
     func beginPlaybackIntent() -> PlaybackIntent {
+        stopAudition(resumeOriginal: false)
         waitingForAutoplay = nil
         cancelAutomix()
         catalogQueueTask?.cancel()
@@ -558,7 +573,9 @@ final class PlayerController {
 
     private func acceptedPlaybackIntent(_ intent: PlaybackIntent?) -> PlaybackIntent? {
         guard let intent else { return beginPlaybackIntent() }
-        return isCurrentPlaybackIntent(intent) ? intent : nil
+        guard isCurrentPlaybackIntent(intent) else { return nil }
+        stopAudition(resumeOriginal: false)
+        return intent
     }
 
     func setAutoplayEnabled(
@@ -681,6 +698,7 @@ final class PlayerController {
     func play(
         _ track: Track,
         in queue: [Track] = [],
+        startingAt requestedIndex: Int? = nil,
         context: ModelContext,
         originPlaylist: LibraryPlaylistValue? = nil,
         originRemotePlaylistID: String? = nil,
@@ -734,7 +752,10 @@ final class PlayerController {
             return
         }
 
-        if let selectedIndex = queue.firstIndex(where: { $0.localID == track.localID }) {
+        let selectedIndex = requestedIndex.flatMap { index in
+            queue.indices.contains(index) && queue[index].localID == track.localID ? index : nil
+        } ?? queue.firstIndex(where: { $0.localID == track.localID })
+        if let selectedIndex {
             self.queue = Array(queue[selectedIndex...])
             queueIndex = 0
         } else {
@@ -752,10 +773,14 @@ final class PlayerController {
         refreshAutoplayQueueIfEnabled()
     }
 
-    func playFromCurrentQueue(_ track: Track, context: ModelContext) {
+    func playFromCurrentQueue(_ track: Track, at requestedIndex: Int? = nil, context: ModelContext) {
         let intent = beginPlaybackIntent()
         useModelContext(context)
-        guard let index = queue.firstIndex(where: { $0.localID == track.localID }) else {
+        let selectedIndex = requestedIndex.flatMap { index in
+            queue.indices.contains(index) && queue[index].localID == track.localID ? index : nil
+        } ?? queue.indices.dropFirst(queueIndex + 1).first(where: { queue[$0].localID == track.localID })
+            ?? queue.firstIndex(where: { $0.localID == track.localID })
+        guard let index = selectedIndex else {
             play(track, context: context, playbackIntent: intent)
             return
         }
@@ -789,8 +814,41 @@ final class PlayerController {
         priorityNextID = track.localID
     }
 
+    /// Queue edits never replace the playing item or disturb an active audition.
+    func enqueue(_ tracks: [Track], next: Bool, context: ModelContext, preferredSource: CatalogSource? = nil) {
+        let snapshot = LibraryReadStore.shared(in: context).snapshot
+        let normalized = tracks.map { track in
+            snapshot.trackIDsBySourceIdentity[track.sourceIdentity].flatMap { snapshot.displayTrack(id: $0, reference: track.providerReference) } ?? track
+        }
+        var identities = Set<String>()
+        let items = normalized.filter { identities.insert($0.libraryIdentity).inserted && $0.libraryIdentity != currentTrack?.libraryIdentity }
+        let itemIdentities = Set(items.map(\.libraryIdentity))
+        guard !items.isEmpty else { return }
+        guard let currentTrack else {
+            play(items[0], in: items, context: context, preferredSource: preferredSource)
+            return
+        }
+        useModelContext(context)
+        if !queue.indices.contains(queueIndex) || queue[queueIndex].localID != currentTrack.localID {
+            queue = [currentTrack]; queueIndex = 0
+        }
+        let prefix = Array(queue.prefix(queueIndex + 1))
+        let remaining = queue.dropFirst(queueIndex + 1).filter { !itemIdentities.contains($0.libraryIdentity) }
+        queue = next ? prefix + items + remaining : prefix + remaining + items
+        for track in items { queuePreferredSources[track.localID] = preferredSource }
+        if next { priorityNextID = items[0].localID }
+        else if let priorityNextID, items.contains(where: { $0.localID == priorityNextID }) { self.priorityNextID = nil }
+    }
+
     func removeFromQueue(_ track: Track) {
         removeFromQueue(localID: track.localID)
+    }
+
+    /// A repeated recording is a distinct row in the queue.
+    func removeFromQueue(_ track: Track, at index: Int) {
+        guard index > queueIndex, queue.indices.contains(index), queue[index].localID == track.localID else { return }
+        queue.remove(at: index)
+        if upcoming.isEmpty { queueOrigin = nil }
     }
 
     func removeFromQueue(localID: UUID) {
@@ -912,6 +970,7 @@ final class PlayerController {
     }
 
     func pause() {
+        stopAudition(resumeOriginal: false)
 #if os(iOS)
         interruptionResumeGeneration = nil
 #endif
@@ -920,6 +979,64 @@ final class PlayerController {
         cancelAutomix()
         playback.pause()
         isPlaying = false
+    }
+
+    func toggleAudition(_ track: Track, onError: ((String) -> Void)? = nil) {
+        if audition.track?.sourceIdentity == track.sourceIdentity {
+            stopAudition()
+            return
+        }
+        if auditionResume == nil {
+            let wasPlaying = isPlaying
+            pause()
+            auditionResume = (playbackIntent, wasPlaying)
+        }
+        audition.start(track, volume: volume, resolve: { [weak self] in
+            guard let self else { throw CancellationError() }
+            return try await self.resolveAuditionURL(for: track)
+        }, completion: { [weak self] error in
+            self?.stopAudition()
+            if let error { onError?(error) }
+        })
+    }
+
+    func stopAudition(resumeOriginal: Bool = true) {
+        guard let saved = auditionResume else { return }
+        auditionResume = nil
+        audition.stop()
+        guard resumeOriginal, saved.wasPlaying, saved.intent == playbackIntent, currentTrack != nil else { return }
+        // A paused load may still be resolving; let that same load finish.
+        if isResolvingSource { isPlaying = true }
+        else { resumeCurrentTrack() }
+    }
+
+    private func resolveAuditionURL(for track: Track) async throws -> URL {
+        var plan = resolutionPlan(for: track)
+        var lastError: Error = MusicServiceError.streamUnavailable
+        while let step = plan.next() {
+            try Task.checkCancellation()
+            switch step {
+            case .discover(let source):
+                let candidates = await catalog.playbackCandidates(for: plan.recording, source: source)
+                try Task.checkCancellation()
+                plan.includeDiscovered(candidates)
+            case .attempt(let attempt):
+                do {
+                    if attempt.route == .official,
+                       let native = catalog.registry.nativePlaybackService(for: attempt.request.source) {
+                        return try await native.previewURL(for: attempt.request)
+                    }
+                    let candidate = try await resolveCandidate(attempt.route, request: attempt.request,
+                        fallbackQuery: attempt.query, cachedURL: attempt.cachedURL, unlockChannel: attempt.unlockChannel)
+                    try Task.checkCancellation()
+                    return candidate.url
+                } catch {
+                    try Task.checkCancellation()
+                    lastError = error
+                }
+            }
+        }
+        throw lastError
     }
 
     func disableExperimentalPlayback(_ experiment: MusicExperiment) {
@@ -1787,6 +1904,29 @@ final class PlayerController {
         refreshSystemMediaControls()
     }
 
+    /// Resolve only when a song menu opens. Reuses the playback cache without
+    /// changing the playing song, lyric position, or playback lyric document.
+    func lyricsForSharing(_ track: Track) async -> LyricsDocument? {
+        if currentTrack?.libraryIdentity == track.libraryIdentity,
+           lyricsTrackID == currentTrack?.localID, let lyricsDocument {
+            return lyricsDocument.shareLines.isEmpty ? nil : lyricsDocument
+        }
+        let request = CatalogLyricsRequest(track)
+        let fallback = SourceLyrics(original: track.lyrics, translated: track.translatedLyrics,
+            provenance: SourceLyricsProvenance(rawValue: track.lyricsProvenance ?? "") ?? .official)
+        do {
+            if let cached = try await LyricsContentCache.shared.cached(for: request, fallback: fallback),
+               !cached.document.shareLines.isEmpty { return cached.document }
+            guard track.source != .mock else { return nil }
+            let catalog = catalog
+            let fetched = try await LyricsContentCache.shared.load(for: request) {
+                try await catalog.lyrics(for: $0)
+            }
+            guard let document = fetched?.document, !document.shareLines.isEmpty else { return nil }
+            return document
+        } catch { return nil }
+    }
+
     private func beginLyricsLoad(for track: Track, context _: ModelContext?) {
         lyricsTask?.cancel()
         lyricsTask = nil
@@ -2461,7 +2601,7 @@ final class PlayerController {
 
 #if os(iOS)
     private func audioInterruptionBegan() {
-        let pendingResume = isPlaying ? resolveGeneration : nil
+        let pendingResume = (isPlaying || auditionResume?.wasPlaying == true) ? resolveGeneration : nil
         pause()
         interruptionResumeGeneration = pendingResume
     }

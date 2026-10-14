@@ -116,7 +116,7 @@ enum HomeDiscoveryComposer {
         for source in visibleSources {
             let sourcePlaylists = eligiblePlaylists
                 .filter { $0.source == source }
-                .sorted { lhs, rhs in playlistRecency(lhs, rhs) }
+                .sorted { lhs, rhs in playlistCreationOrder(lhs, rhs) }
             let preferredPlaylist = sourcePlaylists.first(where: {
                 $0.ownership == .account
             }) ?? sourcePlaylists.first(where: { $0.isFeatured })
@@ -134,10 +134,10 @@ enum HomeDiscoveryComposer {
 
         let accountPlaylists = eligiblePlaylists
             .filter { $0.ownership == .account }
-            .sorted { lhs, rhs in playlistRecency(lhs, rhs) }
+            .sorted { lhs, rhs in playlistCreationOrder(lhs, rhs) }
         let featuredPlaylists = eligiblePlaylists
             .filter { $0.isFeatured }
-            .sorted { lhs, rhs in playlistRecency(lhs, rhs) }
+            .sorted { lhs, rhs in playlistCreationOrder(lhs, rhs) }
         let localAlbums = albums.filter { $0.source == .mock }
         let localTracks = tracks.filter { $0.source == .mock }
 
@@ -192,7 +192,7 @@ enum HomeDiscoveryComposer {
                         && $0.ownership == .account
                         && isDiscoverable($0)
                 }
-                .sorted { lhs, rhs in playlistRecency(lhs, rhs) }
+                .sorted { lhs, rhs in playlistCreationOrder(lhs, rhs) }
                 .map { HomeDiscoveryItem(playlist: $0) }
             let sourceAlbums = albums
                 .filter { $0.source == source }
@@ -222,10 +222,9 @@ enum HomeDiscoveryComposer {
         !playlist.isSystemCollection && playlist.kind != .radio
     }
 
-    private static func playlistRecency(_ lhs: LibraryPlaylistValue, _ rhs: LibraryPlaylistValue) -> Bool {
-        let lhsDate = lhs.lastSyncedAt ?? lhs.createdAt
-        let rhsDate = rhs.lastSyncedAt ?? rhs.createdAt
-        if lhsDate != rhsDate { return lhsDate > rhsDate }
+    static func playlistCreationOrder(_ lhs: LibraryPlaylistValue, _ rhs: LibraryPlaylistValue) -> Bool {
+        // Opening or playing an account playlist can sync it; that must not move its card.
+        if lhs.createdAt != rhs.createdAt { return lhs.createdAt > rhs.createdAt }
         return lhs.localID.uuidString < rhs.localID.uuidString
     }
 

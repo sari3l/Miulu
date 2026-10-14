@@ -22,47 +22,7 @@ struct PlaylistsView: View {
     ]
 
     var body: some View {
-        ScrollView {
-            LazyVGrid(columns: columns, alignment: .leading, spacing: 24) {
-                ForEach(displayedPlaylists) { playlist in
-                    LibraryPlayablePlaylistCard(playlist: playlist)
-                    .unhighlightedContextMenu {
-                        Button {
-                            playbackAction(for: playlist)
-                        } label: {
-                            Label(
-                                isCurrent(playlist) && player.isPlaying ? "暂停" : "播放",
-                                systemImage: isCurrent(playlist) && player.isPlaying
-                                    ? "pause.fill"
-                                    : "play.fill"
-                            )
-                        }
-
-                        Button {
-                            startPlayback(playlist, shuffled: true)
-                        } label: {
-                            Label("随机播放", systemImage: "shuffle")
-                        }
-
-                        Button(
-                            playlist.isFavorite ? "取消喜爱" : "喜爱",
-                            systemImage: playlist.isFavorite ? "star.slash" : "star"
-                        ) {
-                            toggleFavorite(playlist)
-                        }
-
-                        if canDelete(playlist) {
-                            Divider()
-                            Button("删除播放列表", systemImage: "trash", role: .destructive) {
-                                delete(playlist)
-                            }
-                        }
-                    }
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(20)
-        }
+        playlistContent
         .overlay {
             if allPlaylists.isEmpty {
                 ContentUnavailableView(
@@ -85,6 +45,12 @@ struct PlaylistsView: View {
         .navigationTitle("播放列表")
         .librarySearch($searchText, prompt: "在所有播放列表中查找")
         .toolbar {
+#if os(iOS)
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("新建播放列表", systemImage: "plus") { isCreatingPlaylist = true }
+                    .accessibilityIdentifier("playlists-create")
+            }
+#endif
             ToolbarItem(placement: .primaryAction) {
                 LibraryFilterSortMenu(allTitle: "所有播放列表", favoritesOnly: $favoritesOnly,
                                       field: $sort, direction: $sortDirection) {
@@ -106,6 +72,66 @@ struct PlaylistsView: View {
             Button("好", role: .cancel) {}
         } message: {
             Text(errorMessage)
+        }
+    }
+
+    @ViewBuilder
+    private var playlistContent: some View {
+#if os(iOS)
+        List(displayedPlaylists) { playlist in
+            NavigationLink(value: Route.playlist(playlist.localID)) {
+                LibraryPlaylistListRow(playlist: playlist)
+            }
+            .listRowInsets(EdgeInsets(top: 8, leading: 20, bottom: 8, trailing: 20))
+            .listRowSeparator(.hidden)
+            .unhighlightedContextMenu { playlistActions(playlist) }
+        }
+        .listStyle(.plain)
+#else
+        ScrollView {
+            LazyVGrid(columns: columns, alignment: .leading, spacing: 24) {
+                ForEach(displayedPlaylists) { playlist in
+                    LibraryPlayablePlaylistCard(playlist: playlist)
+                        .unhighlightedContextMenu { playlistActions(playlist) }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(20)
+        }
+#endif
+    }
+
+    @ViewBuilder
+    private func playlistActions(_ playlist: LibraryPlaylistValue) -> some View {
+        Button {
+            playbackAction(for: playlist)
+        } label: {
+            Label(
+                isCurrent(playlist) && player.isPlaying ? "暂停" : "播放",
+                systemImage: isCurrent(playlist) && player.isPlaying
+                    ? "pause.fill"
+                    : "play.fill"
+            )
+        }
+
+        Button {
+            startPlayback(playlist, shuffled: true)
+        } label: {
+            Label("随机播放", systemImage: "shuffle")
+        }
+
+        Button(
+            playlist.isFavorite ? "取消喜爱" : "喜爱",
+            systemImage: playlist.isFavorite ? "star.slash" : "star"
+        ) {
+            toggleFavorite(playlist)
+        }
+
+        if canDelete(playlist) {
+            Divider()
+            Button("删除播放列表", systemImage: "trash", role: .destructive) {
+                delete(playlist)
+            }
         }
     }
 
@@ -257,3 +283,28 @@ private enum LibraryPlaylistSort: LibrarySortOption {
     case title, createdAt
     var title: String { self == .title ? "标题" : "创建日期" }
 }
+
+#if os(iOS)
+private struct LibraryPlaylistListRow: View {
+    let playlist: LibraryPlaylistValue
+    @Environment(\.modelContext) private var context
+    @State private var presentation = PlaylistCardPresentation()
+
+    var body: some View {
+        HStack(spacing: 14) {
+            ArtworkView(seed: playlist.coverSeed, url: playlist.pictureID ?? presentation.artworkURL,
+                        cornerRadius: 6, targetSize: 64)
+                .frame(width: 64, height: 64)
+            Text(playlist.name)
+                .font(.body)
+                .foregroundStyle(.primary)
+                .lineLimit(2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.vertical, 2)
+        .task(id: presentation.request(playlistID: playlist.localID, in: context)) {
+            await presentation.load(playlistID: playlist.localID, in: context)
+        }
+    }
+}
+#endif

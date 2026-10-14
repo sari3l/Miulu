@@ -151,14 +151,9 @@ struct LocalAlbumDetailContent: View {
 #endif
             ToolbarSpacer(.flexible, placement: .primaryAction)
             ToolbarItem(placement: .primaryAction) {
-                if let fallbackFavoriteRecord = fallbackFavoriteRecord ?? album?.displayValue {
-                    LibraryFavoriteButton(
-                        target: .album(fallbackFavoriteRecord.localID), isFavorite: fallbackFavoriteRecord.isFavorite,
-                        name: title, usesToolbarStyle: true
-                    )
-                } else if let album {
-                    CatalogFavoriteButton(target: .album(MusicAlbumSnapshot(source: album.source, providerID: album.providerID, title: album.name, artworkURL: album.pictureID)))
-                }
+                MusicCollectionMenu(title: title, tracks: tracks,
+                    album: fullAlbums.first ?? album.map { MusicAlbumSnapshot(source: $0.source, providerID: $0.providerID, title: title, artworkURL: artworkURL) },
+                    localAlbumID: (fallbackFavoriteRecord ?? album?.displayValue)?.localID)
             }
         }
 #if os(iOS)
