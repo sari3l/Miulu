@@ -1,0 +1,13 @@
+// Overrides for the ad-hoc signed community DMG (script/package_dmg.sh --adhoc).
+// Passed with `xcodebuild -xcconfig`, which outranks target settings and, unlike
+// command-line assignments, supports the SDK-conditional entitlements setting.
+
+CODE_SIGN_STYLE = Manual
+CODE_SIGN_IDENTITY = -
+DEVELOPMENT_TEAM =
+PROVISIONING_PROFILE_SPECIFIER =
+CODE_SIGN_ENTITLEMENTS = Configuration/MacOS-AdHoc.entitlements
+CODE_SIGN_ENTITLEMENTS[sdk=macosx*] = Configuration/MacOS-AdHoc.entitlements
+// A public build must not let debuggers attach (get-task-allow); the sandbox
+// entitlements still come from ENABLE_APP_SANDBOX, as in the official build.
+CODE_SIGN_INJECT_BASE_ENTITLEMENTS = NO

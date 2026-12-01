@@ -235,6 +235,10 @@ section.block { position: relative; padding: 160px 0; }
 .build p { color: var(--ink-2); font-size: 19px; margin: 18px 0 0; }
 .build ul { margin: 26px 0 0; padding: 0; list-style: none; display: grid; gap: 12px; color: var(--ink-2); font-size: 16px; }
 .build li strong { color: var(--ink); font-weight: 600; }
+.build + .build { margin-top: 112px; }
+.build h3 { margin: 0; font-size: clamp(28px, 3.4vw, 40px); line-height: 1.1; letter-spacing: -.015em; font-weight: 700; }
+.build .button { margin-top: 28px; }
+.build .fine { font-size: 15px; color: var(--ink-3); margin-top: 22px; max-width: 32em; }
 .terminal { border-radius: 22px; background: #0d0d0f; border: 1px solid rgba(255,255,255,.09); overflow: hidden; box-shadow: 0 40px 80px -40px rgba(0,0,0,.9); }
 .terminal .bar { display: flex; gap: 7px; padding: 14px 16px; border-bottom: 1px solid rgba(255,255,255,.06); }
 .terminal .bar i { width: 11px; height: 11px; border-radius: 50%; background: #3a3a3d; }
@@ -309,7 +313,7 @@ footer a:hover { text-decoration: underline; }
       <a href="#features">功能</a>
       <a href="#screens">截图</a>
       <a href="#faq">常见问题</a>
-      <a href="#build">构建</a>
+      <a href="#download">下载</a>
     </nav>
     <a class="pill" href="https://github.com/sari3l/Miulu">获取源码</a>
   </div>
@@ -328,11 +332,11 @@ footer a:hover { text-decoration: underline; }
           <h1>所有曲库。<br>一个播放器。</h1>
           <p>QQ 音乐、网易云音乐、Apple Music，都在 Miulu 里听。</p>
           <div class="actions">
-            <a class="button primary" href="https://github.com/sari3l/Miulu">
-              <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
-              获取源码
+            <a class="button primary" href="#download">
+              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3v10M5.5 8.5 10 13l4.5-4.5M4 16.5h12"/></svg>
+              下载 Mac 版
             </a>
-            <a class="button ghost" href="#channels">了解多渠道聚合</a>
+            <a class="button ghost" href="https://github.com/sari3l/Miulu">获取源码</a>
           </div>
         </div>
         <div class="cap cap-b"><h2>合而为一。</h2><p>不用在几个 App 之间来回切换。</p></div>
@@ -498,22 +502,38 @@ footer a:hover { text-decoration: underline; }
         </details>
         <details>
           <summary>不同设备之间会同步什么？</summary>
-          <p>登录信息通过 iCloud 钥匙串同步；账号歌单跟随音乐平台账号。本地资料库和 Miulu 歌单保存在各自设备上。CarPlay 直接使用 iPhone 上的播放器和资料库。</p>
+          <p>登录信息通过 iCloud 钥匙串同步（GitHub Releases 中的 Mac 版只保存在本机）；账号歌单跟随音乐平台账号。本地资料库和 Miulu 歌单保存在各自设备上。CarPlay 直接使用 iPhone 上的播放器和资料库。</p>
         </details>
         <details>
           <summary>怎么安装？</summary>
-          <p>目前请从源码构建：用 Xcode 26.5 或更高版本打开项目即可在模拟器运行，装到真机或 Mac 需要你自己的开发者账号。</p>
+          <p>Mac：在 GitHub Releases 下载 DMG，把 Miulu 拖到「应用程序」，再在终端运行一次 <code>xattr -dr com.apple.quarantine /Applications/Miulu.app</code>。iPhone 和 iPad 目前需要用 Xcode 27 从源码构建。</p>
         </details>
       </div>
     </div>
   </section>
 
-  <!-- Build -->
-  <section class="block" id="build">
+  <!-- Download and build -->
+  <section class="block" id="download">
     <div class="wrap build">
       <div>
-        <h2>自己构建。</h2>
-        <p>需要 macOS 与 Xcode 26.5 或更高版本。每次推送到 main，GitHub Actions 会自动构建 iOS 与 macOS 版本。</p>
+        <h2>下载与构建。</h2>
+        <p>Mac 版在 GitHub Releases 发布。打开 DMG，把 Miulu 拖到「应用程序」，再在终端运行一次右边这行命令。</p>
+        <a class="button primary" href="https://github.com/sari3l/Miulu/releases/latest">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3v10M5.5 8.5 10 13l4.5-4.5M4 16.5h12"/></svg>
+          下载 Mac 版
+        </a>
+        <p class="fine">这个版本没有经过 Apple 公证，命令只移除下载时附加的隔离标记，不改动 App 本身；每次更新后再运行一次。登录信息只保存在本机，不通过 iCloud 同步。</p>
+      </div>
+      <div class="terminal" role="region" aria-label="安装命令">
+        <div class="bar" aria-hidden="true"><i></i><i></i><i></i></div>
+<pre><code><span class="c"># 把 Miulu 拖进「应用程序」后运行一次</span>
+xattr -dr com.apple.quarantine /Applications/Miulu.app</code></pre>
+      </div>
+    </div>
+    <div class="wrap build" id="build">
+      <div>
+        <h3>从源码构建</h3>
+        <p>需要 macOS 与 Xcode 27 或更高版本。每次推送到 main，GitHub Actions 会自动构建 iOS 版本和 macOS DMG。</p>
         <ul>
           <li><strong>模拟器</strong>：选择 <code>Miulu</code> scheme 直接运行，不需要开发者账号。</li>
           <li><strong>真机与 Mac</strong>：在 <code>Signing.local.xcconfig</code> 填写 Team ID，并换成你自己的 Bundle ID。</li>
@@ -540,9 +560,9 @@ open Miulu.xcodeproj</code></pre>
       <img class="appicon" src="assets/icon.png" alt="Miulu 图标">
       <h2>所有曲库。<br>一个播放器。</h2>
       <p>开源，免费，原生。</p>
-      <a class="get" href="https://github.com/sari3l/Miulu">
-        <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
-        <span><small>在 GitHub 上</small><b>获取源码</b></span>
+      <a class="get" href="https://github.com/sari3l/Miulu/releases/latest">
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3v10M5.5 8.5 10 13l4.5-4.5M4 16.5h12"/></svg>
+        <span><small>GitHub Releases</small><b>下载 Mac 版</b></span>
       </a>
     </div>
   </section>

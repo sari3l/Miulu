@@ -13,6 +13,7 @@
 
 <p align="center">
   <a href="https://miulu.eonsen.app">项目主页</a> ·
+  <a href="#下载">下载 Mac 版</a> ·
   <a href="#从源码构建">从源码构建</a> ·
   <a href="#常见问题">常见问题</a> ·
   <a href="docs/">设计文档</a>
@@ -77,9 +78,23 @@
 - **播放细节**：AirPlay、首选音质、随机与循环，锁屏和控制中心完整接管；当前歌曲所有来源都失败时自动顺延。
 - **两套主题**：跟随系统的「原生红」，以及炭黑、冰灰与钢蓝的「北境」。
 
+## 下载
+
+**Mac**：在 [Releases](https://github.com/sari3l/Miulu/releases/latest) 下载 `Miulu-*.dmg`，打开后把 Miulu 拖到「应用程序」，然后在「终端」运行一次：
+
+```bash
+xattr -dr com.apple.quarantine /Applications/Miulu.app
+```
+
+这个版本使用 ad-hoc 签名，没有经过 Apple 公证，所以 macOS 会提示「已损坏」或「无法验证开发者」。这行命令只移除下载时附加的隔离标记，不改动 App 本身；每次更新后再运行一次。也可以先打开一次，再到「系统设置 → 隐私与安全性」点「仍要打开」。
+
+与 TestFlight 版相比，这个版本的登录信息只保存在本机钥匙串、不通过 iCloud 同步，`miulu.eonsen.app` 分享链接不会直接打开 App，Apple Music 实验可能无法使用。
+
+**iPhone 与 iPad**：目前请[从源码构建](#从源码构建)。
+
 ## 从源码构建
 
-需要 macOS 与 Xcode 26.5 或更高版本。App 最低支持 iOS / iPadOS / macOS / visionOS 26.5。
+需要 macOS 与 Xcode 27 或更高版本（项目用到 iOS 27 / macOS 27 SDK 的新接口）。App 最低支持 iOS / iPadOS / macOS / visionOS 26.5。
 
 ```bash
 git clone https://github.com/sari3l/Miulu.git
@@ -90,10 +105,10 @@ open Miulu.xcodeproj
 
 - **模拟器**：选择 `Miulu` scheme 直接运行，不需要开发者账号。
 - **真机与 Mac**：在 `Configuration/Signing.local.xcconfig` 填写你的 Team ID（该文件不会提交）。Bundle ID `app.eonsen.elk`、App Group `group.app.eonsen.elk` 与关联域名 `miulu.eonsen.app` 属于原作者的开发者账号，请在 target 设置和 `Configuration/*.entitlements` 中换成你自己的标识。CarPlay 音频能力需要另行向 Apple 申请。
-- **命令行**：`./script/build_and_run.sh` 构建并启动 macOS 版本。
+- **命令行**：`./script/build_and_run.sh` 构建并启动 macOS 版本；`./script/package_dmg.sh --adhoc` 不需要开发者账号，打包与 Releases 相同的 ad-hoc DMG。
 - **行为检查**：`script/check_*.sh` 使用本地模拟数据验证播放、资料库、账号同步等逻辑，无需联网，例如 `bash script/check_playback_resolution.sh`。
 
-每次推送到 `main`，[GitHub Actions](.github/workflows/build.yml) 会自动构建 iOS 与 macOS 版本、运行离线检查，并上传未签名的 macOS App 供下载测试。项目主页由 [另一个工作流](.github/workflows/pages.yml) 部署到 GitHub Pages。
+每次推送到 `main`，[GitHub Actions](.github/workflows/build.yml) 会自动构建 iOS 版本和 macOS DMG，并运行离线检查。推送 `v1.0` 这样的标签时，[发布工作流](.github/workflows/release.yml) 会构建 DMG 并发布到 GitHub Releases。项目主页由 [另一个工作流](.github/workflows/pages.yml) 部署到 GitHub Pages。
 
 ## 常见问题
 
@@ -118,7 +133,13 @@ open Miulu.xcodeproj
 <details>
 <summary><b>不同设备之间会同步什么？</b></summary>
 
-登录信息通过 iCloud 钥匙串同步；账号歌单跟随音乐平台账号。本地资料库和 Miulu 歌单保存在各自设备上。CarPlay 直接使用 iPhone 上的播放器和资料库。
+登录信息通过 iCloud 钥匙串同步（Releases 中的 Mac DMG 除外，只保存在本机）；账号歌单跟随音乐平台账号。本地资料库和 Miulu 歌单保存在各自设备上。CarPlay 直接使用 iPhone 上的播放器和资料库。
+</details>
+
+<details>
+<summary><b>Mac 版提示「已损坏」或「无法验证开发者」怎么办？</b></summary>
+
+这是因为 DMG 没有经过 Apple 公证。把 Miulu 拖到「应用程序」后，在「终端」运行一次 `xattr -dr com.apple.quarantine /Applications/Miulu.app` 即可打开。更新后如果 macOS 询问是否允许 Miulu 读取钥匙串，点「始终允许」。
 </details>
 
 ## 项目结构

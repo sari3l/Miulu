@@ -219,13 +219,23 @@ struct GatedCloudStorage: MusicSessionStorage {
         expect(try await offlineLegacy.load(for: .netease) == first, "legacy migration retries upload when cloud returns")
         expect(try await KeychainSessionStore(storage: MemoryStorage(cloud: isolatedCloud)).load(for: .netease) == first, "recovered legacy migration reaches a new device")
 
-        let cloudQuery = SystemMusicSessionStorage.query(source: .qq, area: .cloud)
-        let localQuery = SystemMusicSessionStorage.query(source: .qq, area: .local)
-        let legacyQuery = SystemMusicSessionStorage.query(source: .qq, area: .legacy)
+        let signed = SystemMusicSessionStorage(usesDataProtectionKeychain: true)
+        let cloudQuery = signed.query(source: .qq, area: .cloud) ?? [:]
+        let localQuery = signed.query(source: .qq, area: .local) ?? [:]
+        let legacyQuery = signed.query(source: .qq, area: .legacy) ?? [:]
         expect(cloudQuery[kSecAttrSynchronizable as String] as? Bool == true, "cloud query explicitly opts into iCloud Keychain")
         expect(localQuery[kSecAttrSynchronizable as String] as? Bool == false, "device state is never synchronized")
         expect(cloudQuery[kSecUseDataProtectionKeychain as String] as? Bool == true, "macOS cloud keychain uses data protection")
+        expect(localQuery[kSecUseDataProtectionKeychain as String] as? Bool == true, "signed builds keep the login in data protection")
         expect(legacyQuery[kSecUseDataProtectionKeychain as String] == nil, "migration can read the old macOS keychain")
+
+        // Ad-hoc builds (community DMG) have no keychain entitlement.
+        let adHoc = SystemMusicSessionStorage(usesDataProtectionKeychain: false)
+        let adHocLocal = adHoc.query(source: .qq, area: .local) ?? [:]
+        expect(adHoc.query(source: .qq, area: .cloud) == nil, "builds without the entitlement keep no iCloud copy")
+        expect(adHocLocal[kSecUseDataProtectionKeychain as String] == nil, "builds without the entitlement use the login keychain")
+        expect(adHocLocal[kSecAttrService as String] as? String != legacyQuery[kSecAttrService as String] as? String,
+               "the login keychain fallback never reuses the legacy migration item")
         print("Account sync storage checks passed (no real credentials or cloud used).")
     }
 }
