@@ -227,9 +227,32 @@ nonisolated protocol MusicSessionStorage: Sendable {
     func remove(source: CatalogSource, area: MusicSessionStorageArea) throws
 }
 
+/// Signed builds keep logins in the data protection keychain, with an iCloud copy.
+/// Builds without a keychain entitlement, such as the ad-hoc community DMG, cannot use
+/// it (writes fail with errSecMissingEntitlement, reads just find nothing), so they keep
+/// the local login in the regular login keychain and have no iCloud copy. The fallback
+/// item uses the `.local.v2` service name, so it never collides with the legacy item.
 nonisolated struct SystemMusicSessionStorage: MusicSessionStorage {
+    /// Overridable only so checks can exercise the real keychain without touching logins.
+    var servicePrefix = "app.eonsen.elk.music-session"
+    /// Decided once from the process's own entitlements; checks may fix it explicitly.
+    var usesDataProtectionKeychain = Self.hasDataProtectionKeychain
+
+#if os(macOS)
+    /// macOS offers the data protection keychain only to processes with a keychain
+    /// access group or application identifier entitlement.
+    static let hasDataProtectionKeychain: Bool = {
+        guard let task = SecTaskCreateFromSelf(nil) else { return true }
+        return ["keychain-access-groups", "com.apple.application-identifier"].contains {
+            SecTaskCopyValueForEntitlement(task, $0 as CFString, nil) != nil
+        }
+    }()
+#else
+    static let hasDataProtectionKeychain = true
+#endif
+
     func read(source: CatalogSource, area: MusicSessionStorageArea) throws -> Data? {
-        var query = Self.query(source: source, area: area)
+        guard var query = query(source: source, area: area) else { return nil }
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         var item: CFTypeRef?
@@ -240,7 +263,8 @@ nonisolated struct SystemMusicSessionStorage: MusicSessionStorage {
     }
 
     func write(_ data: Data, source: CatalogSource, area: MusicSessionStorageArea) throws {
-        let query = Self.query(source: source, area: area)
+        // Without iCloud Keychain there is nowhere to publish; the local login still works.
+        guard let query = query(source: source, area: area) else { return }
         let attributes: [String: Any] = [
             kSecValueData as String: data,
             kSecAttrAccessible as String: area == .cloud
@@ -260,11 +284,13 @@ nonisolated struct SystemMusicSessionStorage: MusicSessionStorage {
     }
 
     func remove(source: CatalogSource, area: MusicSessionStorageArea) throws {
-        let status = SecItemDelete(Self.query(source: source, area: area) as CFDictionary)
+        guard let query = query(source: source, area: area) else { return }
+        let status = SecItemDelete(query as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else { throw KeychainError(status) }
     }
 
-    static func query(source: CatalogSource, area: MusicSessionStorageArea) -> [String: Any] {
+    /// nil means the area does not exist in this build (iCloud copy without the entitlement).
+    func query(source: CatalogSource, area: MusicSessionStorageArea) -> [String: Any]? {
         let suffix: String
         switch area {
         case .legacy: suffix = ""
@@ -273,12 +299,18 @@ nonisolated struct SystemMusicSessionStorage: MusicSessionStorage {
         }
         var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: "app.eonsen.elk.music-session" + suffix,
+            kSecAttrService as String: servicePrefix + suffix,
             kSecAttrAccount as String: source.rawValue,
             kSecAttrSynchronizable as String: area == .cloud,
         ]
-        if area != .legacy { query[kSecUseDataProtectionKeychain as String] = true }
-        return query
+        switch area {
+        case .legacy:
+            return query
+        case .local, .cloud:
+            guard usesDataProtectionKeychain else { return area == .local ? query : nil }
+            query[kSecUseDataProtectionKeychain as String] = true
+            return query
+        }
     }
 }
 
