@@ -24,7 +24,7 @@ permissions:
 jobs:
   ios:
     name: Build iOS
-    runs-on: macos-26
+    runs-on: xcode-27  # macOS 27 image with Xcode 27.x; macos-26 tops out at Xcode 26.6
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -50,7 +50,7 @@ jobs:
 
   macos:
     name: Build macOS DMG
-    runs-on: macos-26
+    runs-on: xcode-27  # macOS 27 image with Xcode 27.x; macos-26 tops out at Xcode 26.6
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -70,7 +70,7 @@ jobs:
 
   checks:
     name: Behaviour checks
-    runs-on: macos-26
+    runs-on: xcode-27  # macOS 27 image with Xcode 27.x; macos-26 tops out at Xcode 26.6
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
