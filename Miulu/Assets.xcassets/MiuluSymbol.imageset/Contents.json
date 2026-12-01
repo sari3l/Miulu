@@ -1,0 +1,56 @@
+{
+  "images": [
+    {
+      "idiom": "universal",
+      "scale": "1x",
+      "filename": "Miulu-Symbol-1x.png"
+    },
+    {
+      "idiom": "universal",
+      "scale": "1x",
+      "filename": "Miulu-Symbol-DarkMode-1x.png",
+      "appearances": [
+        {
+          "appearance": "luminosity",
+          "value": "dark"
+        }
+      ]
+    },
+    {
+      "idiom": "universal",
+      "scale": "2x",
+      "filename": "Miulu-Symbol-2x.png"
+    },
+    {
+      "idiom": "universal",
+      "scale": "2x",
+      "filename": "Miulu-Symbol-DarkMode-2x.png",
+      "appearances": [
+        {
+          "appearance": "luminosity",
+          "value": "dark"
+        }
+      ]
+    },
+    {
+      "idiom": "universal",
+      "scale": "3x",
+      "filename": "Miulu-Symbol-3x.png"
+    },
+    {
+      "idiom": "universal",
+      "scale": "3x",
+      "filename": "Miulu-Symbol-DarkMode-3x.png",
+      "appearances": [
+        {
+          "appearance": "luminosity",
+          "value": "dark"
+        }
+      ]
+    }
+  ],
+  "info": {
+    "author": "xcode",
+    "version": 1
+  }
+}

@@ -15,7 +15,7 @@ nonisolated enum LibraryCollectionStore { enum CollectionError: Error { case mis
                                   artistSnapshots: [artist], albumSnapshot: MusicAlbumSnapshot(source: source, providerID: "new-album-\(source.rawValue)", title: "新专辑", artists: [artist]))
     }
     @MainActor static func main() async throws {
-        let container = try ModelContainer(for: Schema(ElkSchema.models), configurations: [ModelConfiguration(url: URL(fileURLWithPath: CommandLine.arguments[1]))])
+        let container = try ModelContainer(for: Schema(MiuluSchema.models), configurations: [ModelConfiguration(url: URL(fileURLWithPath: CommandLine.arguments[1]))])
         let context = ModelContext(container)
         if CommandLine.arguments.contains("--reopen") {
             let records = try context.fetch(FetchDescriptor<LocalTrackRecord>())

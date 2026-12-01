@@ -6,11 +6,11 @@
 
 1. 打开主页：播放入口清楚，但当前两个账号均未登录、只有一条听歌记录时，最近播放和专属电台重复使用同张封面。只有一张最近播放卡片，占据整行；缺少推荐艺人、风格与场景内容。
 
-![01 主页顶部](/Users/sariel/Projects/Own/elk/.build/ios-qa/home-content-audit/01-home-top.jpg)
+> 截图：01 主页顶部（本地 QA 截图，未随仓库发布）
 
 2. 向上滚动：操作正常，很快到达「先听这些歌单」及页面末尾。歌单只有通用来源说明，缺少下一组继续浏览的内容和推荐理由。
 
-![02 主页底部](/Users/sariel/Projects/Own/elk/.build/ios-qa/home-content-audit/02-home-bottom.jpg)
+> 截图：02 主页底部（本地 QA 截图，未随仓库发布）
 
 当前代码仅在没有自己的歌单与账号推荐时展示公开歌单，公共内容承担了兜底作用，没有组成可持续浏览的主页。补足内容应独立于是否登录，同时避免同一歌单在多栏重复出现。
 
@@ -20,7 +20,7 @@
 
 - 用户提供的 Apple Music 首页：专属精选、最近播放、年代、音乐风格、心情主题、艺人相关内容交错排列。大推荐卡与普通封面横排有节奏变化。
 - [Apple Music 个性化推荐](https://support.apple.com/guide/iphone/get-personalized-recommendations-iph2b1748696/ios)：喜爱的风格、艺人与听歌习惯参与推荐；顶部精选与最近播放是不同目的的区域。
-- [Spotify Mixes](https://support.spotify.com/us/article/spotify-mixes/)：按艺人、心情、风格和年代组织混音，结合常听歌曲与新推荐。借鉴分类组织方式；不声称 ELK 已有同等推荐算法。
+- [Spotify Mixes](https://support.spotify.com/us/article/spotify-mixes/)：按艺人、心情、风格和年代组织混音，结合常听歌曲与新推荐。借鉴分类组织方式；不声称 Miulu 已有同等推荐算法。
 
 ## 建议的主页顺序
 

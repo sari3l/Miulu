@@ -1,11 +1,11 @@
-# Elk 代码组织约定
+# Miulu 代码组织约定
 
 本项目采用“功能内聚、共享下沉”的目录结构。重构时以行为与布局稳定为第一约束：文件移动、类型拆分、命名整理和数值语义化必须分开进行，并在每一步后完成多平台编译。
 
 ## 目录职责
 
 ```text
-elk/
+Miulu/
 ├── App/                 # App 根视图与场景组合
 ├── DesignSystem/        # 主题和跨功能复用的视觉组件
 ├── Features/            # 按业务功能组织的页面、局部组件和状态
@@ -50,14 +50,14 @@ elk/
 ```sh
 ./script/check_code_organization.sh
 ./script/check_music_source_contract.sh
-xcodebuild -project elk.xcodeproj -scheme elk -configuration Debug \
+xcodebuild -project Miulu.xcodeproj -scheme Miulu -configuration Debug \
   -sdk macosx -destination 'platform=macOS' \
   -derivedDataPath .build/codex-derived-data CODE_SIGNING_ALLOWED=NO build
-xcodebuild -project elk.xcodeproj -scheme elk -configuration Debug \
+xcodebuild -project Miulu.xcodeproj -scheme Miulu -configuration Debug \
   -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
   -derivedDataPath .build/codex-derived-data-ios CODE_SIGNING_ALLOWED=NO build
 # 本机安装 visionOS Platform 后执行
-xcodebuild -project elk.xcodeproj -scheme elk -configuration Debug \
+xcodebuild -project Miulu.xcodeproj -scheme Miulu -configuration Debug \
   -sdk xrsimulator -destination 'generic/platform=visionOS Simulator' \
   -derivedDataPath .build/codex-derived-data-visionos CODE_SIGNING_ALLOWED=NO build
 ```

@@ -23,11 +23,11 @@ nonisolated struct MusicCatalogService {
         while !condition() {precondition(ContinuousClock.now<deadline);try await Task.sleep(for:.milliseconds(1))}
     }
     @MainActor static func main()async throws {
-        let directory=FileManager.default.temporaryDirectory.appendingPathComponent("elk-favorites-\(UUID())")
+        let directory=FileManager.default.temporaryDirectory.appendingPathComponent("miulu-favorites-\(UUID())")
         try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true)
         defer {try? FileManager.default.removeItem(at:directory)}
         let url=directory.appendingPathComponent("store.sqlite")
-        let container=try ModelContainer(for:Schema(ElkSchema.models),configurations:[ModelConfiguration(url:url,cloudKitDatabase:.none)])
+        let container=try ModelContainer(for:Schema(MiuluSchema.models),configurations:[ModelConfiguration(url:url,cloudKitDatabase:.none)])
         let context=ModelContext(container);context.autosaveEnabled=false
         let read=LibraryReadStore.shared(in:context)
         let a=snapshots(.netease),b=snapshots(.qq)
@@ -50,7 +50,7 @@ nonisolated struct MusicCatalogService {
         let other=try await CatalogFavoriteStore.artist(.init(source:.joox,providerID:"different",name:"Artist"),in:context)
         check(other.displayValue!.localID != artistID,"ambiguous same-name artists remain distinct without linkage")
         try await queued(context)
-        let reopened=try ModelContainer(for:Schema(ElkSchema.models),configurations:[ModelConfiguration(url:url,cloudKitDatabase:.none)])
+        let reopened=try ModelContainer(for:Schema(MiuluSchema.models),configurations:[ModelConfiguration(url:url,cloudKitDatabase:.none)])
         let reader=ModelContext(reopened)
         check(try reader.fetch(FetchDescriptor<LocalArtistRecord>()).contains {$0.localID==artistID && !$0.isFavorite},"reopened SQLite preserves latest artist preference")
         check(try reader.fetch(FetchDescriptor<LocalAlbumRecord>()).contains {$0.localID==albumID && $0.isFavorite},"reopened SQLite preserves independent album preference")

@@ -6,7 +6,7 @@ nonisolated struct PyncmdArtworkRequest {
 }
 @main struct LegacyFixture {
     @MainActor static func main() throws {
-        let container = try ModelContainer(for: Schema(ElkSchema.models), configurations: [ModelConfiguration(url: URL(fileURLWithPath: CommandLine.arguments[1]))])
+        let container = try ModelContainer(for: Schema(MiuluSchema.models), configurations: [ModelConfiguration(url: URL(fileURLWithPath: CommandLine.arguments[1]))])
         let context = ModelContext(container)
         let local = LocalTrackRecord(matchKey: "recording:legacy")
         local.localID = UUID(uuidString: "10000000-0000-0000-0000-000000000001")!

@@ -1,21 +1,21 @@
 #!/usr/bin/env bash
 set -euo pipefail
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
-probe_dir="$(mktemp -d "${TMPDIR:-/tmp}/elk-widget-playback.XXXXXX")"
+probe_dir="$(mktemp -d "${TMPDIR:-/tmp}/miulu-widget-playback.XXXXXX")"
 trap 'rm -rf "$probe_dir"' EXIT
 # Freeze the complete compilation inputs before invoking Swift. Other chats may
 # be editing this shared checkout while the compiler or executable is running.
 sources=(
-  elk/Models/MusicModels.swift elk/Models/LocalLibraryRecords.swift elk/Models/LibraryIdentityAlias.swift
-  elk/Models/MusicDisplayText.swift elk/Services/MusicCatalogService.swift elk/Services/MusicSourceService.swift
-  elk/Services/UnifiedCatalogIdentity.swift elk/Library/LibraryReadSnapshot.swift elk/Library/LibraryReadStore.swift
-  elk/Library/LibraryPersistence.swift elk/Library/LibraryBrowseLifecycle.swift elk/Library/LibraryCommitTicket.swift
-  elk/Library/LibraryWriteHooks.swift elk/Library/LibraryWriteReceipt.swift elk/Library/LibraryReceiptHydrator.swift
-  elk/Library/BackgroundLibraryWriter.swift elk/Library/BackgroundLibraryWriteError.swift elk/Library/AccountPlaylistImporter.swift
-  elk/Library/LocalEntityStore.swift elk/Library/LocalEntityEngine.swift elk/Library/LocalEntityEngine+Legacy.swift
-  elk/Library/LocalEntityEngine+Aliases.swift elk/Library/RecentPlaybackHistory.swift elk/Data/CatalogSearchImporter.swift
-  Shared/ElkWidgetSnapshot.swift elk/Widgets/ElkWidgetPublisher.swift elk/Widgets/ElkWidgetSnapshotWriter.swift
-  elk/Widgets/ElkWidgetLyricPlayback.swift elk/Widgets/ElkWidgetLyricExcerpt.swift elk/Lyrics/LyricsModels.swift
+  Miulu/Models/MusicModels.swift Miulu/Models/LocalLibraryRecords.swift Miulu/Models/LibraryIdentityAlias.swift
+  Miulu/Models/MusicDisplayText.swift Miulu/Services/MusicCatalogService.swift Miulu/Services/MusicSourceService.swift
+  Miulu/Services/UnifiedCatalogIdentity.swift Miulu/Library/LibraryReadSnapshot.swift Miulu/Library/LibraryReadStore.swift
+  Miulu/Library/LibraryPersistence.swift Miulu/Library/LibraryBrowseLifecycle.swift Miulu/Library/LibraryCommitTicket.swift
+  Miulu/Library/LibraryWriteHooks.swift Miulu/Library/LibraryWriteReceipt.swift Miulu/Library/LibraryReceiptHydrator.swift
+  Miulu/Library/BackgroundLibraryWriter.swift Miulu/Library/BackgroundLibraryWriteError.swift Miulu/Library/AccountPlaylistImporter.swift
+  Miulu/Library/LocalEntityStore.swift Miulu/Library/LocalEntityEngine.swift Miulu/Library/LocalEntityEngine+Legacy.swift
+  Miulu/Library/LocalEntityEngine+Aliases.swift Miulu/Library/RecentPlaybackHistory.swift Miulu/Data/CatalogSearchImporter.swift
+  Shared/MiuluWidgetSnapshot.swift Miulu/Widgets/MiuluWidgetPublisher.swift Miulu/Widgets/MiuluWidgetSnapshotWriter.swift
+  Miulu/Widgets/MiuluWidgetLyricPlayback.swift Miulu/Widgets/MiuluWidgetLyricExcerpt.swift Miulu/Lyrics/LyricsModels.swift
   script/check_widget_playback.swift
 )
 for source in "${sources[@]}"; do
@@ -27,7 +27,7 @@ import hashlib,sys
 root=Path(sys.argv[1])
 inputs=sorted(root.glob('*.swift'))
 (root/'source.sha256').write_text(''.join(hashlib.sha256(p.read_bytes()).hexdigest()+'  '+p.name+'\n' for p in inputs))
-publisher=(root/'ElkWidgetPublisher.swift').read_text()
+publisher=(root/'MiuluWidgetPublisher.swift').read_text()
 assert publisher.startswith('#if os(iOS)\n') and publisher.endswith('#endif\n')
 # Full implementation: remove only the platform guard and WidgetKit import.
 (root/'Publisher.swift').write_text(publisher.removeprefix('#if os(iOS)\n').removesuffix('#endif\n').replace('import WidgetKit\n',''))
@@ -47,7 +47,7 @@ fi
 compile_sources=()
 for source in "$probe_dir"/*.swift; do
   case "$(basename "$source")" in
-    ElkWidgetPublisher.swift|MusicCatalogService.swift|MusicSourceService.swift) continue ;;
+    MiuluWidgetPublisher.swift|MusicCatalogService.swift|MusicSourceService.swift) continue ;;
   esac
   compile_sources+=("$source")
 done

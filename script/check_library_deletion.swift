@@ -50,7 +50,7 @@ nonisolated final class DeletionTiming: @unchecked Sendable {
     nonisolated static func log(_ message:String) { FileHandle.standardOutput.write(Data((message+"\n").utf8)) }
     @MainActor static func expect(_ value:Bool,_ message:String) { log((value ? "PASS: " : "FAIL: ")+message);precondition(value,message);count+=1 }
     @MainActor static func container(_ url:URL) throws -> ModelContainer {
-        try ModelContainer(for:Schema(ElkSchema.models),configurations:[ModelConfiguration(url:url,cloudKitDatabase:.none)])
+        try ModelContainer(for:Schema(MiuluSchema.models),configurations:[ModelConfiguration(url:url,cloudKitDatabase:.none)])
     }
     @MainActor static func until(_ body:()async->Bool) async throws {
         let deadline=ContinuousClock.now + .seconds(60)
@@ -392,7 +392,7 @@ nonisolated final class DeletionTiming: @unchecked Sendable {
     }
 
     @MainActor static func main()async throws {
-        let folder=FileManager.default.temporaryDirectory.appendingPathComponent("elk-deletion-\(UUID())")
+        let folder=FileManager.default.temporaryDirectory.appendingPathComponent("miulu-deletion-\(UUID())")
         try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
         defer {try? FileManager.default.removeItem(at:folder)}
         if CommandLine.arguments.contains("--performance") {try await performance(folder);return}

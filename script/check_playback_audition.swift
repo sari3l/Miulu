@@ -4,7 +4,7 @@ import SwiftData
 
 @MainActor extension PlaybackIntentProbe {
     static func playbackAuditions() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("elk-audition-\(UUID())")
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("miulu-audition-\(UUID())")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let url = directory.appendingPathComponent("preview.wav")
@@ -13,7 +13,7 @@ import SwiftData
         buffer.frameLength = buffer.frameCapacity
         buffer.floatChannelData![0].update(repeating: 0, count: Int(buffer.frameLength))
         try AVAudioFile(forWriting: url, settings: format.settings).write(from: buffer)
-        let container = try ModelContainer(for: Schema(ElkSchema.models), configurations: [ModelConfiguration(isStoredInMemoryOnly: true)])
+        let container = try ModelContainer(for: Schema(MiuluSchema.models), configurations: [ModelConfiguration(isStoredInMemoryOnly: true)])
         let context = ModelContext(container)
         context.autosaveEnabled = false
         let oldChannels = UnlockChannelStore.shared.enabledChannels

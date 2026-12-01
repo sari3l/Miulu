@@ -54,7 +54,7 @@ enum ArtistCollaborationProbe {
         precondition(enriched.recordings.count == 1 && enriched.collaborators(of: c).count == 2,
                      "Later complete credits must augment existing recording evidence")
 
-        let directory = URL.temporaryDirectory.appending(path: "elk-collaborations-\(UUID())")
+        let directory = URL.temporaryDirectory.appending(path: "miulu-collaborations-\(UUID())")
         defer { try? FileManager.default.removeItem(at: directory) }
         let url = directory.appending(path: "graph.json")
         let store = ArtistCollaborationStore(fileURL: url)
@@ -143,7 +143,7 @@ enum ArtistCollaborationProbe {
     }
 
     @MainActor static func checkClearDuringFetch() async throws -> Bool {
-        let directory = URL.temporaryDirectory.appending(path: "elk-collaborations-fetch-\(UUID())")
+        let directory = URL.temporaryDirectory.appending(path: "miulu-collaborations-fetch-\(UUID())")
         defer { try? FileManager.default.removeItem(at: directory) }
         let fileURL = directory.appending(path: "graph.json")
         let store = ArtistCollaborationStore(fileURL: fileURL)

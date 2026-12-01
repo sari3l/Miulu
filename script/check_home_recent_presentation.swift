@@ -25,7 +25,7 @@ struct PlayerController {
     }
 
     @MainActor static func main() async throws {
-        let container = try ModelContainer(for: Schema(ElkSchema.models), configurations: [ModelConfiguration(isStoredInMemoryOnly: true)])
+        let container = try ModelContainer(for: Schema(MiuluSchema.models), configurations: [ModelConfiguration(isStoredInMemoryOnly: true)])
         let context = ModelContext(container)
         context.autosaveEnabled = false
         let recent = Playlist(source: .mock, providerID: "recent-probe", name: "Recent", kind: .recentlyPlayed)

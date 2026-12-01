@@ -41,7 +41,7 @@
 - 设置中的已登录账号直接显示头像、昵称和用户 ID，资料行无箭头、不弹出重复 sheet；资料同步使用信息行最右侧的图标按钮，44pt 点击区域，同步时原图标持续旋转并禁止重复点击，完成后停止，不替换成进度圈或另占操作行。系统减少动态效果开启时保留静态图标与同步状态。退出保留在该组。未登录账号行进入固定高度登录 sheet。工具栏 popover 的已登录账号仍打开固定高度用户信息 sheet。
 - 备用音源页仅显示简短连接状态，检测时间、验证时间及实验渠道限制放在原生“检测详情”页面；缓存容量和清理使用标准信息／操作行。主题容器保留系统原始明暗值，避免从北境切回原生红后仍停留在深色。
 - 手机搜索分类采用双列，辅助功能大字号切为单列；搜索结果使用纵向列表和“最佳结果／艺人／专辑／歌曲／播放列表”分类，提交搜索后收起键盘。播放列表分类目前匹配本地资料库。
-- 资料库使用原生平铺列表；主页公开内容加载结束后仍无内容时，在可用区域居中显示 ELK 标志、说明与重试入口，不把未登录当作阻挡条件。
+- 资料库使用原生平铺列表；主页公开内容加载结束后仍无内容时，在可用区域居中显示 Miulu 标志、说明与重试入口，不把未登录当作阻挡条件。
 - iOS 艺人／专辑详情共用沉浸式头图：图片延伸到状态栏与导航栏下方，以封面取色承接页面背景，标题与播放按钮居中。仅内容区显示标题，收藏保留在工具栏，不增加 info 按钮。专辑使用编号歌曲列表，艺人近期专辑使用紧凑卡片与纵向歌曲排行。
 
 ## Miulu 混合歌单（2026-10-11）
@@ -64,7 +64,7 @@
 最低系统版本沿用项目中的 iOS 26.5。先选择已安装的兼容模拟器，再构建：
 
 ```sh
-xcodebuild -project elk.xcodeproj -scheme elk -configuration Debug \
+xcodebuild -project Miulu.xcodeproj -scheme Miulu -configuration Debug \
   -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
   -derivedDataPath .build/codex-derived-data-ios CODE_SIGN_IDENTITY=- build
 ```
@@ -197,7 +197,7 @@ xcodebuild -project elk.xcodeproj -scheme elk -configuration Debug \
 
 ## 系统播放与桌面小组件
 
-详见 [NowPlaying.md](NowPlaying.md) 和 [Widgets.md](Widgets.md)。冷启动不恢复歌曲或自动播放；实时歌词在设置里单独开关，收起灵动岛显示 Elk 标志与专辑封面，展开后显示歌词。
+详见 [NowPlaying.md](NowPlaying.md) 和 [Widgets.md](Widgets.md)。冷启动不恢复歌曲或自动播放；实时歌词在设置里单独开关，收起灵动岛显示 Miulu 标志与专辑封面，展开后显示歌词。
 
 - 歌词滚动保留逐行错峰，不因快歌或歌词密集改成整段滚动。音画同步偏差与动画表现分开处理。
 

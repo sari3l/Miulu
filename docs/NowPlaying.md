@@ -10,12 +10,12 @@ Miulu 通过 `INPlayMediaIntent` 提交一个可更新的“继续播放”建�
 
 「设置 → 实时歌词 → 锁屏与灵动岛歌词」默认关闭。开启后，前台开始播放会创建 ActivityKit 活动；正在播放的音频进入后台仍随歌词行、暂停、切歌和跳转更新。关闭设置、播放失败或下次冷启动会结束活动。用户手动移除活动后，同一首歌不会反复创建。
 
-- 灵动岛收起：左侧 Elk 鹿角，右侧 24pt 圆角专辑封面；没有封面时使用音符占位，不展示歌词文字。
-- 灵动岛展开、锁屏：歌名、艺人、当前句和译文或下一句。锁屏卡片左侧为 48pt 圆角专辑封面，右侧为 Elk 鹿角标志；没有封面时使用音符占位。
+- 灵动岛收起：左侧 Miulu 鹿角，右侧 24pt 圆角专辑封面；没有封面时使用音符占位，不展示歌词文字。
+- 灵动岛展开、锁屏：歌名、艺人、当前句和译文或下一句。锁屏卡片左侧为 48pt 圆角专辑封面，右侧为 Miulu 鹿角标志；没有封面时使用音符占位。
 - 歌词未到第一句、正在加载或不存在逐句歌词时显示对应状态。
 - 长时间未收到更新时使用 staleDate 回退到打开应用同步的提示。
 
-实时活动只传递有长度上限的文字、状态和封面缓存文件名，属性和内容总计不超过 4 KB，不包含账号凭证或音乐地址。主应用复用小组件封面缓存，通过 App Group 提供图片；扩展无网络请求，读取后按展示位置降采样为 72px / 24pt（灵动岛）或 144px / 48pt（锁屏）再交给 ActivityKit。切歌立即清除上一首封面，晚到的旧请求不能覆盖新封面；关闭实时歌词时取消图片任务。Elk 标志使用 24pt 的专用 1x/2x/3x 模板资源，符合实时活动的图片尺寸约束。
+实时活动只传递有长度上限的文字、状态和封面缓存文件名，属性和内容总计不超过 4 KB，不包含账号凭证或音乐地址。主应用复用小组件封面缓存，通过 App Group 提供图片；扩展无网络请求，读取后按展示位置降采样为 72px / 24pt（灵动岛）或 144px / 48pt（锁屏）再交给 ActivityKit。切歌立即清除上一首封面，晚到的旧请求不能覆盖新封面；关闭实时歌词时取消图片任务。Miulu 标志使用 24pt 的专用 1x/2x/3x 模板资源，符合实时活动的图片尺寸约束。
 
 桌面歌词小组件也随播放换句，以当前句/下一句向上滚动；其刷新独立于实时活动开关，详见 [Widgets.md](Widgets.md)。
 
@@ -38,7 +38,7 @@ Miulu 通过 `INPlayMediaIntent` 提交一个可更新的“继续播放”建�
 - 自动过渡（Automix）使用双 AVPlayer：结束前 20 秒内预解析、加载并预热下一首，准备成功后在末尾最多 5 秒内交叠播放，用等功率曲线淡出前一首、淡入后一首；交叠最多占前后任一首时长的四分之一。只有下一首实际开始推进才降低前一首音量。预取不消费队列；手动切歌、跳进度、暂停或关闭过渡会取消预取／交叠，迟到的解析不能覆盖用户操作。
 - 单曲循环、未准备好的流、外部 AirPlay 播放使用普通切换。网络或渠道无法提供可播放音频时，无法承诺无间断；仍执行原有的渠道回退与失败跳过。
 
-这里实现的是用户要求的交叠淡入淡出。[Apple 官方说明](https://support.apple.com/en-us/105067)将固定时长淡入淡出称为 Crossfade，AutoMix 还会根据音乐动态选择过渡；Elk 没有实现 Apple 的节拍匹配或音乐分析算法。
+这里实现的是用户要求的交叠淡入淡出。[Apple 官方说明](https://support.apple.com/en-us/105067)将固定时长淡入淡出称为 Crossfade，AutoMix 还会根据音乐动态选择过渡；Miulu 没有实现 Apple 的节拍匹配或音乐分析算法。
 
 `script/check_playback_intent.sh` 包含随机／循环、手动优先、自动连播补充与迟到结果，以及真实 AVPlayer 双路播放、音量曲线和取消过渡的回归场景（`script/check_playback_modes.swift`）。
 
@@ -48,7 +48,7 @@ Miulu 通过 `INPlayMediaIntent` 提交一个可更新的“继续播放”建�
 
 前台／后台分别采集 52／51 组双路时钟、速率与音量；后台采样的 `UIApplication.State` 全部为 `.background`，输出为扬声器、48 kHz。结果和原始采样在 `.build/playback-device-evidence/{foreground,background}-report.json`，两路音量平方和与设定音量平方的误差小于 3×10⁻⁸。此验证使用生成音频与确定性推荐，不代表所有远程渠道均可用，也不替代 AirPlay、来电和真实歌曲过渡的听感测试。`script/check_playback_intent.sh` 再次通过 128 项断言，控制栏状态回归通过。
 
-真机探针仅在显式定义 `ELK_PLAYBACK_DEVICE_TEST` 并以 `--playback-device-probe` 启动时可用，入口为 `PlaybackDeviceProbe.swift`，报告写入应用容器的 `Documents/playback-device-report.json`；普通构建不包含该入口。测试完成后重新安装并启动普通构建。
+真机探针仅在显式定义 `MIULU_PLAYBACK_DEVICE_TEST` 并以 `--playback-device-probe` 启动时可用，入口为 `PlaybackDeviceProbe.swift`，报告写入应用容器的 `Documents/playback-device-report.json`；普通构建不包含该入口。测试完成后重新安装并启动普通构建。
 
 播放页大封面与歌词／队列页小封面由同一个持续存在的图片视图绘制，使用布局锚点切换目标位置和尺寸，在打开、关闭面板时连续移动、缩放，避免两个图片视图交替淡入淡出产生双影；启用减少动态效果时不使用切换动画。
 
@@ -66,12 +66,12 @@ AVKit 的源图层是启停动画的回收目标，固定为页面右下角的 1
 
 ## 验证记录（2026-09-24）
 
-- iOS 26.5 主应用与 ElkWidgets 扩展构建成功，macOS 构建回归成功。
+- iOS 26.5 主应用与 MiuluWidgets 扩展构建成功，macOS 构建回归成功。
 - `script/check_live_lyrics.sh`：歌词边界、前奏、翻译、跳转、暂停、加载/缺失歌词、过期时间修正与 Unicode 4 KB 上限通过。
 - `script/check_ios_audio_events.sh <simulator UUID>`：真实 iOS 26.5 命令行探针运行，17 项合成通知断言通过；不等同真实来电/耳机硬件测试。
 - `script/check_audio_session.sh`、`script/check_now_playing_artwork.sh` 通过。
 - 独立 iPhone 17 Pro / iOS 26.5 模拟器：普通冷启动及 recent 深链保持未播放；明确的小组件播放深链启动真实 QQ 歌单，未登录的网易歌单有明确错误；ActivityKit 创建和后台逐句更新由系统日志确认，锁屏歌词和灵动岛已显示。
-- 锁屏封面修正：实际播放「永远在身边」后确认左侧专辑封面与右侧 Elk 鹿角正常显示；截图位于 `.build/system-surfaces-qa/live-lyrics-cover-logo.png`。
+- 锁屏封面修正：实际播放「永远在身边」后确认左侧专辑封面与右侧 Miulu 鹿角正常显示；截图位于 `.build/system-surfaces-qa/live-lyrics-cover-logo.png`。
 - 系统播放器的音频路由、锁屏远程按钮、AirPlay 与真机 App Group 签名仍需真机验证。当前模拟器系统 UI 自动化与截图偶有不同步，未把未完成的远程控制交互计为通过。
 
 官方参考：[媒体信息发布与播放交互](https://developer.apple.com/videos/play/wwdc2022/110338/)、[ActivityKit 实时活动](https://developer.apple.com/documentation/activitykit/displaying-live-data-with-live-activities)、[实时活动动画限制](https://developer.apple.com/documentation/widgetkit/animating-data-updates-in-widgets-and-live-activities)。

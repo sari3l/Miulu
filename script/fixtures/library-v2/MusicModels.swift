@@ -71,7 +71,7 @@ enum PlaylistOwnership: String, Codable, CaseIterable, Sendable {
     case account
 }
 
-enum ElkSchema {
+enum MiuluSchema {
     static let models: [any PersistentModel.Type] = [
         Artist.self,
         Album.self,

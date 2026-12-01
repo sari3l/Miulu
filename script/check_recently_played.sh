@@ -5,12 +5,12 @@ if [[ "${RECENT_PROBE_COMPILE_ONLY:-0}" == "1" && -z "${RECENT_PROBE_OUTPUT_DIR:
     echo "RECENT_PROBE_COMPILE_ONLY requires RECENT_PROBE_OUTPUT_DIR" >&2
     exit 2
 fi
-probe_dir="$(mktemp -d "${TMPDIR:-/tmp}/elk-recently-played.XXXXXX")"
+probe_dir="$(mktemp -d "${TMPDIR:-/tmp}/miulu-recently-played.XXXXXX")"
 trap 'rm -rf "$probe_dir"' EXIT
 source "$project_root/script/support/BrowseProbeCompiler.sh"
 requested_manifest="${probe_manifest:-}"
-sed '/^nonisolated struct MusicCatalogService/,$d' "$project_root/elk/Services/MusicCatalogService.swift" > "$probe_dir/Snapshots.swift"
-sed '/var recentPlayCount: Int = 0/d' "$project_root/elk/Models/MusicModels.swift" > "$probe_dir/LegacyModels.swift"
+sed '/^nonisolated struct MusicCatalogService/,$d' "$project_root/Miulu/Services/MusicCatalogService.swift" > "$probe_dir/Snapshots.swift"
+sed '/var recentPlayCount: Int = 0/d' "$project_root/Miulu/Models/MusicModels.swift" > "$probe_dir/LegacyModels.swift"
 cat > "$probe_dir/Legacy.swift" <<'SWIFT'
 import Foundation
 import SwiftData
@@ -26,7 +26,7 @@ extension PlaylistEntry {
 @main struct LegacyFixture {
     @MainActor static func main() throws {
         let config = ModelConfiguration(url: URL(fileURLWithPath: CommandLine.arguments[1]))
-        let container = try ModelContainer(for: Schema(ElkSchema.models), configurations: [config])
+        let container = try ModelContainer(for: Schema(MiuluSchema.models), configurations: [config])
         let context = ModelContext(container)
         let playlist = Playlist(source: .mock, providerID: "recent", name: "最近播放", kind: .recentlyPlayed)
         for count in [2, 3] {
@@ -40,29 +40,29 @@ extension PlaylistEntry {
 SWIFT
 if [[ -n "$requested_manifest" ]]; then probe_manifest="${requested_manifest%.sha256}.legacy.sha256"; fi
 compile_browse_probe -O -parse-as-library -swift-version 6 -strict-concurrency=complete -default-isolation MainActor -module-name RecentPlaybackProbe \
-    "$project_root/elk/Library/LibraryReadSnapshot.swift" \
-    "$project_root/elk/Models/LibraryIdentityAlias.swift" \
-    "$probe_dir/LegacyModels.swift" "$project_root/elk/Models/MusicDisplayText.swift" "$project_root/elk/Models/LocalLibraryRecords.swift" \
+    "$project_root/Miulu/Library/LibraryReadSnapshot.swift" \
+    "$project_root/Miulu/Models/LibraryIdentityAlias.swift" \
+    "$probe_dir/LegacyModels.swift" "$project_root/Miulu/Models/MusicDisplayText.swift" "$project_root/Miulu/Models/LocalLibraryRecords.swift" \
     "$probe_dir/Snapshots.swift" "$probe_dir/Legacy.swift" -o "$probe_dir/legacy"
 probe_manifest="$requested_manifest"
 compile_browse_probe -O -parse-as-library -swift-version 6 -strict-concurrency=complete -default-isolation MainActor -module-name RecentPlaybackProbe \
-    "$project_root/elk/Library/LibraryReadSnapshot.swift" \
-    "$project_root/elk/Models/LibraryIdentityAlias.swift" \
-    "$project_root/elk/Library/LibraryBrowseCache.swift" \
-    "$project_root/elk/Models/MusicModels.swift" \
-    "$project_root/elk/Models/MusicDisplayText.swift" \
-    "$project_root/elk/Models/LocalLibraryRecords.swift" \
+    "$project_root/Miulu/Library/LibraryReadSnapshot.swift" \
+    "$project_root/Miulu/Models/LibraryIdentityAlias.swift" \
+    "$project_root/Miulu/Library/LibraryBrowseCache.swift" \
+    "$project_root/Miulu/Models/MusicModels.swift" \
+    "$project_root/Miulu/Models/MusicDisplayText.swift" \
+    "$project_root/Miulu/Models/LocalLibraryRecords.swift" \
     "$probe_dir/Snapshots.swift" \
-    "$project_root/elk/Services/UnifiedCatalogIdentity.swift" \
-    "$project_root/elk/Library/PlaylistLibrarySnapshot.swift" \
-    "$project_root/elk/Features/Catalog/RelatedArtistDerivation.swift" \
-    "$project_root/elk/Library/LibraryBrowseIndex.swift" \
-    "$project_root/elk/Library/LibraryReadStore.swift" \
-    "$project_root/elk/Library/LibraryBrowseLifecycle.swift" \
-    "$project_root/elk/Library/LibraryPersistence.swift" \
-    "${RECENT_HISTORY_SOURCE:-$project_root/elk/Library/RecentPlaybackHistory.swift}" \
-    "$project_root/elk/Features/Details/Views/RecentlyPlayedArtworkLayout.swift" \
-    "$project_root/elk/Features/Home/Discovery/HomeRecentlyPlayedAlbumDestination.swift" \
+    "$project_root/Miulu/Services/UnifiedCatalogIdentity.swift" \
+    "$project_root/Miulu/Library/PlaylistLibrarySnapshot.swift" \
+    "$project_root/Miulu/Features/Catalog/RelatedArtistDerivation.swift" \
+    "$project_root/Miulu/Library/LibraryBrowseIndex.swift" \
+    "$project_root/Miulu/Library/LibraryReadStore.swift" \
+    "$project_root/Miulu/Library/LibraryBrowseLifecycle.swift" \
+    "$project_root/Miulu/Library/LibraryPersistence.swift" \
+    "${RECENT_HISTORY_SOURCE:-$project_root/Miulu/Library/RecentPlaybackHistory.swift}" \
+    "$project_root/Miulu/Features/Details/Views/RecentlyPlayedArtworkLayout.swift" \
+    "$project_root/Miulu/Features/Home/Discovery/HomeRecentlyPlayedAlbumDestination.swift" \
     "$project_root/script/check_recently_played.swift" \
     -o "$probe_dir/probe"
 if [[ -n "${RECENT_PROBE_OUTPUT_DIR:-}" ]]; then

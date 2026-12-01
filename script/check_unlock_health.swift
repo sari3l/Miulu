@@ -85,7 +85,7 @@ private actor Calls {
         expect(UnlockFailureScope.classify(PyncmdError.httpStatus(429)) == .connection, "rate limiting enters cooldown")
         expect(UnlockFailureScope.classify(PyncmdError.streamUnavailable) == .recording, "missing pyncmd stream is not a network outage")
 
-        let suite = "elk.unlock.fixture.\(UUID().uuidString)"
+        let suite = "miulu.unlock.fixture.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
         let calls = Calls()
@@ -179,7 +179,7 @@ private actor Calls {
     }
 
     @MainActor static func checkExperiments() async throws {
-        let suite = "elk.unlock.experiments.\(UUID())"
+        let suite = "miulu.unlock.experiments.\(UUID())"
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
         defaults.set(true, forKey: "unlock.channel.youtube.enabled")

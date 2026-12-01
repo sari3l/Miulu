@@ -4,12 +4,12 @@ project_root="$(cd "$(dirname "$0")/.." && pwd)"
 probe_dir="$(mktemp -d "${TMPDIR:-/tmp}/elk-artwork-transition.XXXXXX")"
 trap 'rm -rf "$probe_dir"' EXIT
 sed '/^nonisolated enum PyncmdArtworkCacheError/,$d' \
-    "$project_root/elk/Services/Unlock/PyncmdArtworkCache.swift" > "$probe_dir/ArtworkRequest.swift"
+    "$project_root/Miulu/Services/Unlock/PyncmdArtworkCache.swift" > "$probe_dir/ArtworkRequest.swift"
 xcrun swiftc -parse-as-library \
     "$probe_dir/ArtworkRequest.swift" \
-    "$project_root/elk/Services/Artwork/ArtworkRequestGate.swift" \
-    "$project_root/elk/Services/Artwork/ArtworkImagePipeline.swift" \
-    "$project_root/elk/Services/Artwork/LocalPlaylistArtworkStore.swift" \
+    "$project_root/Miulu/Services/Artwork/ArtworkRequestGate.swift" \
+    "$project_root/Miulu/Services/Artwork/ArtworkImagePipeline.swift" \
+    "$project_root/Miulu/Services/Artwork/LocalPlaylistArtworkStore.swift" \
     "$project_root/script/check_artwork_transition_cache.swift" \
     -o "$probe_dir/probe"
 "$probe_dir/probe"

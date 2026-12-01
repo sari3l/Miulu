@@ -187,7 +187,7 @@ actor QueueGate {
     let gate = QueueGate()
     let tracks: [Track]
     init() throws {
-        container = try ModelContainer(for: Schema(ElkSchema.models), configurations: [ModelConfiguration(isStoredInMemoryOnly: true)])
+        container = try ModelContainer(for: Schema(MiuluSchema.models), configurations: [ModelConfiguration(isStoredInMemoryOnly: true)])
         context = ModelContext(container)
         context.autosaveEnabled = false
         tracks = ["A", "C", "D"].map { name in
@@ -395,10 +395,10 @@ nonisolated enum ProbeFailure: Error { case failed(String) }
     }
 
     static func queuedPersistence() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("elk-player-writes-\(UUID())")
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("miulu-player-writes-\(UUID())")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let schema = Schema(ElkSchema.models)
+        let schema = Schema(MiuluSchema.models)
         let container = try ModelContainer(for: schema, configurations: [
             ModelConfiguration(schema: schema, url: directory.appendingPathComponent("fixture.store"))
         ])
@@ -557,10 +557,10 @@ nonisolated enum ProbeFailure: Error { case failed(String) }
     }
 
     static func committedHistoryHandoff() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("elk-history-handoff-\(UUID())")
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("miulu-history-handoff-\(UUID())")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let schema = Schema(ElkSchema.models)
+        let schema = Schema(MiuluSchema.models)
         let url = directory.appendingPathComponent("fixture.store")
         let container = try ModelContainer(for: schema, configurations: [ModelConfiguration(schema: schema, url: url)])
         let context = ModelContext(container)
@@ -621,7 +621,7 @@ nonisolated enum ProbeFailure: Error { case failed(String) }
     }
 
     static func main() async throws {
-#if ELK_CARPLAY_PRESENTATION_BASELINE
+#if MIULU_CARPLAY_PRESENTATION_BASELINE
         let carplay = try IntentFixture()
         let pending = try await carplay.pending("pending-B")
         let presentation = CarPlayPresentationBaseline(player: carplay.player)

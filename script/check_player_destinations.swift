@@ -19,7 +19,7 @@ nonisolated struct PyncmdArtworkRequest {
     }
 
     @MainActor static func main() async throws {
-        let container = try ModelContainer(for: Schema(ElkSchema.models),
+        let container = try ModelContainer(for: Schema(MiuluSchema.models),
             configurations: [ModelConfiguration(isStoredInMemoryOnly: true)])
         let context = ModelContext(container)
         context.autosaveEnabled = false

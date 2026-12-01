@@ -15,7 +15,7 @@ struct LibraryIdentityProbe {
         try await checkRecentPlaybackCache()
         try await checkArtistPresentation()
         let savedID = try await seedAndCheck(url: url)
-        let container = try ModelContainer(for: Schema(ElkSchema.models), configurations: [ModelConfiguration(url: url)])
+        let container = try ModelContainer(for: Schema(MiuluSchema.models), configurations: [ModelConfiguration(url: url)])
         let context = ModelContext(container)
         let tracks = try context.fetch(FetchDescriptor<Track>())
         let matching = tracks.filter { $0.name == "Song" && $0.albumName == "Album" && $0.duration < 202 }
@@ -42,7 +42,7 @@ struct LibraryIdentityProbe {
         for indexed in [false, true] {
             for legacyDrift in [false, true] {
                 let location = url.appendingPathComponent("canonical-\(indexed)-\(legacyDrift).store")
-                let container = try ModelContainer(for: Schema(ElkSchema.models),
+                let container = try ModelContainer(for: Schema(MiuluSchema.models),
                     configurations: [ModelConfiguration(url: location, cloudKitDatabase: .none)])
                 let context = ModelContext(container)
                 let qq = value(.qq, "preferred", title: "Canonical Song")
@@ -67,7 +67,7 @@ struct LibraryIdentityProbe {
                 try context.save()
                 // Reopen when simulating a previous release: no live import
                 // index or in-process fix may hide the persisted inconsistency.
-                let reopened = legacyDrift ? try ModelContainer(for: Schema(ElkSchema.models),
+                let reopened = legacyDrift ? try ModelContainer(for: Schema(MiuluSchema.models),
                     configurations: [ModelConfiguration(url: location, cloudKitDatabase: .none)]) : container
                 let testContext = legacyDrift ? ModelContext(reopened) : context
                 let legacyIndex = legacyDrift && indexed ? try await LocalEntityStore.importIndex(in: testContext) : nil
@@ -78,7 +78,7 @@ struct LibraryIdentityProbe {
                 precondition(merged.playCount == 7)
                 precondition(merged.matchKey == "recording:" + UnifiedCatalogIdentity.recordingKey(title: qq.title, artists: qq.artists)!)
                 try testContext.save()
-                let persistedContainer = try ModelContainer(for: Schema(ElkSchema.models),
+                let persistedContainer = try ModelContainer(for: Schema(MiuluSchema.models),
                     configurations: [ModelConfiguration(url: location, cloudKitDatabase: .none)])
                 let reader = ModelContext(persistedContainer)
                 let persisted = try reader.fetch(FetchDescriptor<LocalTrackRecord>())
@@ -102,7 +102,7 @@ struct LibraryIdentityProbe {
     }
 
     @MainActor static func checkRecentPlaybackCache() async throws {
-        let container = try ModelContainer(for: Schema(ElkSchema.models), configurations: [ModelConfiguration(isStoredInMemoryOnly: true)])
+        let container = try ModelContainer(for: Schema(MiuluSchema.models), configurations: [ModelConfiguration(isStoredInMemoryOnly: true)])
         let context = ModelContext(container)
         let record = LocalTrackRecord(matchKey: "history-cache")
         record.title = "Saved song"; record.artistNames = ["Artist"]
@@ -138,7 +138,7 @@ struct LibraryIdentityProbe {
     }
 
     @MainActor static func checkArtistPresentation() async throws {
-        let container = try ModelContainer(for: Schema(ElkSchema.models), configurations: [ModelConfiguration(isStoredInMemoryOnly: true)])
+        let container = try ModelContainer(for: Schema(MiuluSchema.models), configurations: [ModelConfiguration(isStoredInMemoryOnly: true)])
         let context = ModelContext(container)
         let artist = Artist(source: .netease, providerID: "jay", name: "周杰倫", isInLibrary: false)
         let track = Track(source: .netease, providerID: "nocturne", playbackID: "nocturne", name: "夜曲",
@@ -175,7 +175,7 @@ struct LibraryIdentityProbe {
     }
 
     @MainActor static func checkCache() async throws {
-        let container = try ModelContainer(for: Schema(ElkSchema.models), configurations: [ModelConfiguration(isStoredInMemoryOnly: true)])
+        let container = try ModelContainer(for: Schema(MiuluSchema.models), configurations: [ModelConfiguration(isStoredInMemoryOnly: true)])
         let context = ModelContext(container)
         let playlist = Playlist(source: .mock, providerID: "cache-test", name: "Cache test")
         context.insert(playlist)
@@ -232,7 +232,7 @@ struct LibraryIdentityProbe {
     }
 
     @MainActor static func seedAndCheck(url: URL) async throws -> UUID {
-        let container = try ModelContainer(for: Schema(ElkSchema.models), configurations: [ModelConfiguration(url: url)])
+        let container = try ModelContainer(for: Schema(MiuluSchema.models), configurations: [ModelConfiguration(url: url)])
         let context = ModelContext(container)
         func make(_ source: CatalogSource, _ id: String, name: String = "Song", duration: Double = 200) -> Track {
             let artist = Artist(source: source, providerID: "artist-\(id)", name: "Artist", isInLibrary: false)

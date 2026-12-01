@@ -5,6 +5,13 @@ nonisolated struct PyncmdArtworkRequest {
     var reference: String { "" }
 }
 
+// Native MusicKit is a boundary of this directory/cache probe. It is exercised
+// by platform builds; this fixture never prompts for real device permissions.
+nonisolated enum AppleMusicCatalog {
+    static func categories() async throws -> [SearchBrowseCategory] { throw MusicServiceError.sourceUnavailable }
+    static func playlists(category: SearchBrowseCategory?, page: Int, limit: Int) async throws -> [MusicPlaylistSnapshot] { throw MusicServiceError.sourceUnavailable }
+}
+
 actor CategoryFixture {
     let artworkDelay: Duration
     private(set) var categoriesCalls: [CatalogSource: Int] = [:]

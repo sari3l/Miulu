@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 project_root="$(cd "$(dirname "$0")/.." && pwd)"
-probe_dir="$(mktemp -d "${TMPDIR:-/tmp}/elk-catalog-cache.XXXXXX")"
+probe_dir="$(mktemp -d "${TMPDIR:-/tmp}/miulu-catalog-cache.XXXXXX")"
 trap 'rm -rf "$probe_dir"' EXIT
-python3 - "$project_root" "$probe_dir" "${ELK_CATALOG_SERVICE_SOURCE:-$project_root/elk/Services/MusicCatalogService.swift}" <<'PY'
+python3 - "$project_root" "$probe_dir" "${MIULU_CATALOG_SERVICE_SOURCE:-$project_root/Miulu/Services/MusicCatalogService.swift}" <<'PY'
 import sys
 from pathlib import Path
 root, out, catalog_source = map(Path, sys.argv[1:])
-s = (root / 'elk/Services/Netease/NeteaseMusicService.swift').read_text()
+s = (root / 'Miulu/Services/Netease/NeteaseMusicService.swift').read_text()
 methods = s[s.index('    func artistContent('):s.index('    func artistTracks(')]
 methods += s[s.index('    func albumTracks('):s.index('    func clearArtworkCache()')]
 fixture = '''import Foundation
@@ -42,9 +42,9 @@ facade += catalog[a:b]
 PY
 xcrun swiftc -O -parse-as-library -swift-version 6 -strict-concurrency=complete \
     -default-isolation MainActor -enable-upcoming-feature NonisolatedNonsendingByDefault \
-    "$project_root/elk/Services/Storage/CatalogSnapshotLoader.swift" \
-    "$project_root/elk/Services/Storage/CatalogPlaylistSnapshots.swift" \
-    "${ELK_RESPONSE_CACHE_SOURCE:-$project_root/elk/Services/Storage/CatalogResponseCache.swift}" \
+    "$project_root/Miulu/Services/Storage/CatalogSnapshotLoader.swift" \
+    "$project_root/Miulu/Services/Storage/CatalogPlaylistSnapshots.swift" \
+    "${MIULU_RESPONSE_CACHE_SOURCE:-$project_root/Miulu/Services/Storage/CatalogResponseCache.swift}" \
     "$probe_dir/NeteaseFixture.swift" "$probe_dir/CatalogFacade.swift" \
     "$project_root/script/check_catalog_request_cache.swift" -o "$probe_dir/probe"
 "$probe_dir/probe"

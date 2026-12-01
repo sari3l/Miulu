@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 project_root="$(cd "$(dirname "$0")/.." && pwd)"
-if [[ -n "${ELK_ENGINE_VALIDATION_DIR:-}" ]]; then
-    probe_dir="$ELK_ENGINE_VALIDATION_DIR/entity_persistence"
+if [[ -n "${MIULU_ENGINE_VALIDATION_DIR:-}" ]]; then
+    probe_dir="$MIULU_ENGINE_VALIDATION_DIR/entity_persistence"
     mkdir -p "$probe_dir"
 else
-    probe_dir="$(mktemp -d "${TMPDIR:-/tmp}/elk-entity_persistence.XXXXXX")"
+    probe_dir="$(mktemp -d "${TMPDIR:-/tmp}/miulu-entity_persistence.XXXXXX")"
     trap 'rm -rf "$probe_dir"' EXIT
 fi
 # Freeze only the declared source dependencies so concurrent UI work cannot
@@ -22,11 +22,11 @@ for name in paths:
 PYFREEZE
 project_root="$probe_dir/source"
 fixture_database_dir="$(mktemp -d "$probe_dir/database.XXXXXX")"
-sed '/^nonisolated struct MusicCatalogService/,$d' "$project_root/elk/Services/MusicCatalogService.swift" > "$probe_dir/Snapshots.swift"
+sed '/^nonisolated struct MusicCatalogService/,$d' "$project_root/Miulu/Services/MusicCatalogService.swift" > "$probe_dir/Snapshots.swift"
 xcrun swiftc -parse-as-library -module-name EntityProbe \
     "$project_root/script/fixtures/library-v2/MusicModels.swift" \
     "$project_root/script/fixtures/library-v2/LocalLibraryRecords.swift" \
-    "$project_root/elk/Models/MusicDisplayText.swift" "$probe_dir/Snapshots.swift" \
+    "$project_root/Miulu/Models/MusicDisplayText.swift" "$probe_dir/Snapshots.swift" \
     "$project_root/script/fixtures/library-v2/CreateStore.swift" -o "$probe_dir/legacy"
 "$probe_dir/legacy" "$fixture_database_dir/library.store"
 xcrun swiftc -parse-as-library -module-name EntityProbe \
@@ -37,34 +37,34 @@ xcrun swiftc -parse-as-library -module-name EntityProbe \
     -enable-upcoming-feature InferSendableFromCaptures \
     -enable-upcoming-feature NonisolatedNonsendingByDefault \
     -enable-upcoming-feature MemberImportVisibility \
-    "$project_root/elk/Models/MusicModels.swift" "$project_root/elk/Models/LocalLibraryRecords.swift" \
-    "$project_root/elk/Library/LibraryReadSnapshot.swift" \
-    "$project_root/elk/Models/LibraryIdentityAlias.swift" \
-    "$project_root/elk/Models/MusicDisplayText.swift" "$probe_dir/Snapshots.swift" \
-    "$project_root/elk/Services/UnifiedCatalogIdentity.swift" \
-    "$project_root/elk/Services/Storage/CatalogResponseCache.swift" \
-    "$project_root/elk/Data/CatalogSearchImporter.swift" \
-    "$project_root/elk/Library/LocalEntityStore.swift" \
-    "$project_root/elk/Library/LocalEntityEngine.swift" \
-    "$project_root/elk/Library/LocalEntityEngine+Aliases.swift" \
-    "$project_root/elk/Library/LibraryWriteReceipt.swift" \
-    "$project_root/elk/Library/LocalEntityEngine+Legacy.swift" \
-    "$project_root/elk/Library/BackgroundLibraryWriteError.swift" \
-    "$project_root/elk/Library/UnifiedRecordingStore.swift" \
-    "$project_root/elk/Library/LocalLibraryIdentityStore.swift" \
-    "$project_root/elk/Library/RecentPlaybackHistory.swift" \
-    "$project_root/elk/Library/PlaylistLibrarySnapshot.swift" \
-    "$project_root/elk/Features/Catalog/RelatedArtistDerivation.swift" \
-    "$project_root/elk/Library/LibraryBrowseIndex.swift" \
-    "$project_root/elk/Library/LibraryBrowseCache.swift" \
-    "$project_root/elk/Library/LibraryReadStore.swift" \
-    "$project_root/elk/Library/LibraryBrowseLifecycle.swift" \
-    "$project_root/elk/Library/LibraryPersistence.swift" \
-    "$project_root/elk/Library/LibraryCommitTicket.swift" \
-    "$project_root/elk/Library/LibraryWriteHooks.swift" \
-    "$project_root/elk/Library/BackgroundLibraryWriter.swift" \
-    "$project_root/elk/Library/LibraryReceiptHydrator.swift" \
-    "$project_root/elk/Library/AccountPlaylistImporter.swift" \
+    "$project_root/Miulu/Models/MusicModels.swift" "$project_root/Miulu/Models/LocalLibraryRecords.swift" \
+    "$project_root/Miulu/Library/LibraryReadSnapshot.swift" \
+    "$project_root/Miulu/Models/LibraryIdentityAlias.swift" \
+    "$project_root/Miulu/Models/MusicDisplayText.swift" "$probe_dir/Snapshots.swift" \
+    "$project_root/Miulu/Services/UnifiedCatalogIdentity.swift" \
+    "$project_root/Miulu/Services/Storage/CatalogResponseCache.swift" \
+    "$project_root/Miulu/Data/CatalogSearchImporter.swift" \
+    "$project_root/Miulu/Library/LocalEntityStore.swift" \
+    "$project_root/Miulu/Library/LocalEntityEngine.swift" \
+    "$project_root/Miulu/Library/LocalEntityEngine+Aliases.swift" \
+    "$project_root/Miulu/Library/LibraryWriteReceipt.swift" \
+    "$project_root/Miulu/Library/LocalEntityEngine+Legacy.swift" \
+    "$project_root/Miulu/Library/BackgroundLibraryWriteError.swift" \
+    "$project_root/Miulu/Library/UnifiedRecordingStore.swift" \
+    "$project_root/Miulu/Library/LocalLibraryIdentityStore.swift" \
+    "$project_root/Miulu/Library/RecentPlaybackHistory.swift" \
+    "$project_root/Miulu/Library/PlaylistLibrarySnapshot.swift" \
+    "$project_root/Miulu/Features/Catalog/RelatedArtistDerivation.swift" \
+    "$project_root/Miulu/Library/LibraryBrowseIndex.swift" \
+    "$project_root/Miulu/Library/LibraryBrowseCache.swift" \
+    "$project_root/Miulu/Library/LibraryReadStore.swift" \
+    "$project_root/Miulu/Library/LibraryBrowseLifecycle.swift" \
+    "$project_root/Miulu/Library/LibraryPersistence.swift" \
+    "$project_root/Miulu/Library/LibraryCommitTicket.swift" \
+    "$project_root/Miulu/Library/LibraryWriteHooks.swift" \
+    "$project_root/Miulu/Library/BackgroundLibraryWriter.swift" \
+    "$project_root/Miulu/Library/LibraryReceiptHydrator.swift" \
+    "$project_root/Miulu/Library/AccountPlaylistImporter.swift" \
     "$project_root/script/check_entity_persistence.swift" -o "$probe_dir/probe"
 "$probe_dir/probe" "$fixture_database_dir/library.store"
 "$probe_dir/probe" "$fixture_database_dir/library.store" --reopen

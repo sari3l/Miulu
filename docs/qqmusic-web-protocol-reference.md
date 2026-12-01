@@ -1,16 +1,16 @@
 # QQ Music 网页协议参考
 
 > 最后核对：**2026-09-02（Asia/Shanghai）**
-> 状态：基于 QQ Music 官网页面脚本、官方域名响应与 Elk 实现验证的内部协议记录。
+> 状态：基于 QQ Music 官网页面脚本、官方域名响应与 Miulu 实现验证的内部协议记录。
 > 注意：这不是腾讯公开、授权或承诺稳定的开放 API；参数、常量、模块名和响应结构都可能无预告变化。
 
-本文面向 Elk 后续维护者和希望复用研究方法的其他项目。固定 `appid`、`client_id`、redirect URI 和其他客户端参数只是 QQ Music 注册客户端在核对日期的官网观察，**不代表腾讯授权其他产品照搬使用**。其他项目进入生产前必须取得提供方许可或使用获授权的客户端配置，并独立完成服务条款、隐私、数据跨境和安全审查。
+本文面向 Miulu 后续维护者和希望复用研究方法的其他项目。固定 `appid`、`client_id`、redirect URI 和其他客户端参数只是 QQ Music 注册客户端在核对日期的官网观察，**不代表腾讯授权其他产品照搬使用**。其他项目进入生产前必须取得提供方许可或使用获授权的客户端配置，并独立完成服务条款、隐私、数据跨境和安全审查。
 
 文中严格区分：
 
 - **官网观察**：核对日期能从官网脚本或官方域名响应直接确认。
-- **Elk 策略**：为安全、并发一致性或产品体验增加的约束，不属于 QQ Music 协议。
-- **研究储备**：已定位格式，但尚未在 Elk 生产路径完整落地。
+- **Miulu 策略**：为安全、并发一致性或产品体验增加的约束，不属于 QQ Music 协议。
+- **研究储备**：已定位格式，但尚未在 Miulu 生产路径完整落地。
 
 ## 1. 范围与边界
 
@@ -18,7 +18,7 @@
 
 本文不提供验证码、设备确认、地区、版权、VIP、风控或账号限制的绕过，也不允许自动批量登录、抓取浏览器 Cookie、复用他人凭据或二维码代扫。
 
-本文是本仓库 QQ Music **协议事实和研究基线**的权威入口；[Elk 登录与接口契约](./qqmusic-web-auth-api.md) 记录当前产品实现差异、合同脚本和人工验收。两者发生冲突时，协议事实按本文重新核对，Elk 当前行为以代码和合同脚本为准。
+本文是本仓库 QQ Music **协议事实和研究基线**的权威入口；[Miulu 登录与接口契约](./qqmusic-web-auth-api.md) 记录当前产品实现差异、合同脚本和人工验收。两者发生冲突时，协议事实按本文重新核对，Miulu 当前行为以代码和合同脚本为准。
 
 ```text
 QQ / 微信官方扫码
@@ -100,7 +100,7 @@ Cookie: 匿名调用不发送；认证调用只发送匹配目标域和用途的
 
 响应必须按二进制处理。最重要的不变量是：**签名输入与 AES-GCM 明文必须是同一份 UTF-8 JSON bytes。** 签名后不能重新序列化 JSON。
 
-**Elk 当前行为**：搜索接口具备匿名能力，但存在 credential 时会先携带当前会话；若收到已分类的会话失效码，会在 revision 校验后清理该会话并匿名重试。歌词固定匿名。不要把“上游可匿名”误读为“当前所有调用都与登录态隔离”。
+**Miulu 当前行为**：搜索接口具备匿名能力，但存在 credential 时会先携带当前会话；若收到已分类的会话失效码，会在 revision 校验后清理该会话并匿名重试。歌词固定匿名。不要把“上游可匿名”误读为“当前所有调用都与登录态隔离”。
 
 ### 2.3 `zzc` 签名
 
@@ -173,7 +173,7 @@ Referer: 对应官方回调页
 - QQ：`QQConnectLogin.LoginServer / QQLogin`
 - 微信：`music.login.LoginServer / Login`
 
-**Elk 策略**：只有显式提供 login exchange endpoints 时才能进入明文分支；普通资源禁止自动退回 `musicu.fcg`。
+**Miulu 策略**：只有显式提供 login exchange endpoints 时才能进入明文分支；普通资源禁止自动退回 `musicu.fcg`。
 
 ## 4. QQ 二维码登录
 
@@ -332,7 +332,7 @@ musicid 或 str_musicid
 musickey
 ```
 
-`loginType` 用于区分 provider（微信=`1`、QQ=`2`），但不是 ID + key 有效组合的第三个必需字段；exchange 未返回时，Elk 按本轮登录 provider 推断。
+`loginType` 用于区分 provider（微信=`1`、QQ=`2`），但不是 ID + key 有效组合的第三个必需字段；exchange 未返回时，Miulu 按本轮登录 provider 推断。
 
 exchange 可能在 JSON 或 `Set-Cookie` 返回数据。只接受 allowlist；JSON 与 Cookie 同时提供 ID/key 时要求一致；JSON 缺失时才用 Cookie 补齐；不要保存完整响应头、临时 Cookie jar 或未知字段。
 
@@ -360,7 +360,7 @@ allowlist 只表示解析器可以识别，不表示所有字段都应持久化�
 | 账号标识/个人数据 | `musicid`、`openid`、`unionid`、`encryptUin`、`wxuin`、昵称和头像 | 数据最小化，说明用途与保留期，不写遥测或公开日志 |
 | 生命周期/类型元数据 | `expired_at`、`musickeyCreateTime`、`keyExpiresIn`、`loginType` | 仅用于过期和 provider 判断，不据此扩大权限 |
 
-Elk 使用 `WhenUnlockedThisDeviceOnly` Keychain item；其他平台必须提供等价的 OS 安全存储和不可同步备份语义。不得把解析到的完整 exchange 响应直接落盘。
+Miulu 使用 `WhenUnlockedThisDeviceOnly` Keychain item；其他平台必须提供等价的 OS 安全存储和不可同步备份语义。不得把解析到的完整 exchange 响应直接落盘。
 
 认证业务请求至少组装：
 
@@ -385,7 +385,7 @@ needNewCode=0
 loginUin=<musicid>
 ```
 
-展示字段为 `data.creator.nick` 和 `data.creator.headpic`。账号 identity 应使用 credential `musicid`。**Elk 策略**：profile 成功后才发布会话并写 Keychain。
+展示字段为 `data.creator.nick` 和 `data.creator.headpic`。账号 identity 应使用 credential `musicid`。**Miulu 策略**：profile 成功后才发布会话并写 Keychain。
 
 ## 7. 资源接口矩阵
 
@@ -456,7 +456,7 @@ loginUin=<musicid>
 
 `songtype` 优先使用歌曲响应中的真实 `type/songtype`，缺失时才回退 `0`。完整播放不发送 `filename`，不得通过 `M800/M500/C400` 枚举资源。
 
-响应读取 `data.midurlinfo[].songmid/purl`。完整 HTTPS `purl` 校验后直接使用；相对 `purl` 按顺序尝试全部合法 `data.thirdip`，再尝试全部合法 `data.sip`，最后使用 `https://ws6.stream.qqmusic.qq.com/`。官网响应还可包含 `data.expiration`，但 Elk 当前尚未用它管理 URL 缓存，不应把该字段描述成已落地行为。
+响应读取 `data.midurlinfo[].songmid/purl`。完整 HTTPS `purl` 校验后直接使用；相对 `purl` 按顺序尝试全部合法 `data.thirdip`，再尝试全部合法 `data.sip`，最后使用 `https://ws6.stream.qqmusic.qq.com/`。官网响应还可包含 `data.expiration`，但 Miulu 当前尚未用它管理 URL 缓存，不应把该字段描述成已落地行为。
 
 当前网页要求先登录，匿名 `GetUrl` 返回 `1000` 并进入登录流程。官网当前可直接确认：
 
@@ -467,15 +467,15 @@ loginUin=<musicid>
 | 未知非零 code | 停止，不切旧 vkey 协议 |
 | 空 `purl` 且无明确码 | 资源不可用，不猜测原因 |
 
-以下是 Elk 对传统上游码的兼容分类，**不是 QQ 官方错误码文档**：
+以下是 Miulu 对传统上游码的兼容分类，**不是 QQ 官方错误码文档**：
 
-| code | Elk 分类 |
+| code | Miulu 分类 |
 | ---: | --- |
 | `104003` | 当前凭据没有该录音的官方播放权益 |
 | `104004` | 未取得有效播放凭据，可继续尝试 Unlock |
 | `104013` | 当前设备受到播放策略限制 |
 
-Elk 防御性地在信封 `code` 和匹配 `midurlinfo[].result` 两处识别这些值；这不表示官网保证固定返回位置。同一歌曲有多个 `midurlinfo` 条目时，Elk 会先扫描全部条目的合法官方 `purl`，只有全部不可用后才按收集到的错误码分类，避免某一音质的拒绝遮住其他可播放条目。全部条目不可用后，只有明确归类为“歌曲级不可播放”的状态才允许进入 Unlock；设备限制、未知码或传输错误禁止降级。
+Miulu 防御性地在信封 `code` 和匹配 `midurlinfo[].result` 两处识别这些值；这不表示官网保证固定返回位置。同一歌曲有多个 `midurlinfo` 条目时，Miulu 会先扫描全部条目的合法官方 `purl`，只有全部不可用后才按收集到的错误码分类，避免某一音质的拒绝遮住其他可播放条目。全部条目不可用后，只有明确归类为“歌曲级不可播放”的状态才允许进入 Unlock；设备限制、未知码或传输错误禁止降级。
 
 禁止恢复 `CgiGetVkey`、`CgiGetEVkey`、`UrlGetVkey`、文件名猜测、`1000` 后匿名重试或空 `purl` 后拼媒体路径。
 
@@ -491,7 +491,7 @@ music.musichallSong.PlayLyricInfo / GetPlayLyricInfo
 
 不要使用含混的 `songMid`，也不要把数字 ID 放进 `songMID`。正常响应中的 `data.lyric` 和 `data.trans` 是 Base64 UTF-8 LRC；解码后将 `&#10;` 规范为换行，翻译中的 `//` 表示本行无翻译。
 
-**Elk 当前兼容行为**：Base64/UTF-8 解码失败时会返回裁剪后的原字符串，上层可能继续缓存。更安全的跨项目实现应识别响应模式并拒绝缓存密文或无效原串；在 Elk 完成这一加固前，不要把该推荐当作现状。
+**Miulu 当前兼容行为**：Base64/UTF-8 解码失败时会返回裁剪后的原字符串，上层可能继续缓存。更安全的跨项目实现应识别响应模式并拒绝缓存密文或无效原串；在 Miulu 完成这一加固前，不要把该推荐当作现状。
 
 歌词是公共资源，推荐匿名请求；歌词失败不得清除登录态。
 
@@ -501,11 +501,11 @@ music.musichallSong.PlayLyricInfo / GetPlayLyricInfo
 { "songMID": "<mid>", "qrc": 1, "roma": 1, "trans": 1 }
 ```
 
-观察到的边界为 `hex → QQ Music 自定义 Triple-DES 兼容过程 → zlib → UTF-8 XML`。它不能直接替换为标准 3DES。Elk 当前模型只正式支持行级歌词，尚未启用 QRC；实现前必须增加词级时间模型、fixture 和独立缓存模式。
+观察到的边界为 `hex → QQ Music 自定义 Triple-DES 兼容过程 → zlib → UTF-8 XML`。它不能直接替换为标准 3DES。Miulu 当前模型只正式支持行级歌词，尚未启用 QRC；实现前必须增加词级时间模型、fixture 和独立缓存模式。
 
 ## 11. Revision 与并发
 
-以下主要是 Elk 策略，但适合客户端复用：
+以下主要是 Miulu 策略，但适合客户端复用：
 
 - 每次新二维码或登出递增 authorization generation；
 - 每个关键 `await` 后重新检查 generation/token；
@@ -515,13 +515,13 @@ music.musichallSong.PlayLyricInfo / GetPlayLyricInfo
 - 新 credential 先 profile 验证，再发布、递增 revision、持久化；
 - Keychain 失败、取消或并发校验失败时，只回滚自己发布的 revision。
 
-## 12. UnlockService：Elk 应用策略，不是可复用 QQ 协议
+## 12. UnlockService：Miulu 应用策略，不是可复用 QQ 协议
 
-本节只披露 Elk 的项目内数据流和边界，**不构成跨项目接入第三方音源的建议或授权**。其他项目只有在用户明确启用并同意向第三方发送查询、第三方独立提供合法播放权益、且实现符合双方服务条款和适用法律时，才可启用同类产品功能；它不得用于绕过 QQ Music 的版权、VIP、地区或风控限制。
+本节只披露 Miulu 的项目内数据流和边界，**不构成跨项目接入第三方音源的建议或授权**。其他项目只有在用户明确启用并同意向第三方发送查询、第三方独立提供合法播放权益、且实现符合双方服务条款和适用法律时，才可启用同类产品功能；它不得用于绕过 QQ Music 的版权、VIP、地区或风控限制。
 
-**Elk 当前安全缺口/上线前待办**：现有歌曲级不可播放路由会自动进入 Unlock，尚无用户 opt-in、第三方披露和默认关闭 gate。下述数据流是现状说明，不表示这些合规前提已经满足；在 gate 和披露落地前，不应把该功能视为可跨项目复用的合规基线。
+**Miulu 当前安全缺口/上线前待办**：现有歌曲级不可播放路由会自动进入 Unlock，尚无用户 opt-in、第三方披露和默认关闭 gate。下述数据流是现状说明，不表示这些合规前提已经满足；在 gate 和披露落地前，不应把该功能视为可跨项目复用的合规基线。
 
-Elk 当前只有在“QQ 来源 + 官方 GetUrl 路由 + 当前 revision + 全部匹配条目均无合法官方 `purl` + 歌曲级不可播放状态”成立时才进入 UnlockService。歌曲级状态包括未登录、会话失效、无官方播放地址、`104003` 无权益和 `104004` 无播放凭据。解析器先扫描所有匹配条目的官方 URL，再对收集到的 `result` 分类。
+Miulu 当前只有在“QQ 来源 + 官方 GetUrl 路由 + 当前 revision + 全部匹配条目均无合法官方 `purl` + 歌曲级不可播放状态”成立时才进入 UnlockService。歌曲级状态包括未登录、会话失效、无官方播放地址、`104003` 无权益和 `104004` 无播放凭据。解析器先扫描所有匹配条目的官方 URL，再对收集到的 `result` 分类。
 
 真实的两阶段第三方数据流为：
 
@@ -540,7 +540,7 @@ Elk 当前只有在“QQ 来源 + 官方 GetUrl 路由 + 当前 revision + 全�
 
 ## 13. 错误、安全与隐私
 
-Elk 当前兼容分类：
+Miulu 当前兼容分类：
 
 | code | 行为 |
 | ---: | --- |
@@ -562,7 +562,7 @@ Elk 当前兼容分类：
 - Cookie 发送遵守 Domain、Path、Secure 和 expiry；
 - 自动化 probe 只做匿名检查，不读取 Keychain。
 
-**Elk 当前清理缺口**：取消按钮目前只取消 UI task，未统一通知 `QQMusicService` 清空 token/Cookie；部分 exchange、profile 或未知状态失败会保留 actor 临时状态，过期/失败后的二维码图片也可能由 UI 持有到刷新或关闭。实现统一 cancel/finally 清理前，上一条“立即销毁”是目标安全要求，不是已满足的 Elk 行为。
+**Miulu 当前清理缺口**：取消按钮目前只取消 UI task，未统一通知 `QQMusicService` 清空 token/Cookie；部分 exchange、profile 或未知状态失败会保留 actor 临时状态，过期/失败后的二维码图片也可能由 UI 持有到刷新或关闭。实现统一 cancel/finally 清理前，上一条“立即销毁”是目标安全要求，不是已满足的 Miulu 行为。
 
 ## 14. 协议漂移与测试
 
@@ -583,7 +583,7 @@ Elk 当前兼容分类：
 
 bundle 文件名带内容 hash，变化只是审计信号。不能把第三方 GitHub 实现当作唯一真相，也不能在探测失败时自动退回旧协议。
 
-Elk 检查入口：
+Miulu 检查入口：
 
 ```sh
 ./script/check_music_source_contract.sh
@@ -591,17 +591,17 @@ Elk 检查入口：
 ./script/check_qq_unlock_fallback.sh
 ```
 
-## 15. Elk 代码映射
+## 15. Miulu 代码映射
 
 | 能力 | 文件 |
 | --- | --- |
-| 登录、资源协议、credential | `elk/Services/QQMusic/QQMusicService.swift` |
-| 账号抽象与错误 | `elk/Services/MusicSourceService.swift` |
-| Keychain revision gate | `elk/Accounts/KeychainSessionStore.swift` |
-| 播放路由 | `elk/Playback/PlayerController.swift` |
-| 104003 策略 | `elk/Playback/QQPlaybackFallbackPolicy.swift` |
-| 元数据严格匹配 | `elk/Playback/UnblockService.swift` |
-| pyncmd/JOOX transport | `elk/Services/Unlock/PyncmdClient.swift` |
+| 登录、资源协议、credential | `Miulu/Services/QQMusic/QQMusicService.swift` |
+| 账号抽象与错误 | `Miulu/Services/MusicSourceService.swift` |
+| Keychain revision gate | `Miulu/Accounts/KeychainSessionStore.swift` |
+| 播放路由 | `Miulu/Playback/PlayerController.swift` |
+| 104003 策略 | `Miulu/Playback/QQPlaybackFallbackPolicy.swift` |
+| 元数据严格匹配 | `Miulu/Playback/UnblockService.swift` |
+| pyncmd/JOOX transport | `Miulu/Services/Unlock/PyncmdClient.swift` |
 | 官网匿名合同 | `script/check_qqmusic_web_contract.sh` |
 | Unlock 行为 probe | `script/check_qq_unlock_fallback.swift` |
 

@@ -1,8 +1,8 @@
 # QQ Music 网页端登录与接口契约
 
-> QQ Music 协议事实和研究基线以 [QQ Music 网页协议参考](./qqmusic-web-protocol-reference.md) 为唯一入口。本文只记录 Elk 当前实现差异、合同检查和人工验收；出现冲突时，Elk 现状以代码和合同脚本为准。
+> QQ Music 协议事实和研究基线以 [QQ Music 网页协议参考](./qqmusic-web-protocol-reference.md) 为唯一入口。本文只记录 Miulu 当前实现差异、合同检查和人工验收；出现冲突时，Miulu 现状以代码和合同脚本为准。
 
-本文记录 Elk 对 QQ Music 网页端的兼容边界。接口名、参数和响应路径于 **2026-09-02** 通过 `y.qq.com` 当前页面脚本及 QQ Music 官方域名的实际响应核对；它们是网页端内部契约，不是腾讯承诺长期稳定的开放 API。上线前和接口异常时应先运行：
+本文记录 Miulu 对 QQ Music 网页端的兼容边界。接口名、参数和响应路径于 **2026-09-02** 通过 `y.qq.com` 当前页面脚本及 QQ Music 官方域名的实际响应核对；它们是网页端内部契约，不是腾讯承诺长期稳定的开放 API。上线前和接口异常时应先运行：
 
 ```sh
 ./script/check_qqmusic_web_contract.sh
@@ -74,8 +74,8 @@ macOS 和移动端都已有 QQ Music 账号入口，但当前实现统一使用�
 | 歌手歌曲 | `musichall.song_list_server / GetSingerSongList` | `singerMid`, `order=1`, `begin`, `num` | `data.songList[].songInfo`, `data.totalNum` | 匿名可用；不要使用已失效的 `music.musichallSinger.SingerSongList` module |
 | 歌手专辑 | `music.musichallAlbum.AlbumListServer / GetAlbumList` | `singerMid`, `order=0`, `begin`, `num`, `songNumTag=0`, `singerID=0` | `data.albumList`, `data.total` | 匿名可用 |
 | 艺人头像 | `https://y.gtimg.cn/music/photo_new/T001R300x300M000{singerMid}.jpg` | 14 位字母数字 singer MID | 300×300 JPEG | 匿名可用；不得用歌手名或数字 ID 拼接 |
-| 首页歌单 | `music.playlist.PlaylistSquare / GetRecommendFeed` | `From=0`, `Size=25` | `data.List[].Playlist.basic` | 原始网页接口匿名可返回；Elk 的账号首页入口要求当前 QQ 账号 |
-| 首页新歌 | `newsong.NewSongServer / get_new_song_info` | `type=5` | `data.songlist` | 原始网页接口匿名可返回；Elk 的账号首页入口要求当前 QQ 账号 |
+| 首页歌单 | `music.playlist.PlaylistSquare / GetRecommendFeed` | `From=0`, `Size=25` | `data.List[].Playlist.basic` | 原始网页接口匿名可返回；Miulu 的账号首页入口要求当前 QQ 账号 |
+| 首页新歌 | `newsong.NewSongServer / get_new_song_info` | `type=5` | `data.songlist` | 原始网页接口匿名可返回；Miulu 的账号首页入口要求当前 QQ 账号 |
 | 歌词 | `music.musichallSong.PlayLyricInfo / GetPlayLyricInfo` | 字符 MID 用 `songMID`，纯数字 ID 用 `songID` Number，`trans=1` | `data.lyric`, `data.trans` | 匿名；行歌词为 Base64 UTF-8 LRC |
 | 账号歌单 | `music.musicasset.PlaylistBaseRead / GetPlaylistByUin` | 当前账号 `uin`, `bWithoutStatus=false` | `data.v_playlist` | 必须登录，且账号必须匹配 |
 | 歌单详情 | `music.srfDissInfo.aiDissInfo / uniform_get_Dissinfo` | Number `disstid`；`userinfo/tag/orderlist=1`；`onlysonglist=0`；`enc_host_uin=""`；数字分页 | `data.songlist`, `total_song_num`, `hasmore` | 公开歌单可匿名；私有歌单按上游权限 |
@@ -92,8 +92,8 @@ macOS 和移动端都已有 QQ Music 账号入口，但当前实现统一使用�
 - 业务请求按官网 Cookie 名组装 `uin`、`qqmusic_uin`、`qqmusic_key`、`qm_keyst`和 `login_type`（QQ=`1`，微信=`2`）。微信会话另带 `wxuin/wxopenid/wxrefresh_token/wxunionid`，QQ 会话另带 `psrf_qq*` allowlist。`login_type` 不是 API 响应里的 `loginType`，不能直接互换。不得持久化完整响应头或 OAuth 中间 Cookie。
 - 登录成功先用 `fcg_get_profile_homepage.fcg` 验证账号，再发布 credential revision 并持久化。若 Keychain 写入、取消或并发校验失败，必须回滚刚发布的会话。
 - `1000`、`104400`、`104401` 在已有凭据时表示会话失效：只允许清除产生该响应时仍为当前 revision 的凭据，防止旧请求登出刚完成的新登录。
-- 搜索、专辑、歌手、歌词、公开歌单详情可匿名工作。账号资料、账号歌单和歌单修改必须登录。Elk 的首页推荐入口也绑定当前账号，尽管底层两个网页 feed 在核对日可匿名返回。
-- 播放地址不是“登录即保证可用”。当前官网未登录直接要求登录，不再用 `CgiGetVkey/CgiGetEVkey/UrlGetVkey` 或 `M800/M500/C400` 文件名猜测做匿名回退。曲目版权、地区、VIP、付费专辑、设备和试听策略由 QQ Music 决定。官网当前可直接确认 `1000` 会进入登录流程；`104003`、`104004`、`104013` 是 Elk 对传统上游码的兼容分类，不是 QQ 官方错误码文档。未登录、会话失效、无官方播放地址、`104003` 和 `104004` 会先由 `UnlockService` 按歌名、艺人、专辑和时长证据严格匹配 JOOX 同一录音；`104013` 不得触发降级。
+- 搜索、专辑、歌手、歌词、公开歌单详情可匿名工作。账号资料、账号歌单和歌单修改必须登录。Miulu 的首页推荐入口也绑定当前账号，尽管底层两个网页 feed 在核对日可匿名返回。
+- 播放地址不是“登录即保证可用”。当前官网未登录直接要求登录，不再用 `CgiGetVkey/CgiGetEVkey/UrlGetVkey` 或 `M800/M500/C400` 文件名猜测做匿名回退。曲目版权、地区、VIP、付费专辑、设备和试听策略由 QQ Music 决定。官网当前可直接确认 `1000` 会进入登录流程；`104003`、`104004`、`104013` 是 Miulu 对传统上游码的兼容分类，不是 QQ 官方错误码文档。未登录、会话失效、无官方播放地址、`104003` 和 `104004` 会先由 `UnlockService` 按歌名、艺人、专辑和时长证据严格匹配 JOOX 同一录音；`104013` 不得触发降级。
 
 ## 风控与合规约束
 
@@ -111,12 +111,12 @@ macOS 和移动端都已有 QQ Music 账号入口，但当前实现统一使用�
 在真实账号上分别完成一次 QQ 和微信流程；两次之间先退出 QQ Music 账号。测试歌单写入时使用专门的临时歌单，并在验收结束前恢复原状。iPhone 验收须准备第二台扫码设备或另一块可信屏幕；验收目标是官方二维码链路，不应期待点击按钮后跳转 QQ/微信 App 并自动回调。
 
 1. 运行 `./script/check_qqmusic_web_contract.sh` 和 `./script/check_qq_unlock_fallback.sh`，确认 QQ/微信登录引导、公开目录、歌词、歌单详情、播放登录边界以及 104003 严格匹配检查全部为 `ok`。
-2. 清除 Elk 中现有 QQ Music 会话并重新启动应用。确认未登录时搜索、专辑歌曲、歌手歌曲/专辑、公开歌单和歌词仍能加载；账号歌单和账号首页明确提示登录。
+2. 清除 Miulu 中现有 QQ Music 会话并重新启动应用。确认未登录时搜索、专辑歌曲、歌手歌曲/专辑、公开歌单和歌词仍能加载；账号歌单和账号首页明确提示登录。
 3. 选择“QQ 扫码”。确认二维码能显示，轮询先保持等待；扫码后 UI 进入“已扫码”，在手机确认后显示正确昵称和头像。取消、拒绝或等待二维码过期时，应用不得创建账号或残留可恢复会话。
 4. 登录后验证首页推荐歌单和新歌、账号歌单、公开歌单详情。进入专辑和歌手页翻到下一页，确认没有重复第一页且 `hasMore` 在末页停止。
 5. 在临时可编辑歌单中添加一首歌，刷新确认只新增一次；再删除该歌并刷新确认恢复。不得用推荐歌单的展示 `tid` 误作账号目录 `dirId`。
 6. 分别播放一首免费歌曲和一首当前账号有权益的歌曲，验证 URL 来自 QQ Music HTTPS CDN。再分别验证未登录、会话失效、无官方播放地址、`104003` 和 `104004` 等歌曲级异常，确认在歌名、艺人、专辑以及可用时长证据严格匹配时切到 `UnlockService` 的 JOOX 音源，并拒绝同名不同艺人、Live、翻唱、错误专辑或明显时长不符的结果；`104013`、网络、旧 revision 响应以及官方 URL 的后续播放错误仍应停止并显示原错误。打开歌词并核对原文与翻译。
-7. 完全退出并重启 Elk，确认 Keychain 会话可恢复且账号资料一致。随后在 Elk 中登出，重启后不得恢复账号；匿名目录请求仍应正常。
+7. 完全退出并重启 Miulu，确认 Keychain 会话可恢复且账号资料一致。随后在 Miulu 中登出，重启后不得恢复账号；匿名目录请求仍应正常。
 8. 选择“微信扫码”，重复步骤 3–7。确认微信登录生成 `loginType=1` 会话，账号请求有效，登出后不残留 `wxuin` 或其他中间 Cookie。
 9. 并发检查：生成二维码 A 后立即生成二维码 B，只允许 B 完成；登录完成同时触发多个资源请求时，旧 credential 的过期响应不得清除新会话。
 10. 验收日志中搜索 `musickey`、`qm_keyst`、`p_skey`、`qrsig`、`access_token` 和 `refresh_token`，确认没有值被打印。截图和缺陷报告也必须遮盖二维码与账号标识。

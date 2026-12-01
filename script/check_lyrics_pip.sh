@@ -5,7 +5,7 @@ if [ "$#" -ne 1 ] && [[ "${PIP_PROBE_COMPILE_ONLY:-0}" != "1" ]]; then
   exit 2
 fi
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
-probe_dir="$(mktemp -d "${TMPDIR:-/tmp}/elk-lyrics-pip.XXXXXX")"
+probe_dir="$(mktemp -d "${TMPDIR:-/tmp}/miulu-lyrics-pip.XXXXXX")"
 trap 'rm -rf "$probe_dir"' EXIT
 if [[ "${PIP_PROBE_COMPILE_ONLY:-0}" == "1" ]]; then
   : "${PIP_PROBE_OUTPUT_DIR:?PIP_PROBE_OUTPUT_DIR is required in compile-only mode}"
@@ -18,10 +18,10 @@ xcrun --sdk iphonesimulator swiftc \
   -swift-version 6 -strict-concurrency=complete -default-isolation MainActor \
   -target "${probe_arch}-apple-ios26.5-simulator" -sdk "$sdk_path" \
   "$repo_root/Shared/LyricsActivityAttributes.swift" \
-  "$repo_root/elk/Lyrics/LyricsModels.swift" \
-  "$repo_root/elk/Lyrics/LiveLyricsSnapshot.swift" \
-  "$repo_root/elk/Lyrics/LyricsPictureInPictureRenderer.swift" \
-  "$repo_root/elk/Lyrics/LyricsPictureInPicturePlaybackCommands.swift" \
+  "$repo_root/Miulu/Lyrics/LyricsModels.swift" \
+  "$repo_root/Miulu/Lyrics/LiveLyricsSnapshot.swift" \
+  "$repo_root/Miulu/Lyrics/LyricsPictureInPictureRenderer.swift" \
+  "$repo_root/Miulu/Lyrics/LyricsPictureInPicturePlaybackCommands.swift" \
   "$repo_root/script/check_lyrics_pip.swift" \
   -o "$probe_dir/check-lyrics-pip"
 if [[ "${PIP_PROBE_COMPILE_ONLY:-0}" == "1" ]]; then

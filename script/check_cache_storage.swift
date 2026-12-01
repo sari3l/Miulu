@@ -56,21 +56,21 @@ actor ArtistCollaborationStore {
         await RemoteArtworkCache.shared.configure(bytes: 10)
         await PyncmdArtworkCache.shared.configure(bytes: 20)
         await LyricsContentCache.shared.configure(bytes: 40)
-        let size = try await ElkCacheStorage.size()
+        let size = try await MiuluCacheStorage.size()
         precondition(size == 100, "Storage accounting must include lyrics plus existing artwork/graph caches")
         let expected: Set<String> = ["remote", "pyncmd", "lyrics", "palettes", "catalog", "playlist", "pipeline", "artistArtwork", "detail", "graph"]
-        try await ElkCacheStorage.clear()
+        try await MiuluCacheStorage.clear()
         precondition(Set(Calls.shared.take()) == expected, "Settings must clear every content consumer")
-        let cleared = try await ElkCacheStorage.size()
+        let cleared = try await MiuluCacheStorage.size()
         precondition(cleared == 0)
         await RemoteArtworkCache.shared.configure(failure: true)
-        do { try await ElkCacheStorage.clear(); preconditionFailure("Clear swallowed its failure") }
+        do { try await MiuluCacheStorage.clear(); preconditionFailure("Clear swallowed its failure") }
         catch is URLError {}
         precondition(Set(Calls.shared.take()) == expected, "A failed cache must not prevent other consumers from clearing")
         await RemoteArtworkCache.shared.configure(bytes: 1)
         await LyricsContentCache.shared.configure(bytes: .max)
-        do { _ = try await ElkCacheStorage.size(); preconditionFailure("Size overflow must not wrap") }
-        catch ElkCacheStorageError.sizeOverflow {}
+        do { _ = try await MiuluCacheStorage.size(); preconditionFailure("Size overflow must not wrap") }
+        catch MiuluCacheStorageError.sizeOverflow {}
         print("PASS: cache settings include lyric bytes, clear all 10 cache consumers, preserve failures and reject size overflow")
     }
 }

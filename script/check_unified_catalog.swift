@@ -64,7 +64,7 @@ enum Route { case artist(UUID), catalogArtist(MusicArtistSnapshot) }
         let legacy = try JSONDecoder().decode(MusicTrackSnapshot.self, from: JSONSerialization.data(withJSONObject: legacyJSON))
         precondition(legacy.providerReferences.count == 1)
 
-        let container = try ModelContainer(for: Schema(ElkSchema.models), configurations: [ModelConfiguration(isStoredInMemoryOnly: true)])
+        let container = try ModelContainer(for: Schema(MiuluSchema.models), configurations: [ModelConfiguration(isStoredInMemoryOnly: true)])
         let context = ModelContext(container)
         let queue = (0..<300).map { CatalogSearchImporter.transientTrack(from: song(.qq, "q\($0)")) }
         precondition(queue.count == 300 && queue.allSatisfy { $0.modelContext == nil })
@@ -157,7 +157,7 @@ enum Route { case artist(UUID), catalogArtist(MusicArtistSnapshot) }
             precondition(merged.count == 1 && merged[0].providerReferences.count == 2)
             precondition(merged[0].displayDuration == 226 && merged[0].source == .qq,
                          "Source priority must not depend on input order")
-            let container = try ModelContainer(for: Schema(ElkSchema.models), configurations: [ModelConfiguration(isStoredInMemoryOnly: true)])
+            let container = try ModelContainer(for: Schema(MiuluSchema.models), configurations: [ModelConfiguration(isStoredInMemoryOnly: true)])
             let context = ModelContext(container)
             let first = try CatalogSearchImporter.track(from: values[0], in: context)
             let second = try CatalogSearchImporter.track(from: values[1], in: context)
@@ -172,7 +172,7 @@ enum Route { case artist(UUID), catalogArtist(MusicArtistSnapshot) }
             precondition(UnifiedCatalogIdentity.tracks([qq, uncertain]).count == 2)
         }
 
-        let container = try ModelContainer(for: Schema(ElkSchema.models), configurations: [ModelConfiguration(isStoredInMemoryOnly: true)])
+        let container = try ModelContainer(for: Schema(MiuluSchema.models), configurations: [ModelConfiguration(isStoredInMemoryOnly: true)])
         let context = ModelContext(container)
         func legacy(_ snapshot: MusicTrackSnapshot, count: Int) -> Track {
             let artist = Artist(source: snapshot.source, providerID: snapshot.artistSnapshots[0].providerID, name: snapshot.artists[0])

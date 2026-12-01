@@ -1,6 +1,6 @@
 # CarPlay 接入与测试
 
-Elk 的 CarPlay 是连接车机后由系统打开的独立场景，不需要在手机设置里切换“车载模式”。它使用 Apple 的列表、标签栏和正在播放模板，与手机共用 `PlayerController`、账号和 SwiftData 资料库。
+Miulu 的 CarPlay 是连接车机后由系统打开的独立场景，不需要在手机设置里切换“车载模式”。它使用 Apple 的列表、标签栏和正在播放模板，与手机共用 `PlayerController`、账号和 SwiftData 资料库。
 
 ## 这一版提供什么
 
@@ -27,81 +27,81 @@ Elk 的 CarPlay 是连接车机后由系统打开的独立场景，不需要在�
 
 | 文件 | 作用 |
 | --- | --- |
-| `elk/CarPlay/CarPlaySceneDelegate.swift` | 音频类 CarPlay 场景连接、激活和断开 |
-| `elk/CarPlay/CarPlayServices.swift` | 共用手机的服务和主 ModelContext，合并启动任务 |
-| `elk/CarPlay/CarPlayCoordinator.swift` | 模板导航、播放控制、列表更新和失败重试 |
-| `elk/CarPlay/CarPlayBrowseCoordinator.swift` | 主页／发现／广播卡片、详情和目录播放 |
-| `elk/CarPlay/CarPlayContentStore.swift` | 复用手机内容服务，处理账号切换与异步请求 |
-| `elk/CarPlay/CarPlayArtworkLoader.swift` | 车机封面缓存、请求合并和等比例裁切 |
-| `elk/CarPlay/CarPlayDetailHeader.swift` | 原生详情标题区、播放／随机播放按钮与封面更新 |
-| `elk/CarPlay/CarPlayTemplateFactory.swift` | 系统列表、行数限制和点击完成回调 |
-| `elk/CarPlay/CarPlayLibrarySnapshot.swift` | 从真实保存关系生成歌曲、收藏、历史和歌单 |
-| `elk/Playback/SystemMediaControls.swift` | 向 CarPlay、锁屏等系统界面发布歌曲信息和封面 |
-| `elk/Playback/NowPlayingArtworkLoader.swift` | 合并重复封面请求、取消过期加载，阻止异步结果串歌 |
+| `Miulu/CarPlay/CarPlaySceneDelegate.swift` | 音频类 CarPlay 场景连接、激活和断开 |
+| `Miulu/CarPlay/CarPlayServices.swift` | 共用手机的服务和主 ModelContext，合并启动任务 |
+| `Miulu/CarPlay/CarPlayCoordinator.swift` | 模板导航、播放控制、列表更新和失败重试 |
+| `Miulu/CarPlay/CarPlayBrowseCoordinator.swift` | 主页／发现／广播卡片、详情和目录播放 |
+| `Miulu/CarPlay/CarPlayContentStore.swift` | 复用手机内容服务，处理账号切换与异步请求 |
+| `Miulu/CarPlay/CarPlayArtworkLoader.swift` | 车机封面缓存、请求合并和等比例裁切 |
+| `Miulu/CarPlay/CarPlayDetailHeader.swift` | 原生详情标题区、播放／随机播放按钮与封面更新 |
+| `Miulu/CarPlay/CarPlayTemplateFactory.swift` | 系统列表、行数限制和点击完成回调 |
+| `Miulu/CarPlay/CarPlayLibrarySnapshot.swift` | 从真实保存关系生成歌曲、收藏、历史和歌单 |
+| `Miulu/Playback/SystemMediaControls.swift` | 向 CarPlay、锁屏等系统界面发布歌曲信息和封面 |
+| `Miulu/Playback/NowPlayingArtworkLoader.swift` | 合并重复封面请求、取消过期加载，阻止异步结果串歌 |
 | `Configuration/Info-iOS.plist` | iOS 专用 CarPlay 场景注册和后台音频声明 |
 | `Configuration/CarPlay.entitlements` | `com.apple.developer.carplay-audio` |
 
-参考了 [Kumone 的 CarPlay 模块](https://github.com/missuo/kumone/tree/main/Sources/Kumone/Core/CarPlay)（阅读时 HEAD：`3ecc855b48e60920af617735732b8ca8a7f5e3f7`）的场景连接、模板工厂、数据层拆分思路；这里重新实现为 Elk 的多音源、保存关系和 Observation 模型。音频类实现使用不带 `CPWindow` 的连接回调。
+参考了 [Kumone 的 CarPlay 模块](https://github.com/missuo/kumone/tree/main/Sources/Kumone/Core/CarPlay)（阅读时 HEAD：`3ecc855b48e60920af617735732b8ca8a7f5e3f7`）的场景连接、模板工厂、数据层拆分思路；这里重新实现为 Miulu 的多音源、保存关系和 Observation 模型。音频类实现使用不带 `CPWindow` 的连接回调。
 
-`UIApplicationSceneManifest_Generation` 在 iOS 配置中设为 `NO`，避免 Xcode 自动生成的空场景表覆盖显式的 CarPlay 注册。macOS 仍使用原来的 `elk/Info.plist`，CarPlay UI 代码受 `#if os(iOS)` 保护。
+`UIApplicationSceneManifest_Generation` 在 iOS 配置中设为 `NO`，避免 Xcode 自动生成的空场景表覆盖显式的 CarPlay 注册。macOS 仍使用原来的 `Miulu/Info.plist`，CarPlay UI 代码受 `#if os(iOS)` 保护。
 
 ## 路线一：使用传统 Simulator 的 iPhone 模拟器测试
 
 这条路线需要带有传统 `Simulator.app` 的 Xcode 26.x，以及 iOS 26.5 或更新的兼容模拟器运行时；**不适用于 Xcode 27 的 Device Hub**。这一阶段不用汽车，也不需要给真 iPhone 签名。项目已给 `iphonesimulator` 构建配置 CarPlay 音频 entitlement。最低系统仍为 iOS 26.5。
 
-1. 在 Xcode 打开 `elk.xcodeproj`，选择 `elk` scheme 和 iOS 26.5 或更新的 iPhone 模拟器，运行应用。
+1. 在 Xcode 打开 `Miulu.xcodeproj`，选择 `Miulu` scheme 和 iOS 26.5 或更新的 iPhone 模拟器，运行应用。
 2. 先在手机端收藏几首可播放歌曲，创建一个本地歌单，播放一首以产生历史记录。
-3. 如果使用带有传统 Simulator 应用的 Xcode，在模拟器菜单选择 **I/O → External Displays → CarPlay**，再从车机主屏打开 Elk。这是 [Apple 模拟器文档](https://developer.apple.com/documentation/carplay/using-the-carplay-simulator) 中的路径。
+3. 如果使用带有传统 Simulator 应用的 Xcode，在模拟器菜单选择 **I/O → External Displays → CarPlay**，再从车机主屏打开 Miulu。这是 [Apple 模拟器文档](https://developer.apple.com/documentation/carplay/using-the-carplay-simulator) 中的路径。
 4. 逐项执行下方的交互检查。空资料库应显示引导，不应把搜索缓存当成已保存歌曲。
 
 命令行构建和检查：
 
 ```sh
-xcodebuild -project elk.xcodeproj -scheme elk -configuration Debug \
+xcodebuild -project Miulu.xcodeproj -scheme Miulu -configuration Debug \
   -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
   -derivedDataPath .build/carplay-derived CODE_SIGN_IDENTITY=- build
 
-./script/check_carplay.sh .build/carplay-derived/Build/Products/Debug-iphonesimulator/elk.app
+./script/check_carplay.sh .build/carplay-derived/Build/Products/Debug-iphonesimulator/Miulu.app
 ```
 
 保留模拟器 ad-hoc 签名，不要用 `CODE_SIGNING_ALLOWED=NO` 生成要安装运行的 iOS 产物。检查脚本会验证最终 `.app/Info.plist`，能发现“Swift 编译通过，但 CarPlay 场景被构建工具覆盖”的问题。
 
-**本机 Xcode 27 注意事项（已核实）：** Apple 的 Developer Tools Engineer 在 [DeviceHub lacks any CarPlay simulator](https://developer.apple.com/forums/thread/834440) 中明确说明：Device Hub 不支持虚拟设备的 CarPlay，只支持通过 USB 连接的真实设备。因此，在虚拟 iPhone 上找不到 CarPlay 入口是工具限制，不是 Elk 的场景配置或尚未获批的真机权限导致。WWDC26 所说的“CarPlay Simulator 已集成进 Device Hub”不能理解为支持虚拟 iPhone。若要在权限申请期间测试界面，需要另装保留传统 Simulator 的 Xcode 26.x，并使用兼容运行时；不必替换现有 Xcode 27。
+**本机 Xcode 27 注意事项（已核实）：** Apple 的 Developer Tools Engineer 在 [DeviceHub lacks any CarPlay simulator](https://developer.apple.com/forums/thread/834440) 中明确说明：Device Hub 不支持虚拟设备的 CarPlay，只支持通过 USB 连接的真实设备。因此，在虚拟 iPhone 上找不到 CarPlay 入口是工具限制，不是 Miulu 的场景配置或尚未获批的真机权限导致。WWDC26 所说的“CarPlay Simulator 已集成进 Device Hub”不能理解为支持虚拟 iPhone。若要在权限申请期间测试界面，需要另装保留传统 Simulator 的 Xcode 26.x，并使用兼容运行时；不必替换现有 Xcode 27。
 
 ## 路线二：真 iPhone + Mac，不需要汽车
 
-先完成下一节的真机权限和签名，然后把装好 Elk 的 iPhone 用 USB 接到 Mac。通过 Device Hub 的 CarPlay Simulator，或从 [Apple Additional Tools for Xcode](https://developer.apple.com/download/all/?q=Additional%20Tools%20for%20Xcode) 下载独立 CarPlay Simulator，在 Mac 上显示车机界面。
+先完成下一节的真机权限和签名，然后把装好 Miulu 的 iPhone 用 USB 接到 Mac。通过 Device Hub 的 CarPlay Simulator，或从 [Apple Additional Tools for Xcode](https://developer.apple.com/download/all/?q=Additional%20Tools%20for%20Xcode) 下载独立 CarPlay Simulator，在 Mac 上显示车机界面。
 
 独立工具连接的是**真实 iPhone**。这条路径可以先验证真实手机的 CarPlay 场景和播放，再去车上验证音频路由、方向盘按键与中断行为。Apple 在 [WWDC22 的测试介绍](https://developer.apple.com/videos/play/wwdc2022/10016/) 中演示了这条路线。
 
-本机已安装 `/Applications/CarPlay Simulator.app`，可在“应用程序”中打开，或运行 `open -a "CarPlay Simulator"`。它不能替代虚拟 iPhone 的 CarPlay 外接显示。当前 Elk 已使用包含 CarPlay 权限的签名 profile，在真实 iPhone 连接的 CarPlay 窗口中成功打开。
+本机已安装 `/Applications/CarPlay Simulator.app`，可在“应用程序”中打开，或运行 `open -a "CarPlay Simulator"`。它不能替代虚拟 iPhone 的 CarPlay 外接显示。当前 Miulu 已使用包含 CarPlay 权限的签名 profile，在真实 iPhone 连接的 CarPlay 窗口中成功打开。
 
 ## 真机必须具备的权限
 
 CarPlay 音频是 Apple 审批的 managed capability。只在 plist 中写一个布尔值，不能让普通开发证书获得真机 CarPlay 权限。流程见 [Apple 权限申请文档](https://developer.apple.com/documentation/carplay/requesting-carplay-entitlements)。
 
 1. 在 [Apple CarPlay 页面](https://developer.apple.com/carplay/) 申请 Audio 类 entitlement。
-2. 获批后，为 Elk 实际使用的 App ID 启用 **CarPlay Audio App (CarPlay framework)**，更新对应 provisioning profile。
-3. 在 Xcode → elk target → Build Settings → User-Defined，确认 `ELK_CARPLAY_ENTITLEMENTS` 的 Debug／Release 值为 `Configuration/CarPlay.entitlements`（当前项目已启用）。
+2. 获批后，为 Miulu 实际使用的 App ID 启用 **CarPlay Audio App (CarPlay framework)**，更新对应 provisioning profile。
+3. 在 Xcode → Miulu target → Build Settings → User-Defined，确认 `MIULU_CARPLAY_ENTITLEMENTS` 的 Debug／Release 值为 `Configuration/CarPlay.entitlements`（当前项目已启用）。
 4. 确认签名使用包含 `com.apple.developer.carplay-audio` 的 profile，再构建到真实 iPhone。
 
 也可以为一次构建传入：
 
 ```sh
-xcodebuild -project elk.xcodeproj -scheme elk -configuration Debug \
+xcodebuild -project Miulu.xcodeproj -scheme Miulu -configuration Debug \
   -destination 'generic/platform=iOS' \
-  ELK_CARPLAY_ENTITLEMENTS=Configuration/CarPlay.entitlements build
+  MIULU_CARPLAY_ENTITLEMENTS=Configuration/CarPlay.entitlements build
 ```
 
-这个命令不会申请或授予权限；签名 profile 必须已经准备好。当前项目已为真机启用 `ELK_CARPLAY_ENTITLEMENTS=Configuration/CarPlay.entitlements`。未获批的其他开发团队仍可把该值留空来构建普通 iPhone 应用，但该安装包不会获得 CarPlay 应用入口。模拟器始终使用独立的 CarPlay entitlement 配置。
+这个命令不会申请或授予权限；签名 profile 必须已经准备好。当前项目已为真机启用 `MIULU_CARPLAY_ENTITLEMENTS=Configuration/CarPlay.entitlements`。未获批的其他开发团队仍可把该值留空来构建普通 iPhone 应用，但该安装包不会获得 CarPlay 应用入口。模拟器始终使用独立的 CarPlay entitlement 配置。
 
 ### 已添加 capability，车机仍没有图标
 
-Xcode 的 Signing & Capabilities 面板可能把权限写进通用的 `elk/elk.entitlements`。本项目的 `CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]` 会覆盖通用值，并使用 `ELK_CARPLAY_ENTITLEMENTS` 指定的文件。如果这个变量为空，即使面板显示 CarPlay Audio、签名 profile 也已包含该权限，最终签名的 App 仍可能没有 CarPlay entitlement。
+Xcode 的 Signing & Capabilities 面板可能把权限写进通用的 `Miulu/Miulu.entitlements`。本项目的 `CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]` 会覆盖通用值，并使用 `MIULU_CARPLAY_ENTITLEMENTS` 指定的文件。如果这个变量为空，即使面板显示 CarPlay Audio、签名 profile 也已包含该权限，最终签名的 App 仍可能没有 CarPlay entitlement。
 
 2026-09-23 已确认并修复这一情况：旧的真机构建中，profile 的 CarPlay 权限为 true，但 App 签名中缺失。现在 Debug／Release 都指向 `Configuration/CarPlay.entitlements`。修改后需要重新构建并覆盖安装到 iPhone，单纯重开 CarPlay 不会改变旧安装包的签名。
 
-对真机 `.app` 运行 `./script/check_carplay.sh /path/to/elk.app`，除了检查场景注册，还会同时检查实际代码签名和嵌入的 provisioning profile，而不是只查看项目里的 entitlement 文件。
+对真机 `.app` 运行 `./script/check_carplay.sh /path/to/Miulu.app`，除了检查场景注册，还会同时检查实际代码签名和嵌入的 provisioning profile，而不是只查看项目里的 entitlement 文件。
 
 ## 交互检查清单
 
@@ -130,7 +130,7 @@ Xcode 的 Signing & Capabilities 面板可能把权限写进通用的 `elk/elk.e
 
 ## 2026-09-23 验证记录
 
-- iOS Simulator Debug 构建通过；生成的场景表包含 `elk.CarPlaySceneDelegate`，模拟器 `.xcent` 包含 CarPlay 音频 entitlement。
+- iOS Simulator Debug 构建通过；生成的场景表包含 `Miulu.CarPlaySceneDelegate`，模拟器 `.xcent` 包含 CarPlay 音频 entitlement。
 - 更新后的安装包在 iPhone 17e / iOS 26.5 成功启动，手机主页和原有导航可正常呈现。
 - macOS Debug 构建通过。
 - `script/check_carplay.sh` 通过：真实保存关系、重复成员去重、收藏、历史顺序、本地／账号歌单、空状态，以及超过显示上限仍保留完整数据。
@@ -138,7 +138,7 @@ Xcode 的 Signing & Capabilities 面板可能把权限写进通用的 `elk/elk.e
 - iPhone 真机 Debug 签名构建通过；检查脚本确认 App 的实际代码签名和嵌入的 provisioning profile 均包含 CarPlay 音频 entitlement。
 - iPhone 12 Pro / iOS 27.0 通过 USB 连接 Mac，CarPlay 场景成功打开；已实际点击检查资料库、歌单、最近播放、播放队列，以及“所有歌曲”和“我喜欢”的空列表引导，未出现崩溃或持续加载。空队列和空收藏截图保存在本地 `.build/carplay-qa/`。
 - 添加《夜曲》后，已在真实 CarPlay 正在播放页验证《十一月的萧邦》专辑封面显示；收藏／取消收藏切换实心／空心星标和选中背景，随机开关切换选中背景，循环按关闭 → 全部 → 单曲 → 关闭切换，单曲状态显示数字 1。测试后已恢复原先的收藏开启、随机关闭、循环关闭。
-- 更新安装后重新连接 CarPlay，资料库正常恢复。实测截图保存在 `.build/carplay-qa/now-playing-cover.png`、`repeat-one.png` 和 `favorite-off.png`。安装期间若旧场景留白，可断开再连接 CarPlay 会话后重新打开 Elk。
+- 更新安装后重新连接 CarPlay，资料库正常恢复。实测截图保存在 `.build/carplay-qa/now-playing-cover.png`、`repeat-one.png` 和 `favorite-off.png`。安装期间若旧场景留白，可断开再连接 CarPlay 会话后重新打开 Miulu。
 - 此次《夜曲》试播遇到“Joox 备用音源：pyncmd 未返回可用的播放地址”；封面与按钮测试通过，但本次未因此宣称音频播放、切歌和完整队列流程通过。Device Hub 的手机 UI 自动化仍超时；手机侧联动和真实车辆测试仍需补充。
 - 主页／发现／广播移植后，iOS 真机和 macOS 构建通过；公共发现与艺人内容的现有检查脚本通过。初次真机截图确认四页与在线推荐显示，但发现根标签页的导航栏搜索被系统隐藏，长卡片也拉伸了方形封面。
 - 后续截图确认 CardElement 即使使用方形封面，仍保留不需要的长方形背景；已切换到 RowElement，使封面和下方文字直接显示在页面上。用户确认要参考的是 Apple Music 的 Siri 语音入口，新增的 CarPlay 键盘搜索已删除。
@@ -148,4 +148,4 @@ Xcode 的 Signing & Capabilities 面板可能把权限写进通用的 `elk/elk.e
 
 按钮实现依据 Apple 的 `CPNowPlayingButton.isSelected` 语义：自定义图片按钮可用它表示选中状态，系统预设按钮则有自己的状态来源；`CPNowPlayingImageButton` 图片会被系统重新着色，因此不依赖图片 tint 表示开关。
 
-Apple 明确建议不要把模拟器作为唯一测试手段。锁屏启动、Siri、音频混合和车辆输出应在真实环境验证。本版未实现 Siri 媒体 intent，不能把系统 Siri 可用性当成 Elk 已支持语音点歌。
+Apple 明确建议不要把模拟器作为唯一测试手段。锁屏启动、Siri、音频混合和车辆输出应在真实环境验证。本版未实现 Siri 媒体 intent，不能把系统 Siri 可用性当成 Miulu 已支持语音点歌。

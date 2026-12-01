@@ -67,7 +67,7 @@ private actor CarPlayDiscoveryFixture: MusicDiscoveryLoading {
         let configuration = ProcessInfo.processInfo.environment["CARPLAY_PROBE_SQLITE_PATH"]
             .map { ModelConfiguration(url: URL(fileURLWithPath: $0)) }
             ?? ModelConfiguration(isStoredInMemoryOnly: true)
-        let container = try ModelContainer(for: Schema(ElkSchema.models), configurations: [configuration])
+        let container = try ModelContainer(for: Schema(MiuluSchema.models), configurations: [configuration])
         let context = ModelContext(container)
         context.autosaveEnabled = false
         let changes = SavedChanges()

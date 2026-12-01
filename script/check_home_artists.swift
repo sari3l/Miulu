@@ -62,7 +62,7 @@ nonisolated struct PyncmdArtworkRequest {
         precondition(bounded.works.count == 2 && bounded.works[1].albums[0].id == overflow.id,
                      "Deduplication must not consume albums beyond a visible shelf's limit")
 
-        let container = try ModelContainer(for: Schema(ElkSchema.models),
+        let container = try ModelContainer(for: Schema(MiuluSchema.models),
             configurations: [ModelConfiguration(isStoredInMemoryOnly: true)])
         let context = ModelContext(container)
         context.autosaveEnabled = false

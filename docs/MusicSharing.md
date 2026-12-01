@@ -45,7 +45,7 @@
 2. `/v1/*` 返回含服务端 Open Graph 元数据的落地页；`/card/v1/lyrics/*` 根据有效分享参数渲染 PNG。服务不抓取用户提供的音频或封面 URL，不提供歌曲播放接口。
 3. Linux 渲染中文需 Noto CJK 字体，可通过 `MIULU_CARD_FONT` 和 `MIULU_CARD_FONT_FAMILY` 指定字体。静态托管只能提供打开 App 的落地页，不能代替动态卡片/链接元数据服务。
 4. `https://miulu.eonsen.app/.well-known/apple-app-site-association` 必须直接返回 JSON、HTTP 200、`Content-Type: application/json`，不经过重定向或登录拦截。
-5. 当前 AASA 使用项目 Team ID 与 Bundle ID：`29V78U76L9.app.eonsen.elk`。签名账号需启用 Associated Domains 能力并生成相应 provisioning profile；iOS、CarPlay 与 macOS entitlement 已加入 `applinks:miulu.eonsen.app`。
+5. 当前 AASA 使用项目 Team ID 与 Bundle ID：`<TeamID>.app.eonsen.elk`。签名账号需启用 Associated Domains 能力并生成相应 provisioning profile；iOS、CarPlay 与 macOS entitlement 已加入 `applinks:miulu.eonsen.app`。
 6. 域名部署后，用签名构建在真机从信息/备忘录验证 HTTPS 冷启动及已运行场景。歌词落地页只提供打开 Miulu；未安装 App 时不能在网站播放。尚无 App Store 地址，因此没有编造下载跳转。
 
 Apple 说明：[Associated Domains](https://developer.apple.com/documentation/xcode/supporting-associated-domains)、[Custom URL schemes](https://developer.apple.com/documentation/xcode/defining-a-custom-url-scheme-for-your-app)、[系统分享面板](https://developer.apple.com/documentation/uikit/uiactivityviewcontroller)、[信息编辑器](https://developer.apple.com/documentation/messageui/mfmessagecomposeviewcontroller)、[消息卡片](https://developer.apple.com/documentation/messageui/mfmessagecomposeviewcontroller/message)、[扩展打开主 App](https://developer.apple.com/documentation/foundation/nsextensioncontext/open(_:completionhandler:))。

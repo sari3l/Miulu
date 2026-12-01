@@ -197,7 +197,7 @@ nonisolated final class PlaylistSaveFailure: @unchecked Sendable {
 
     init(_ services:[CatalogSource:PlaylistFixtureService],diskURL:URL?=nil,writeHooks:LibraryWriteHooks?=nil)throws {
         let configuration=diskURL.map {ModelConfiguration(url:$0,cloudKitDatabase:.none)} ?? ModelConfiguration(isStoredInMemoryOnly:true)
-        container=try ModelContainer(for:Schema(ElkSchema.models),configurations:[configuration])
+        container=try ModelContainer(for:Schema(MiuluSchema.models),configurations:[configuration])
         context=ModelContext(container);context.autosaveEnabled=false
         let sessions=sessions,authority=sessions.authority
         library=LibraryCollectionStore(registry:MusicSourceRegistry(services:services.mapValues {$0 as any MusicCatalogSourceService}),
@@ -551,7 +551,7 @@ nonisolated final class PlaylistWorkerGate: @unchecked Sendable {
     }
 
     @MainActor static func mutationBoundaries() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("elk-mutation-\(UUID().uuidString)")
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("miulu-mutation-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         var failures: [String] = []
@@ -730,7 +730,7 @@ nonisolated final class PlaylistWorkerGate: @unchecked Sendable {
         do {try await handoff.library.move(hFrom.entries[0],from:hFrom,to:hTo,in:handoff.context)}
         catch is LibraryCommittedWriteError {committedError=true}
         check(committedError && handoff.context.hasChanges,"durable move with pending publication raises committed-write error and preserves pending edit")
-        let committedReader=ModelContext(try ModelContainer(for:Schema(ElkSchema.models),configurations:[ModelConfiguration(url:directory.appendingPathComponent("handoff.store"),cloudKitDatabase:.none)]))
+        let committedReader=ModelContext(try ModelContainer(for:Schema(MiuluSchema.models),configurations:[ModelConfiguration(url:directory.appendingPathComponent("handoff.store"),cloudKitDatabase:.none)]))
         let committedLists=try committedReader.fetch(FetchDescriptor<Playlist>())
         check(committedLists.first {$0.localID==hFrom.localID}?.entries.isEmpty==true && committedLists.first {$0.localID==hTo.localID}?.entries.count==1,
             "new container sees successful move despite failed UI publication")
@@ -756,7 +756,7 @@ nonisolated final class PlaylistWorkerGate: @unchecked Sendable {
     }
 
     @MainActor static func refreshSessionBoundaries() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("elk-refresh-session-\(UUID().uuidString)")
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("miulu-refresh-session-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let user = account("one")
@@ -848,7 +848,7 @@ nonisolated final class PlaylistWorkerGate: @unchecked Sendable {
     }
 
     @MainActor static func listSessionBoundaries() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("elk-list-session-\(UUID().uuidString)")
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("miulu-list-session-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let user = account("one")
@@ -947,7 +947,7 @@ nonisolated final class PlaylistWorkerGate: @unchecked Sendable {
               "failed account list commit leaves the same context intact with no pending deletion")
         // A later unrelated UI save must not leak the failed replacement.
         try transactionContext.save()
-        let reopened = try ModelContainer(for: Schema(ElkSchema.models), configurations: [
+        let reopened = try ModelContainer(for: Schema(MiuluSchema.models), configurations: [
             ModelConfiguration(url: directory.appendingPathComponent("save.store"), cloudKitDatabase: .none)
         ])
         let saveReader = ModelContext(reopened)
@@ -1007,7 +1007,7 @@ nonisolated final class PlaylistWorkerGate: @unchecked Sendable {
             "successful deletion publishes no ghost parent or retired members")
         check(graph.tracksByID[recordID]?.title=="Concurrent metadata edit",
             "queued metadata edit survives because canonical records outlive playlist deletion")
-        let reopenedQueued=try ModelContainer(for:Schema(ElkSchema.models),configurations:[ModelConfiguration(url:directory.appendingPathComponent("queued.store"),cloudKitDatabase:.none)])
+        let reopenedQueued=try ModelContainer(for:Schema(MiuluSchema.models),configurations:[ModelConfiguration(url:directory.appendingPathComponent("queued.store"),cloudKitDatabase:.none)])
         let queuedReader=ModelContext(reopenedQueued)
         check(try queuedReader.fetch(FetchDescriptor<Playlist>()).allSatisfy {$0.localID != oldID},
             "new container confirms queued stale membership did not resurrect deleted playlist")
@@ -1019,7 +1019,7 @@ nonisolated final class PlaylistWorkerGate: @unchecked Sendable {
 
     @MainActor static func listTransaction(mode:String) async throws {
         let count=1000,protectedCount=5
-        let directory=FileManager.default.temporaryDirectory.appendingPathComponent("elk-list-transaction-\(UUID())")
+        let directory=FileManager.default.temporaryDirectory.appendingPathComponent("miulu-list-transaction-\(UUID())")
         try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true)
         defer {try? FileManager.default.removeItem(at:directory)}
         let url=directory.appendingPathComponent("store.sqlite"),service=PlaylistFixtureService(.qq)
@@ -1059,7 +1059,7 @@ nonisolated final class PlaylistWorkerGate: @unchecked Sendable {
         localCopy.name="Concurrent edit" // compatibility baseline, before permit
         gate.arm(.beforeSave);failure.enabled=mode=="failure";await http.release()
         try await workerEntered(gate)
-        let beforeContainer=try ModelContainer(for:Schema(ElkSchema.models),configurations:[ModelConfiguration(url:url,cloudKitDatabase:.none)])
+        let beforeContainer=try ModelContainer(for:Schema(MiuluSchema.models),configurations:[ModelConfiguration(url:url,cloudKitDatabase:.none)])
         expect(try ModelContext(beforeContainer).fetchCount(FetchDescriptor<PlaylistEntry>())==count+protectedCount,
             "independent store remains unchanged immediately before actual worker save")
         expect(read.snapshot.playlistsByID[oldID]?.entryIDs==oldEntries,"read graph never publishes private uncommitted deletion")
@@ -1089,7 +1089,7 @@ nonisolated final class PlaylistWorkerGate: @unchecked Sendable {
         expect(card.entryCount==(mode=="failure" ? count:0),"same card instance reflects rollback membership or deleted-route empty state")
         expect(graph.playlistIDsByRecordingID[recordID]==(mode=="failure" ? Set([oldID,localID]):Set([localID])),"published inverse membership includes only final playlists")
         try context.save() // must not accidentally replay deleted main-context models
-        let reopened=try ModelContainer(for:Schema(ElkSchema.models),configurations:[ModelConfiguration(url:url,cloudKitDatabase:.none)])
+        let reopened=try ModelContainer(for:Schema(MiuluSchema.models),configurations:[ModelConfiguration(url:url,cloudKitDatabase:.none)])
         let reader=ModelContext(reopened),persisted=try reader.fetch(FetchDescriptor<Playlist>())
         expect(persisted.contains {$0.localID==localID && $0.name=="Concurrent edit"},"new container sees unrelated edit baseline")
         if mode=="failure" {
