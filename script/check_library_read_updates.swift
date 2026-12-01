@@ -69,7 +69,7 @@ nonisolated final class ReadUpdateHooks: @unchecked Sendable {
     nonisolated static func diskSnapshot(_ url:URL)async throws->LibraryReadSnapshot {
         try await Task.detached {
             precondition(!Thread.isMainThread)
-            let store=try ModelContainer(for:Schema(ElkSchema.models),configurations:[ModelConfiguration(url:url,cloudKitDatabase:.none)])
+            let store=try ModelContainer(for:Schema(MiuluSchema.models),configurations:[ModelConfiguration(url:url,cloudKitDatabase:.none)])
             let context=ModelContext(store);context.autosaveEnabled=false
             return try LibraryReadSnapshot.capture(in:context)
         }.value
@@ -153,7 +153,7 @@ nonisolated final class ReadUpdateHooks: @unchecked Sendable {
         let denseFailureMode=CommandLine.arguments.contains("--dense-favorites-failure")
         let dense=CommandLine.arguments.contains("--dense-favorites") || denseFailureMode
         let performance=CommandLine.arguments.contains("--performance") || dense
-        let folder=FileManager.default.temporaryDirectory.appendingPathComponent("elk-read-update-\(UUID())")
+        let folder=FileManager.default.temporaryDirectory.appendingPathComponent("miulu-read-update-\(UUID())")
         try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
         defer {try? FileManager.default.removeItem(at:folder)}
         let url=folder.appendingPathComponent("library.sqlite")

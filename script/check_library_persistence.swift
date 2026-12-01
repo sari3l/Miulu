@@ -36,7 +36,7 @@ private actor TicketStartBarrier {
         }
     }
     @MainActor static func container(_ url: URL) throws -> ModelContainer {
-        try ModelContainer(for: Schema(ElkSchema.models), configurations: [ModelConfiguration(url: url, cloudKitDatabase: .none)])
+        try ModelContainer(for: Schema(MiuluSchema.models), configurations: [ModelConfiguration(url: url, cloudKitDatabase: .none)])
     }
     @MainActor static func cancelled(_ task: Task<Void, Error>) async throws {
         do { try await task.value; preconditionFailure("Cancelled waiter executed") }
@@ -214,7 +214,7 @@ private actor TicketStartBarrier {
         let seed = try container(url), seedContext = ModelContext(seed)
         let seeded = LocalTrackRecord(matchKey: "read-only")
         seeded.title = "On disk"; seedContext.insert(seeded); try seedContext.save()
-        let readOnly = try ModelContainer(for: Schema(ElkSchema.models), configurations: [
+        let readOnly = try ModelContainer(for: Schema(MiuluSchema.models), configurations: [
             ModelConfiguration(url: url, allowsSave: false, cloudKitDatabase: .none)
         ])
         let context = ModelContext(readOnly)
@@ -432,7 +432,7 @@ private actor TicketStartBarrier {
     }
 
     @MainActor static func main() async throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("elk-write-access-\(UUID())")
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("miulu-write-access-\(UUID())")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         try await gateOrdering(folder)

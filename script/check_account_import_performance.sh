@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 project_root="$(cd "$(dirname "$0")/.." && pwd)"
-if [[ -n "${ELK_IMPORT_PROBE_DIR:-}" ]]; then
-    probe_dir="$ELK_IMPORT_PROBE_DIR"
+if [[ -n "${MIULU_IMPORT_PROBE_DIR:-}" ]]; then
+    probe_dir="$MIULU_IMPORT_PROBE_DIR"
     mkdir -p "$probe_dir"
 else
-    probe_dir="$(mktemp -d "${TMPDIR:-/tmp}/elk-import-performance.XXXXXX")"
+    probe_dir="$(mktemp -d "${TMPDIR:-/tmp}/miulu-import-performance.XXXXXX")"
     trap 'rm -rf "$probe_dir"' EXIT
 fi
-sed '/^nonisolated struct MusicCatalogService/,$d' "$project_root/elk/Services/MusicCatalogService.swift" > "$probe_dir/Snapshots.swift"
-python3 - "${ELK_ACCOUNT_IMPORTER_SOURCE:-$project_root/elk/Library/AccountPlaylistImporter.swift}" "$probe_dir/AccountPlaylistImporter.swift" <<'PY'
+sed '/^nonisolated struct MusicCatalogService/,$d' "$project_root/Miulu/Services/MusicCatalogService.swift" > "$probe_dir/Snapshots.swift"
+python3 - "${MIULU_ACCOUNT_IMPORTER_SOURCE:-$project_root/Miulu/Library/AccountPlaylistImporter.swift}" "$probe_dir/AccountPlaylistImporter.swift" <<'PY'
 from pathlib import Path
 import sys
 source = Path(sys.argv[1]).read_text()
@@ -55,31 +55,31 @@ else:
 Path(sys.argv[2]).write_text(source)
 PY
 xcrun swiftc -O -parse-as-library -swift-version 6 -strict-concurrency=complete \
-    "$project_root/elk/Models/MusicModels.swift" \
-    "$project_root/elk/Library/LibraryReadSnapshot.swift" \
-    "$project_root/elk/Models/LibraryIdentityAlias.swift" \
-    "$project_root/elk/Models/MusicDisplayText.swift" \
-    "$project_root/elk/Models/LocalLibraryRecords.swift" \
+    "$project_root/Miulu/Models/MusicModels.swift" \
+    "$project_root/Miulu/Library/LibraryReadSnapshot.swift" \
+    "$project_root/Miulu/Models/LibraryIdentityAlias.swift" \
+    "$project_root/Miulu/Models/MusicDisplayText.swift" \
+    "$project_root/Miulu/Models/LocalLibraryRecords.swift" \
     "$probe_dir/Snapshots.swift" \
-    "$project_root/elk/Services/UnifiedCatalogIdentity.swift" \
-    "$project_root/elk/Library/UnifiedRecordingStore.swift" \
-    "$project_root/elk/Library/LocalLibraryIdentityStore.swift" \
-    "$project_root/elk/Library/LocalEntityStore.swift" \
-    "$project_root/elk/Library/LocalEntityEngine.swift" \
-    "$project_root/elk/Library/LocalEntityEngine+Aliases.swift" \
-    "$project_root/elk/Library/LibraryWriteReceipt.swift" \
-    "$project_root/elk/Library/LocalEntityEngine+Legacy.swift" \
-    "$project_root/elk/Library/BackgroundLibraryWriteError.swift" \
-    "$project_root/elk/Library/PlaylistLibrarySnapshot.swift" \
-    "$project_root/elk/Features/Catalog/RelatedArtistDerivation.swift" \
-    "$project_root/elk/Library/LibraryBrowseIndex.swift" \
-    "$project_root/elk/Library/LibraryReadStore.swift" \
-    "$project_root/elk/Library/LibraryBrowseLifecycle.swift" \
-    "$project_root/elk/Data/CatalogSearchImporter.swift" \
+    "$project_root/Miulu/Services/UnifiedCatalogIdentity.swift" \
+    "$project_root/Miulu/Library/UnifiedRecordingStore.swift" \
+    "$project_root/Miulu/Library/LocalLibraryIdentityStore.swift" \
+    "$project_root/Miulu/Library/LocalEntityStore.swift" \
+    "$project_root/Miulu/Library/LocalEntityEngine.swift" \
+    "$project_root/Miulu/Library/LocalEntityEngine+Aliases.swift" \
+    "$project_root/Miulu/Library/LibraryWriteReceipt.swift" \
+    "$project_root/Miulu/Library/LocalEntityEngine+Legacy.swift" \
+    "$project_root/Miulu/Library/BackgroundLibraryWriteError.swift" \
+    "$project_root/Miulu/Library/PlaylistLibrarySnapshot.swift" \
+    "$project_root/Miulu/Features/Catalog/RelatedArtistDerivation.swift" \
+    "$project_root/Miulu/Library/LibraryBrowseIndex.swift" \
+    "$project_root/Miulu/Library/LibraryReadStore.swift" \
+    "$project_root/Miulu/Library/LibraryBrowseLifecycle.swift" \
+    "$project_root/Miulu/Data/CatalogSearchImporter.swift" \
     "$probe_dir/AccountPlaylistImporter.swift" \
-    "$project_root/elk/Library/LibraryPersistence.swift" \
+    "$project_root/Miulu/Library/LibraryPersistence.swift" \
     "$project_root/script/check_account_import_performance.swift" \
     -o "$probe_dir/probe"
-if [[ "${ELK_IMPORT_BUILD_ONLY:-0}" != "1" ]]; then
-    "$probe_dir/probe" "$probe_dir/stores" "${ELK_IMPORT_SIZES:-1000,5000}"
+if [[ "${MIULU_IMPORT_BUILD_ONLY:-0}" != "1" ]]; then
+    "$probe_dir/probe" "$probe_dir/stores" "${MIULU_IMPORT_SIZES:-1000,5000}"
 fi

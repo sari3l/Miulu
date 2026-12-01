@@ -3,7 +3,7 @@ set -euo pipefail
 
 readonly ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 readonly UI_LINE_LIMIT=700
-readonly UI_ROOTS=(elk/App elk/DesignSystem elk/Features elk/Shared)
+readonly UI_ROOTS=(Miulu/App Miulu/DesignSystem Miulu/Features Miulu/Shared)
 
 cd "$ROOT_DIR"
 

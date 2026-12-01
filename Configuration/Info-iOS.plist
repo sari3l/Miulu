@@ -47,7 +47,7 @@
                     <key>UISceneClassName</key>
                     <string>CPTemplateApplicationScene</string>
                     <key>UISceneConfigurationName</key>
-                    <string>Elk CarPlay</string>
+                    <string>Miulu CarPlay</string>
                     <key>UISceneDelegateClassName</key>
                     <string>$(PRODUCT_MODULE_NAME).CarPlaySceneDelegate</string>
                 </dict>

@@ -11,7 +11,7 @@ nonisolated struct PyncmdArtworkRequest {
 
 @main struct PlaylistPresentationProbe {
     @MainActor static func main() async throws {
-        let container = try ModelContainer(for: Schema(ElkSchema.models), configurations: [ModelConfiguration(isStoredInMemoryOnly: true)])
+        let container = try ModelContainer(for: Schema(MiuluSchema.models), configurations: [ModelConfiguration(isStoredInMemoryOnly: true)])
         let context = ModelContext(container)
         context.autosaveEnabled = false
         let playlist = Playlist(source: .qq, providerID: "fixture", name: "Fixture", ownership: .account)
@@ -304,7 +304,7 @@ extension PlaylistPresentationProbe {
         await pendingPlaylist.value
         precondition(presentation.loadedPlaylistID == small.localID && presentation.tracks.count == 3,
                      "A warm playlist request revokes an in-flight different playlist")
-        let otherContainer = try ModelContainer(for: Schema(ElkSchema.models), configurations: [ModelConfiguration(isStoredInMemoryOnly: true)])
+        let otherContainer = try ModelContainer(for: Schema(MiuluSchema.models), configurations: [ModelConfiguration(isStoredInMemoryOnly: true)])
         let otherContext = ModelContext(otherContainer)
         let other = Playlist(localID: playlist.localID, source: .mock, providerID: "same-id", name: "Other context")
         otherContext.insert(other)

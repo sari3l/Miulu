@@ -56,8 +56,61 @@ actor DiscoveryFixture: MusicDiscoveryLoading {
     }
 }
 
+private nonisolated final class SwitchableDiscoveryFixture: MusicDiscoveryLoading, @unchecked Sendable {
+    private let lock = NSLock()
+    private var enabled = false
+    let reads = Reads()
+    var sources: [CatalogSource] { lock.withLock { enabled ? [.netease, .qq, .appleMusic] : [.netease, .qq] } }
+    var albumSources: [CatalogSource] { sources }
+    func setEnabled(_ value: Bool) { lock.withLock { enabled = value } }
+    func load(_ request: MusicDiscoveryRequest) async throws -> MusicDiscoveryFeed { await reads.load(request) }
+    actor Reads {
+        private(set) var count = 0
+        private var pending: CheckedContinuation<Void, Never>?
+        func isWaiting() -> Bool { pending != nil }
+        func release() { pending?.resume(); pending = nil }
+        func load(_ request: MusicDiscoveryRequest) async -> MusicDiscoveryFeed {
+            count += 1
+            let call = count
+            if call == 1 { await withCheckedContinuation { pending = $0 } }
+            return MusicDiscoveryFeed(playlists: [.init(source: request.source, externalID: "call-\(call)",
+                title: "call-\(call)", subtitle: "", artworkURL: nil, trackCount: 1, ownerAccountID: "", isEditable: false)])
+        }
+    }
+}
+
 @main struct DiscoveryProbe {
+    @MainActor static func checkSwitchableSources() async {
+        let fixture = SwitchableDiscoveryFixture()
+        let store = MusicDiscoveryStore(service: fixture)
+        let apple = MusicDiscoveryRequest(source: .appleMusic, kind: .playlists)
+        precondition(store.sources == [.qq, .netease])
+        await store.load(apple)
+        let initiallyLoaded = await fixture.reads.count
+        precondition(initiallyLoaded == 0, "A disabled Apple Music source must never issue discovery requests")
+        fixture.setEnabled(true)
+        store.sourceAvailabilityDidChange()
+        precondition(store.sources == [.appleMusic, .qq, .netease])
+        let old = Task { await store.load(apple) }
+        while !(await fixture.reads.isWaiting()) { await Task.yield() }
+        fixture.setEnabled(false)
+        store.sourceAvailabilityDidChange()
+        precondition(!store.sources.contains(.appleMusic) && store.state(for: apple).feed.isEmpty)
+        fixture.setEnabled(true)
+        store.sourceAvailabilityDidChange()
+        await store.load(apple)
+        precondition(store.state(for: apple).feed.playlists.first?.title == "call-2")
+        await fixture.reads.release()
+        await old.value
+        precondition(store.state(for: apple).feed.playlists.first?.title == "call-2", "A response from before switch-off must not replace the re-enabled source")
+        fixture.setEnabled(false)
+        store.sourceAvailabilityDidChange()
+        precondition(store.state(for: apple).feed.isEmpty && store.sources == [.qq, .netease])
+        print("PASS: discovery defaults off, source-priority ordering, live enable/disable, and stale responses across rapid toggles")
+    }
+
     @MainActor static func main() async {
+        await checkSwitchableSources()
         await checkRequestObservation()
         await checkSectionStatus()
         let fixture = DiscoveryFixture()
@@ -179,6 +232,12 @@ actor DiscoveryFixture: MusicDiscoveryLoading {
         let picked = HomeEditorialComposer.select(groups: groups, excluding: [], daySeed: 42, limit: 8)
         precondition(picked.count == 3, "Deduplicate IDs and equivalent titles across providers")
         precondition(Set(picked.map(\.source)).count == 2, "Keep both available providers represented")
+        let appleOnly = playlist(.appleMusic, "apple-only", "Apple Picks")
+        let prioritized = HomeEditorialComposer.select(groups: [[neOnly], [qqOnly], [appleOnly]], excluding: [], daySeed: 42, limit: 3)
+        precondition(prioritized.map(\.source) == [.appleMusic, .qq, .netease],
+                     "Recommendation priority must not depend on provider completion order")
+        let fallback = HomeEditorialComposer.select(groups: [[], [neOnly], [qqOnly]], excluding: [], daySeed: 42, limit: 3)
+        precondition(fallback.map(\.source) == [.qq, .netease], "Empty preferred sources must allow lower-priority recommendations")
         precondition(picked.map(\.id) == HomeEditorialComposer.select(groups: groups, excluding: [], daySeed: 42, limit: 8).map(\.id),
                      "Daily ordering must be deterministic")
         let remaining = HomeEditorialComposer.select(groups: groups, excluding: picked, daySeed: 42, limit: 8)

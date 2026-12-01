@@ -11,9 +11,9 @@ nonisolated struct PyncmdArtworkRequest {
     static let shared = WidgetCenter()
     func reloadTimelines(ofKind _: String) {}
 }
-actor ElkWidgetArtworkCache {
-    static func prepare(reference: String, store: ElkWidgetSnapshotStore) async -> String? { nil }
-    static func prune(store: ElkWidgetSnapshotStore, keeping names: Set<String>) async {}
+actor MiuluWidgetArtworkCache {
+    static func prepare(reference: String, store: MiuluWidgetSnapshotStore) async -> String? { nil }
+    static func prune(store: MiuluWidgetSnapshotStore, keeping names: Set<String>) async {}
 }
 @MainActor struct HomeFeaturedRecommendation {
     enum Content {
@@ -89,7 +89,7 @@ nonisolated struct WidgetFixtureIDs: Sendable {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("widget-playback-\(UUID())")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
-        let schema = Schema(ElkSchema.models), databaseURL = folder.appendingPathComponent("library.store")
+        let schema = Schema(MiuluSchema.models), databaseURL = folder.appendingPathComponent("library.store")
         let container = try ModelContainer(for: schema, configurations: [ModelConfiguration(schema: schema, url: databaseURL)])
         let context = ModelContext(container)
         LibraryPersistence.configure(context)
@@ -130,8 +130,8 @@ nonisolated struct WidgetFixtureIDs: Sendable {
         check(initialRead.tracks.count == 1000 && initialRead.entries.count == 1001,
               "real private writer publishes the complete thousand-song fixture")
         let initialTrackCount = try context.fetchCount(FetchDescriptor<Track>())
-        let store = ElkWidgetSnapshotStore(directory: folder.appendingPathComponent("widget"))
-        func item(_ id: String, _ playback: ElkWidgetPlayback) -> ElkWidgetItem {
+        let store = MiuluWidgetSnapshotStore(directory: folder.appendingPathComponent("widget"))
+        func item(_ id: String, _ playback: MiuluWidgetPlayback) -> MiuluWidgetItem {
             .init(id: id, title: id, subtitle: "fixture", playback: playback)
         }
         let one = try JSONEncoder().encode([remote[0]])
@@ -140,7 +140,7 @@ nonisolated struct WidgetFixtureIDs: Sendable {
         let remoteData = try JSONEncoder().encode([explicitRemote])
         let explicitMock = MusicTrackSnapshot(source: .mock, catalogID: "mock", playbackID: "mock",
             title: "Mock", artists: [], album: "", pictureID: nil, lyricID: nil, duration: 60)
-        var snapshot = ElkWidgetSnapshot()
+        var snapshot = MiuluWidgetSnapshot()
         snapshot.recent = [item("playlist", .localPlaylist(ids.playlist)), item("album", .localAlbum(ids.album)),
             item("remotePlaylist", .remotePlaylist(source: "qq", providerID: "remote")),
             item("remoteAlbum", .remoteAlbum(source: "qq", providerID: "remote")),
@@ -157,16 +157,16 @@ nonisolated struct WidgetFixtureIDs: Sendable {
             item("durableLong", .tracks(one, localIDs: [UUID()], durableIDs: [ids.records[0], nil])),
             item("mockSlot", .tracks(try JSONEncoder().encode([explicitMock]), localIDs: [UUID()], durableIDs: [nil]))]
         try store.write(snapshot)
-        let publisher = ElkWidgetPublisher(store: store)
+        let publisher = MiuluWidgetPublisher(store: store)
         let library = LibraryCollectionStore(refreshTrackID: ids.records[0])
         let catalog = MusicCatalogService(values: remote)
         let registry = MusicSourceRegistry(service: FixturePlaylistService(values: remote))
-        func queue(_ id: String, publisher selectedPublisher: ElkWidgetPublisher? = nil,
+        func queue(_ id: String, publisher selectedPublisher: MiuluWidgetPublisher? = nil,
                    context selectedContext: ModelContext? = nil) async throws -> [Track] {
             try await (selectedPublisher ?? publisher).tracksForPlayback(itemID: id, library: library,
                 catalog: catalog, registry: registry, in: selectedContext ?? context)
         }
-        func rejects(_ id: String, publisher selectedPublisher: ElkWidgetPublisher? = nil,
+        func rejects(_ id: String, publisher selectedPublisher: MiuluWidgetPublisher? = nil,
                      context selectedContext: ModelContext? = nil) async {
             do {
                 _ = try await queue(id, publisher: selectedPublisher, context: selectedContext)
@@ -241,7 +241,7 @@ nonisolated struct WidgetFixtureIDs: Sendable {
         let reopened = try ModelContainer(for: schema, configurations: [ModelConfiguration(schema: schema, url: databaseURL)])
         let reader = ModelContext(reopened)
         try await LibraryReadStore.reload(in: reader)
-        let restoredPublisher = ElkWidgetPublisher(store: store)
+        let restoredPublisher = MiuluWidgetPublisher(store: store)
         check(LibraryReadStore.shared(in: reader).snapshot.resolve(.track, id: ids.records[0]) == survivorID,
               "fresh SQLite container restores the durable canonical alias")
         for id in ["legacyEmbedded", "canonicalEmbedded"] {
@@ -261,7 +261,7 @@ nonisolated struct WidgetFixtureIDs: Sendable {
         let terminalReader = try ModelContainer(for: schema, configurations: [ModelConfiguration(schema: schema, url: databaseURL)])
         let terminalContext = ModelContext(terminalReader)
         try await LibraryReadStore.reload(in: terminalContext)
-        let terminalPublisher = ElkWidgetPublisher(store: store)
+        let terminalPublisher = MiuluWidgetPublisher(store: store)
         await rejects("canonicalEmbedded", publisher: terminalPublisher, context: terminalContext)
         let terminalRead = LibraryReadStore.shared(in: terminalContext).snapshot
         check(terminalRead.tracks.count == 999 && terminalRead.resolve(.track, id: ids.records[0]) == nil,

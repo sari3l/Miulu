@@ -18,7 +18,7 @@ actor FixtureNativeSource: MusicCatalogSourceService, MusicNativePlaybackService
 }
 @main struct RegistryProbe {
     @MainActor static func main() async throws {
-        let suite = "elk-experiments-\(UUID())"
+        let suite = "miulu-experiments-\(UUID())"
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
         // Existing channel preferences must not bypass the new Labs opt-in.

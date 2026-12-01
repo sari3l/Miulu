@@ -49,7 +49,7 @@ final class NativePlaybackFixture: PlaybackEngine {
 @MainActor extension PlaybackIntentProbe {
     static func nativePlaybackDispatch() async throws {
         // Real AVPlayer + production controller/dispatcher; only MusicKit and catalog I/O are fake.
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("elk-native-\(UUID())")
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("miulu-native-\(UUID())")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let url = directory.appendingPathComponent("silence.wav")
@@ -58,7 +58,7 @@ final class NativePlaybackFixture: PlaybackEngine {
         buffer.frameLength = buffer.frameCapacity
         buffer.floatChannelData![0].update(repeating: 0, count: Int(buffer.frameLength))
         try AVAudioFile(forWriting: url, settings: format.settings).write(from: buffer)
-        let container = try ModelContainer(for: Schema(ElkSchema.models), configurations: [ModelConfiguration(isStoredInMemoryOnly: true)])
+        let container = try ModelContainer(for: Schema(MiuluSchema.models), configurations: [ModelConfiguration(isStoredInMemoryOnly: true)])
         let context = ModelContext(container)
         context.autosaveEnabled = false
         let oldChannels = UnlockChannelStore.shared.enabledChannels
@@ -95,14 +95,14 @@ final class NativePlaybackFixture: PlaybackEngine {
         try await waitUntil("native resume") { native.playCount == 2 && native.isPlaying }
         check(native.prepareCount == 1, "native resume reuses the prepared catalog item")
         native.onEvent?(.pausedExternally)
-        check(!p.isPlaying && !native.isPlaying, "external native pause updates Elk's transport intent")
+        check(!p.isPlaying && !native.isPlaying, "external native pause updates Miulu's transport intent")
         p.resume()
         try await waitUntil("resume after external pause") { native.playCount == 3 && native.isPlaying }
         p.repeatMode = .one
         native.onEvent?(.ended)
         try await waitUntil("native repeat one") { native.playCount == 4 }
         check(p.currentTrack?.providerID == "apple-A" && p.queueIndex == 0 && native.time == 0,
-              "Elk owns native repeat-one without consuming the mixed queue")
+              "Miulu owns native repeat-one without consuming the mixed queue")
         p.repeatMode = .off
         let staleEvent = native.onEvent
         native.onEvent?(.ended)
@@ -134,7 +134,7 @@ final class NativePlaybackFixture: PlaybackEngine {
         check(pending.prepareCount == 1, "paused native preparation stays reusable")
         paused.pause()
 
-        let suite = "elk-native-experiments-\(UUID())"
+        let suite = "miulu-native-experiments-\(UUID())"
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
         let experiments = MusicExperimentStore(defaults: defaults)

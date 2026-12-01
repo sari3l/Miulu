@@ -54,10 +54,11 @@ nonisolated struct MusicCatalogService: Sendable {
         var responses: [SourceSearchResult] = []
         for source in sources {
             let count = await calls.record(query, source: source)
-            let tracks = query == "page-cache-race" ? [MusicTrackSnapshot(source: source,
+            let tracks = (query == "page-cache-race" || (query == "apple-authorization" && source == .appleMusic && count > 1)) ? [MusicTrackSnapshot(source: source,
                 catalogID: "response-\(count)", playbackID: "response-\(count)", title: "response-\(count)",
                 artists: ["Fixture"], album: "Fixture", pictureID: nil, lyricID: nil, duration: 60)] : []
             responses.append(SourceSearchResult(source: source, tracks: tracks, errorMessage:
+                query == "apple-authorization" && source == .appleMusic && count == 1 ? "authorization required" :
                 query == "recovery" && source == .joox && count == 1 ? "internal decode error" : nil))
             if query == "page-cache-race", count == 1 { await calls.holdOldPage() }
         }
@@ -78,7 +79,7 @@ nonisolated struct MusicCatalogService: Sendable {
         precondition(SearchTextRelevance.evaluate(query: "陈奕迅", primaryFields: [], secondaryFields: ["陳奕迅"])
                      == SearchTextRelevance.evaluate(query: "陈奕迅", primaryFields: [], secondaryFields: ["陈奕迅"]),
                      "Traditional and simplified artist names must have identical search relevance")
-        let suite = "elk-search-probe-\(UUID())"
+        let suite = "miulu-search-probe-\(UUID())"
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
         let calls = SearchCalls()
@@ -196,11 +197,13 @@ nonisolated struct MusicCatalogService: Sendable {
         try await checkExperiments()
         try checkPresentation()
         try await checkPublishedMetadata()
+        try checkSourcePriority()
+        await checkAppleAuthorizationRecovery()
         print("PASS: remote playlist shared cache/context isolation/retry, immediate progressive results, per-source cache reuse/retry/recovery, history, toggles, stale responses, display errors, background metadata mappings")
     }
 
     @MainActor static func checkExperiments() async throws {
-        let suite = "elk-search-experiments-\(UUID())"
+        let suite = "miulu-search-experiments-\(UUID())"
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
         defaults.set(["qq"], forKey: "search.enabledSources")
@@ -239,16 +242,16 @@ nonisolated struct MusicCatalogService: Sendable {
     }
 
     @MainActor static func checkSourceDefaults() {
-        let suite = "elk-search-source-defaults-\(UUID())"
+        let suite = "miulu-search-source-defaults-\(UUID())"
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
         let catalog = MusicCatalogService(calls: SearchCalls(), availableSources: [.appleMusic, .qq, .netease, .joox])
         let fresh = SearchState(catalog: catalog, defaults: defaults)
         precondition(fresh.enabledSources == catalog.availableSources, "New installs enable Apple Music with the other sources")
         precondition(fresh.activeSource == .appleMusic, "Apple Music retains its search priority")
-        precondition(fresh.browseSource == .qq, "Default categories still come from QQ Music when Apple Music is enabled")
+        precondition(fresh.browseSource == .appleMusic, "Available Apple Music categories take priority")
         fresh.enabledSources = [.appleMusic]
-        precondition(fresh.activeSources == [.appleMusic] && fresh.browseSource == .qq,
+        precondition(fresh.activeSources == [.appleMusic] && fresh.browseSource == .appleMusic,
                      "Search-source toggles must not redirect category browsing to an unsupported provider")
         fresh.enabledSources = catalog.availableSources
         fresh.enabledSources.remove(.appleMusic)
@@ -260,7 +263,7 @@ nonisolated struct MusicCatalogService: Sendable {
         let migrated = SearchState(catalog: catalog, defaults: defaults)
         precondition(migrated.enabledSources == [.qq, .appleMusic],
                      "Legacy selections gain Apple Music while preserving other disabled sources")
-        precondition(migrated.browseSource == .qq, "Migrated selections keep QQ Music categories")
+        precondition(migrated.browseSource == .appleMusic, "Migration preserves the available Apple Music category source")
         migrated.enabledSources.remove(.appleMusic)
         precondition(SearchState(catalog: catalog, defaults: defaults).enabledSources == [.qq],
                      "Migration runs only once and preserves later manual choices")
@@ -270,11 +273,11 @@ nonisolated struct MusicCatalogService: Sendable {
         _ = SearchState(catalog: MusicCatalogService(calls: SearchCalls()), defaults: defaults)
         precondition(SearchState(catalog: catalog, defaults: defaults).enabledSources == [.qq, .appleMusic],
                      "An unavailable Apple Music service must not consume its default migration")
-        print("PASS: QQ Music categories remain independent of search sources; Apple Music defaults on, legacy selections migrate once, and explicit source choices survive relaunch")
+        print("PASS: Category priority follows availability; Apple Music search is preselected only behind its opt-in Labs gate, and explicit source choices survive relaunch")
     }
 
     @MainActor static func checkPublishedMetadata() async throws {
-        let container = try ModelContainer(for: Schema(ElkSchema.models),
+        let container = try ModelContainer(for: Schema(MiuluSchema.models),
             configurations: [ModelConfiguration(isStoredInMemoryOnly: true)])
         let context = ModelContext(container)
         context.autosaveEnabled = false
@@ -298,6 +301,58 @@ nonisolated struct MusicCatalogService: Sendable {
         precondition(presentation.value.contains(result: track, playlistID: playlist.localID, ownership: .local))
         precondition(presentation.value.playlists.first?.tracks.first?.artist == "Published artist")
         print("PASS: committed canonical data publishes through the real ReadStore into search metadata and playlist text")
+    }
+
+    @MainActor static func checkAppleAuthorizationRecovery() async {
+        let suite = "miulu-search-auth-recovery-\(UUID())"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let calls = SearchCalls()
+        let state = SearchState(catalog: MusicCatalogService(calls: calls, availableSources: [.appleMusic, .qq, .netease]), defaults: defaults)
+        state.submitSearch("apple-authorization")
+        await state.refreshRemoteResults()
+        precondition(state.remoteResults.first?.source == .appleMusic && state.remoteResults.first?.errorMessage != nil)
+        // This is the same invalidation used after the system permission changes.
+        state.sourceAvailabilityDidChange()
+        await state.refreshRemoteResults()
+        precondition(state.remoteResults.first?.source == .appleMusic && state.remoteResults.first?.tracks.count == 1)
+        let appleCalls = await calls.count("apple-authorization", source: .appleMusic)
+        let qqCalls = await calls.count("apple-authorization", source: .qq)
+        precondition(appleCalls == 2 && qqCalls == 1, "Permission recovery retries Apple Music and reuses successful QQ results")
+        print("PASS: granting Apple Music access retries its failed source and retains other successful sources")
+    }
+
+    static func checkSourcePriority() throws {
+        func track(_ source: CatalogSource, _ id: String, artist: String) -> MusicTrackSnapshot {
+            MusicTrackSnapshot(source: source, catalogID: id, playbackID: id, title: "夜曲",
+                               artists: [artist], album: "Fixture", pictureID: nil, lyricID: nil, duration: 200)
+        }
+        let apple = [track(.appleMusic, "a1", artist: "Apple First"), track(.appleMusic, "a2", artist: "Apple Second")]
+        let qq = track(.qq, "q1", artist: "QQ")
+        let netease = track(.netease, "n1", artist: "Netease")
+        let pages = [SourceSearchResult(source: .netease, tracks: [netease], errorMessage: nil),
+                     SourceSearchResult(source: .qq, tracks: [qq], errorMessage: nil),
+                     SourceSearchResult(source: .appleMusic, tracks: apple, errorMessage: nil)]
+        for order in [[0,1,2],[0,2,1],[1,0,2],[1,2,0],[2,0,1],[2,1,0]] {
+            let value = SearchResultsPresentation.make(query: "夜曲", source: .appleMusic, pages: order.map { pages[$0] }, identities: [:])
+            precondition(value.result?.tracks.map(\.id) == (apple + [qq, netease]).map(\.id), "Display priority must not depend on provider completion order or interleaving")
+            let bestTracks = value.bestResults.compactMap { item -> MusicTrackSnapshot? in
+                if case .track(let track) = item { return track }; return nil
+            }
+            precondition(bestTracks.map(\.id) == (apple + [qq, netease]).map(\.id), "Equally relevant best results prefer Apple Music, then QQ, then Netease")
+        }
+        let duplicates = [CatalogSource.netease, .qq, .appleMusic].map { source in
+            SourceSearchResult(source: source, tracks: [track(source, source.rawValue, artist: "周杰伦")], errorMessage: nil)
+        }
+        let merged = SearchResultsPresentation.make(query: "夜曲", source: .appleMusic, pages: duplicates, identities: [:]).result!
+        precondition(merged.tracks.count == 1 && merged.tracks[0].source == .appleMusic)
+        precondition(Set(merged.tracks[0].providerReferences.map { $0.id.source }) == [.appleMusic, .qq, .netease], "Merging preserves alternate playback endpoints")
+        let unrelated = MusicTrackSnapshot(source: .appleMusic, catalogID: "unrelated", playbackID: "unrelated", title: "Another Song",
+                                           artists: ["Fixture"], album: "Fixture", pictureID: nil, lyricID: nil, duration: 200)
+        let relevant = SearchResultsPresentation.make(query: "夜曲", source: .appleMusic,
+            pages: [.init(source: .appleMusic, tracks: [unrelated], errorMessage: nil), pages[1]], identities: [:])
+        precondition(relevant.bestResults.first?.id == BestSearchResult.track(qq).id, "Source weight must not outrank a better query match")
+        print("PASS: source display order, best-result ties, network-order independence and deduplication prefer Apple Music > QQ > Netease")
     }
 
     static func checkPresentation() throws {

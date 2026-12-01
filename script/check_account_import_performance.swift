@@ -102,7 +102,7 @@ nonisolated struct PyncmdArtworkRequest {
 
     static func scenario(count: Int, root: URL) async throws {
         let url = root.appendingPathComponent("import-\(count)-\(UUID().uuidString).store")
-        let container = try ModelContainer(for: Schema(ElkSchema.models), configurations: [ModelConfiguration(url: url, cloudKitDatabase: .none)])
+        let container = try ModelContainer(for: Schema(MiuluSchema.models), configurations: [ModelConfiguration(url: url, cloudKitDatabase: .none)])
         let context = ModelContext(container)
         context.autosaveEnabled = false
         let playlist = Playlist(source: .qq, providerID: "performance", name: "Performance", ownership: .account, ownerAccountID: "qq:user")

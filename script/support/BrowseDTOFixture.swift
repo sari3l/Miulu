@@ -7,9 +7,9 @@ import SwiftData
     let container: ModelContainer
     let context: ModelContext
     init() throws {
-        directory = FileManager.default.temporaryDirectory.appendingPathComponent("elk-browse-dto-\(UUID())", isDirectory: true)
+        directory = FileManager.default.temporaryDirectory.appendingPathComponent("miulu-browse-dto-\(UUID())", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        container = try ModelContainer(for: Schema(ElkSchema.models), configurations: [
+        container = try ModelContainer(for: Schema(MiuluSchema.models), configurations: [
             ModelConfiguration(url: directory.appendingPathComponent("fixture.store"))
         ])
         context = ModelContext(container)

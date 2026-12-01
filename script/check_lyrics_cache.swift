@@ -57,7 +57,7 @@ private actor FakeLyricsSource {
 
         // Reproduce the old path against the actual model: a provider Track is
         // an uninserted projection, so context.save cannot cache its lyrics.
-        let container = try ModelContainer(for: Schema(ElkSchema.models),
+        let container = try ModelContainer(for: Schema(MiuluSchema.models),
             configurations: [ModelConfiguration(isStoredInMemoryOnly: true)])
         let context = ModelContext(container)
         context.autosaveEnabled = false

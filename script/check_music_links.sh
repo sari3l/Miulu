@@ -3,5 +3,5 @@ set -euo pipefail
 project_root="$(cd "$(dirname "$0")/.." && pwd)"
 probe_dir="$(mktemp -d "${TMPDIR:-/tmp}/miulu-links.XXXXXX")"
 trap 'rm -rf "$probe_dir"' EXIT
-xcrun swiftc -parse-as-library -swift-version 6 "$project_root/elk/Lyrics/LyricsModels.swift" "$project_root/elk/Sharing/LyricsShareSelection.swift" "$project_root/elk/Sharing/MusicContentLink.swift" "$project_root/script/check_music_links.swift" -o "$probe_dir/probe"
+xcrun swiftc -parse-as-library -swift-version 6 "$project_root/Miulu/Lyrics/LyricsModels.swift" "$project_root/Miulu/Sharing/LyricsShareSelection.swift" "$project_root/Miulu/Sharing/MusicContentLink.swift" "$project_root/script/check_music_links.swift" -o "$probe_dir/probe"
 "$probe_dir/probe"

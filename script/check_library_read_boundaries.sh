@@ -9,7 +9,7 @@ import pathlib
 import re
 import sys
 
-roots = ["elk/Features", "elk/Shared", "elk/Playback", "elk/Widgets", "elk/CarPlay"]
+roots = ["Miulu/Features", "Miulu/Shared", "Miulu/Playback", "Miulu/Widgets", "Miulu/CarPlay"]
 forbidden = re.compile(
     r"@Query\b|\bFetchDescriptor\s*<|\.(?:entityRecord|localRecord|identityRecord)\b"
     r"|\b(?:context|modelContext)\.(?:fetch|save|insert|delete|rollback)\s*\("

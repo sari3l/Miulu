@@ -4,7 +4,7 @@ import SwiftData
 
 @MainActor extension PlaybackIntentProbe {
     static func playbackModesAndTransitions() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("elk-playback-modes-\(UUID())")
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("miulu-playback-modes-\(UUID())")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let audioURL = directory.appendingPathComponent("silence.wav")
@@ -16,7 +16,7 @@ import SwiftData
         let shortAudioURL = directory.appendingPathComponent("short-silence.wav")
         buffer.frameLength = 16_000
         try AVAudioFile(forWriting: shortAudioURL, settings: format.settings).write(from: buffer)
-        let container = try ModelContainer(for: Schema(ElkSchema.models), configurations: [ModelConfiguration(isStoredInMemoryOnly: true)])
+        let container = try ModelContainer(for: Schema(MiuluSchema.models), configurations: [ModelConfiguration(isStoredInMemoryOnly: true)])
         let context = ModelContext(container)
         context.autosaveEnabled = false
         func tracks(_ ids: [String]) -> [Track] {

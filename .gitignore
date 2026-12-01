@@ -4,3 +4,27 @@ dist/
 .DS_Store
 DerivedData/
 *.xcuserstate
+
+# Xcode per-user state
+xcuserdata/
+
+# Local signing — copy Configuration/Signing.local.xcconfig.example
+Configuration/Signing.local.xcconfig
+*.p8
+*.p12
+*.cer
+*.mobileprovision
+*.provisionprofile
+.env
+.env.*
+
+# Local tooling and notes
+.idea/
+.codex/
+.claude/
+.omo/
+.debug-journal.md
+node_modules/
+
+# Unprocessed screenshot captures
+site/assets/screenshots/raw-*

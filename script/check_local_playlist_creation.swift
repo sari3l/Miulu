@@ -229,7 +229,7 @@ extension AccountPlaylistLifecycleProbe {
         expect(playlist.entries.compactMap(\.resolvedSourceIdentity) == ["qq:track-501", "netease:track-502"],
                "reselecting an album restores all tracks in album order")
 
-        let reopened = try ModelContainer(for: Schema(ElkSchema.models), configurations: [
+        let reopened = try ModelContainer(for: Schema(MiuluSchema.models), configurations: [
             ModelConfiguration(url: storeURL, cloudKitDatabase: .none)
         ])
         let durable = try ModelContext(reopened).fetch(FetchDescriptor<Playlist>())

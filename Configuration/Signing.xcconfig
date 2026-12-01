@@ -1,0 +1,9 @@
+// Shared code-signing settings for every target.
+//
+// Do not put a personal Apple Developer Team ID in this file.
+// Copy Signing.local.xcconfig.example to Signing.local.xcconfig (gitignored)
+// and set DEVELOPMENT_TEAM there.
+
+DEVELOPMENT_TEAM =
+
+#include? "Signing.local.xcconfig"

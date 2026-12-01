@@ -47,7 +47,7 @@ nonisolated final class StreamProtocol: URLProtocol, @unchecked Sendable {
     private var finished = false
     private var plan = StreamPlan(length: 0)
     private var offset = 0
-    private let queue = DispatchQueue(label: "elk.artwork-stream-fixture")
+    private let queue = DispatchQueue(label: "miulu.artwork-stream-fixture")
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {

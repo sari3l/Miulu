@@ -9,7 +9,7 @@ private actor PlaybackFailureRequests {
 
 @MainActor extension PlaybackIntentProbe {
     static func terminalPlaybackFailures() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("elk-playback-failure-\(UUID())")
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("miulu-playback-failure-\(UUID())")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let audioURL = directory.appendingPathComponent("silence.wav")
@@ -26,7 +26,7 @@ private actor PlaybackFailureRequests {
             ids.map { Track(source: source, providerID: $0, playbackID: $0, name: $0,
                             artistNames: ["Fixture"], albumName: "Fixture", duration: 30) }
         }
-        let container = try ModelContainer(for: Schema(ElkSchema.models), configurations: [ModelConfiguration(isStoredInMemoryOnly: true)])
+        let container = try ModelContainer(for: Schema(MiuluSchema.models), configurations: [ModelConfiguration(isStoredInMemoryOnly: true)])
         let context = ModelContext(container)
         context.autosaveEnabled = false
 

@@ -13,7 +13,7 @@ nonisolated struct PyncmdArtworkRequest {
     }
 
     @MainActor static func main() async throws {
-        let container = try ModelContainer(for: Schema(ElkSchema.models), configurations: [ModelConfiguration(isStoredInMemoryOnly: true)])
+        let container = try ModelContainer(for: Schema(MiuluSchema.models), configurations: [ModelConfiguration(isStoredInMemoryOnly: true)])
         let context = ModelContext(container)
         context.autosaveEnabled = false
         let favorite = Playlist(source: .mock, providerID: "favorite", name: "Favorites", kind: .favorites)
@@ -125,7 +125,7 @@ nonisolated struct PyncmdArtworkRequest {
         check(changing.buildCount == 0)
         await changing.load(in: context)
         check(changing.value.identities["qq:track:during-build"] != nil)
-        let other = try ModelContainer(for: Schema(ElkSchema.models), configurations: [ModelConfiguration(isStoredInMemoryOnly: true)])
+        let other = try ModelContainer(for: Schema(MiuluSchema.models), configurations: [ModelConfiguration(isStoredInMemoryOnly: true)])
         let otherContext = ModelContext(other)
         let switching = CatalogLibraryMetadataPresentation()
         let oldLoad = Task { @MainActor in await switching.load(in: context) }
@@ -336,7 +336,7 @@ nonisolated struct PyncmdArtworkRequest {
 
 extension CatalogMetadataProbe {
     @MainActor static func checkPlaylistSearchInvalidation() async throws {
-        let container = try ModelContainer(for: Schema(ElkSchema.models), configurations: [ModelConfiguration(isStoredInMemoryOnly: true)])
+        let container = try ModelContainer(for: Schema(MiuluSchema.models), configurations: [ModelConfiguration(isStoredInMemoryOnly: true)])
         let context = ModelContext(container)
         context.autosaveEnabled = false
         let empty = Playlist(source: .mock, providerID: "empty", name: "Empty collection", descriptionText: "Quiet evenings")
@@ -417,10 +417,10 @@ extension CatalogMetadataProbe {
     }
 
     @MainActor static func checkPlaylistSearchScale(count: Int) async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("elk-search-metadata-\(UUID())")
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("miulu-search-metadata-\(UUID())")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let schema = Schema(ElkSchema.models)
+        let schema = Schema(MiuluSchema.models)
         let container = try ModelContainer(for: schema, configurations: [ModelConfiguration(schema: schema, url: directory.appendingPathComponent("probe.sqlite"))])
         try seedSearchFixture(count: count, container: container)
         let context = ModelContext(container)

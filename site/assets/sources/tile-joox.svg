@@ -1,0 +1,7 @@
+<svg role="img" viewBox="0 0 225 225" xmlns="http://www.w3.org/2000/svg">
+  <title>JOOX</title>
+  <rect width="225" height="225" rx="41" fill="#00CB5E"/>
+  <path fill="#1A1A1A" d="M112.5 21C163.03 21 204 61.97 204 112.5c0 18.54-5.51 35.8-14.98 50.22L193 193l-30.28-3.98C148.3 198.49 131.04 204 112.5 204 61.97 204 21 163.03 21 112.5S61.97 21 112.5 21Z"/>
+  <circle cx="112.5" cy="112.5" r="47.5" fill="#FFFFFF"/>
+  <circle cx="112.5" cy="112.5" r="13.5" fill="#1A1A1A"/>
+</svg>

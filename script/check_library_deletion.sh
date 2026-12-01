@@ -1,22 +1,22 @@
 #!/usr/bin/env bash
 set -euo pipefail
 project_root="$(cd "$(dirname "$0")/.." && pwd)"
-probe_dir="${ELK_DELETION_PROBE_DIR:-$project_root/.build/database-deletion-layer/core-validation}"
+probe_dir="${MIULU_DELETION_PROBE_DIR:-$project_root/.build/database-deletion-layer/core-validation}"
 mkdir -p "$probe_dir/source"
 python3 - "$project_root" "$probe_dir" <<'PY'
 from pathlib import Path
 import sys,shutil,json,hashlib
 root,out=map(Path,sys.argv[1:]); dest=out/'source'
-files=['elk/Models/'+p for p in ['MusicModels.swift','LocalLibraryRecords.swift','LibraryIdentityAlias.swift','MusicDisplayText.swift']]
-files+=['elk/Library/'+p for p in ['LocalEntityEngine.swift','LocalEntityEngine+Legacy.swift','LocalEntityEngine+Aliases.swift','LocalEntityStore.swift','LocalLibraryIdentityStore.swift','UnifiedRecordingStore.swift','RecentPlaybackHistory.swift','LibraryReadSnapshot.swift','LibraryWriteReceipt.swift','LibraryWriteHooks.swift','LibraryCommitTicket.swift','BackgroundLibraryWriter.swift','BackgroundLibraryWriteError.swift','BackgroundLibraryStartup.swift','LibraryReadStore.swift','LibraryReceiptHydrator.swift','LibraryPersistence.swift','AccountPlaylistImporter.swift']]
-files+=['elk/Services/UnifiedCatalogIdentity.swift','elk/Data/LegacyMockCatalogCleanup.swift','elk/Data/CatalogSearchImporter.swift','script/check_library_deletion.swift']
+files=['Miulu/Models/'+p for p in ['MusicModels.swift','LocalLibraryRecords.swift','LibraryIdentityAlias.swift','MusicDisplayText.swift']]
+files+=['Miulu/Library/'+p for p in ['LocalEntityEngine.swift','LocalEntityEngine+Legacy.swift','LocalEntityEngine+Aliases.swift','LocalEntityStore.swift','LocalLibraryIdentityStore.swift','UnifiedRecordingStore.swift','RecentPlaybackHistory.swift','LibraryReadSnapshot.swift','LibraryWriteReceipt.swift','LibraryWriteHooks.swift','LibraryCommitTicket.swift','BackgroundLibraryWriter.swift','BackgroundLibraryWriteError.swift','BackgroundLibraryStartup.swift','LibraryReadStore.swift','LibraryReceiptHydrator.swift','LibraryPersistence.swift','AccountPlaylistImporter.swift']]
+files+=['Miulu/Services/UnifiedCatalogIdentity.swift','Miulu/Data/LegacyMockCatalogCleanup.swift','Miulu/Data/CatalogSearchImporter.swift','script/check_library_deletion.swift']
 for p in dest.glob('*.swift'):p.unlink()
 for p in files:shutil.copyfile(root/p,dest/Path(p).name)
-(dest/'Snapshots.swift').write_text((root/'elk/Services/MusicCatalogService.swift').read_text().split('nonisolated struct MusicCatalogService:')[0])
+(dest/'Snapshots.swift').write_text((root/'Miulu/Services/MusicCatalogService.swift').read_text().split('nonisolated struct MusicCatalogService:')[0])
 (out/'source-sha256.json').write_text(json.dumps({p:hashlib.sha256((root/p).read_bytes()).hexdigest() for p in files},indent=2))
 PY
-if [[ -n "${ELK_DELETION_ADDITIONAL_MAIN_SOURCE:-}" ]]; then
-    python3 - "$probe_dir" "$ELK_DELETION_ADDITIONAL_MAIN_SOURCE" <<'PY_EXTRA'
+if [[ -n "${MIULU_DELETION_ADDITIONAL_MAIN_SOURCE:-}" ]]; then
+    python3 - "$probe_dir" "$MIULU_DELETION_ADDITIONAL_MAIN_SOURCE" <<'PY_EXTRA'
 from pathlib import Path
 import sys, shutil, json, hashlib
 out, source=map(Path,sys.argv[1:])
@@ -38,4 +38,4 @@ xcrun swiftc -O -whole-module-optimization -g -parse-as-library -swift-version 5
  -enable-upcoming-feature NonisolatedNonsendingByDefault \
  -enable-upcoming-feature MemberImportVisibility \
  "$probe_dir/source/"*.swift -o "$probe_dir/probe"
-if [[ "${ELK_DELETION_BUILD_ONLY:-0}" != "1" ]]; then "$probe_dir/probe" "$@"; fi
+if [[ "${MIULU_DELETION_BUILD_ONLY:-0}" != "1" ]]; then "$probe_dir/probe" "$@"; fi

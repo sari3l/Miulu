@@ -84,7 +84,7 @@ nonisolated struct PyncmdArtworkRequest {
 
     @MainActor static func container(url: URL? = nil) throws -> ModelContainer {
         let configuration = url.map { ModelConfiguration(url: $0) } ?? ModelConfiguration(isStoredInMemoryOnly: true)
-        return try ModelContainer(for: Schema(ElkSchema.models), configurations: [configuration])
+        return try ModelContainer(for: Schema(MiuluSchema.models), configurations: [configuration])
     }
 
     @MainActor static func track(_ id: String, source: CatalogSource = .netease,

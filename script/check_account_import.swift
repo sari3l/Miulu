@@ -35,7 +35,7 @@ nonisolated final class ImportProbeHooks: @unchecked Sendable {
         context = ModelContext(container); context.autosaveEnabled = false
     }
     static func open(_ url: URL) throws -> ModelContainer {
-        try ModelContainer(for: Schema(ElkSchema.models), configurations: [ModelConfiguration(url: url, cloudKitDatabase: .none)])
+        try ModelContainer(for: Schema(MiuluSchema.models), configurations: [ModelConfiguration(url: url, cloudKitDatabase: .none)])
     }
     var snapshot: LibraryReadSnapshot { LibraryReadStore.shared(in: context).snapshot }
     func playlist(_ id: UUID) -> LibraryPlaylistValue { snapshot.playlistsByID[id]! }
@@ -351,7 +351,7 @@ nonisolated final class ImportProbeHooks: @unchecked Sendable {
     }
 
     @MainActor static func main() async throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("elk-account-import-dto-\(UUID().uuidString)")
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("miulu-account-import-dto-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         try await importSemantics(folder)

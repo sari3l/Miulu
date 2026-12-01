@@ -233,7 +233,7 @@ actor FixtureSystemAccountSource: MusicCatalogSourceService, MusicSystemAccountS
     }
 
     @MainActor static func experimentAccountAvailability() async throws {
-        let suite = "elk-account-experiments-\(UUID())"
+        let suite = "miulu-account-experiments-\(UUID())"
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
         let experiments = MusicExperimentStore(defaults: defaults)

@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-APP_NAME="elk"
-SCHEME="elk"
+APP_NAME="Miulu"
+SCHEME="Miulu"
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-PROJECT_PATH="$ROOT_DIR/elk.xcodeproj"
+PROJECT_PATH="$ROOT_DIR/Miulu.xcodeproj"
 DERIVED_DATA="$ROOT_DIR/.build/dmg-derived-data"
 APP_BUNDLE="$DERIVED_DATA/Build/Products/Release/$APP_NAME.app"
 DIST_DIR="$ROOT_DIR/dist"
-STAGING_DIR="$(mktemp -d "${TMPDIR:-/tmp}/elk-dmg.XXXXXX")"
+STAGING_DIR="$(mktemp -d "${TMPDIR:-/tmp}/miulu-dmg.XXXXXX")"
 
 cleanup() {
   rm -rf "$STAGING_DIR"

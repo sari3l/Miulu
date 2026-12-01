@@ -3,11 +3,11 @@ set -euo pipefail
 
 MODE="${1:-run}"
 APP_NAME="Miulu"
-SCHEME_NAME="elk"
+SCHEME_NAME="Miulu"
 BUNDLE_ID="app.eonsen.elk"
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-PROJECT_PATH="$ROOT_DIR/elk.xcodeproj"
+PROJECT_PATH="$ROOT_DIR/Miulu.xcodeproj"
 DERIVED_DATA="$ROOT_DIR/.build/codex-derived-data"
 APP_BUNDLE="$DERIVED_DATA/Build/Products/Debug/$APP_NAME.app"
 APP_BINARY="$APP_BUNDLE/Contents/MacOS/$APP_NAME"

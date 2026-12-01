@@ -1,0 +1,711 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Miulu · 所有曲库，一个播放器</title>
+<meta name="description" content="Miulu 是开源的原生音乐播放器，把 QQ 音乐、网易云音乐与 Apple Music 放进同一个 App，运行在 iPhone、iPad、Mac、Apple Vision Pro 与 CarPlay。">
+<meta name="theme-color" content="#000000">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Miulu">
+<meta property="og:title" content="Miulu · 所有曲库，一个播放器">
+<meta property="og:description" content="开源的原生音乐播放器，支持 iPhone、iPad、Mac、Apple Vision Pro 与 CarPlay。">
+<meta property="og:url" content="https://miulu.eonsen.app/">
+<meta property="og:image" content="https://miulu.eonsen.app/assets/icon.png">
+<link rel="icon" href="assets/icon.png">
+<link rel="apple-touch-icon" href="assets/icon.png">
+<link rel="preload" as="image" href="assets/screenshots/ios-home.jpg">
+<style>
+/* ---------- Tokens ---------- */
+:root {
+  --black: #000;
+  --ink: #f5f5f7;
+  --ink-2: #a1a1a6;
+  --ink-3: #6e6e73;
+  --hair: rgba(255, 255, 255, .1);
+  --red: #e5455d;
+  --red-press: #cc3049;
+  --steel: #8fb0cc;
+  --sans: "SF Pro Display", "SF Pro Text", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, monospace;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0; background: var(--black); color: var(--ink);
+  font: 400 17px/1.55 var(--sans); letter-spacing: .005em;
+  -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility;
+}
+img { display: block; max-width: 100%; }
+a { color: inherit; }
+:focus-visible { outline: 2px solid var(--steel); outline-offset: 3px; border-radius: 8px; }
+.wrap { width: min(100% - 48px, 1080px); margin-inline: auto; }
+
+/* ---------- Navigation ---------- */
+.nav {
+  position: fixed; inset: 0 0 auto; z-index: 50; height: 52px;
+  background: rgba(0, 0, 0, .55);
+  backdrop-filter: saturate(180%) blur(20px); -webkit-backdrop-filter: saturate(180%) blur(20px);
+  border-bottom: 1px solid rgba(255, 255, 255, .06);
+}
+.nav .wrap { height: 100%; display: flex; align-items: center; gap: 28px; }
+.brand { display: flex; align-items: center; gap: 9px; text-decoration: none; font-weight: 600; font-size: 17px; }
+.brand img { width: 26px; height: 26px; border-radius: 6px; }
+.nav-links { margin-left: auto; display: flex; gap: 26px; font-size: 13px; }
+.nav-links a { text-decoration: none; color: var(--ink-2); transition: color .2s; }
+.nav-links a:hover { color: var(--ink); }
+.pill {
+  display: inline-flex; align-items: center; gap: 8px; text-decoration: none;
+  font-size: 13px; font-weight: 500; padding: 6px 14px; border-radius: 999px;
+  background: var(--red); color: #fff;
+}
+.pill:hover { background: var(--red-press); }
+
+/* ---------- Story: icons merge, enter the app, split into platforms ---------- */
+.story { position: relative; height: 560vh; }
+.stage { --art: 38, 38, 44; position: sticky; top: 0; height: 100vh; height: 100svh; overflow: hidden; }
+.wash {
+  position: absolute; inset: -20%; pointer-events: none;
+  background:
+    radial-gradient(42% 38% at 50% 62%, rgba(var(--art), .6), transparent 70%),
+    radial-gradient(60% 50% at 50% 110%, rgba(var(--art), .4), transparent 70%);
+  filter: blur(40px);
+}
+.beam {
+  position: absolute; left: 50%; top: 0; width: 900px; height: 100%; transform: translateX(-50%);
+  background:
+    radial-gradient(16% 22% at 50% 62%, rgba(255, 255, 255, .22), transparent 70%),
+    radial-gradient(9% 60% at 50% 30%, rgba(255, 255, 255, .07), transparent 70%);
+  pointer-events: none; mix-blend-mode: screen;
+}
+.floor {
+  position: absolute; left: -10%; right: -10%; bottom: -8%; height: 46%;
+  background:
+    repeating-linear-gradient(90deg, rgba(255,255,255,.05) 0 1px, transparent 1px 64px),
+    repeating-linear-gradient(0deg, rgba(255,255,255,.04) 0 1px, transparent 1px 48px);
+  transform: perspective(600px) rotateX(62deg); transform-origin: 50% 100%;
+  -webkit-mask-image: radial-gradient(60% 70% at 50% 100%, #000, transparent 75%);
+          mask-image: radial-gradient(60% 70% at 50% 100%, #000, transparent 75%);
+  pointer-events: none;
+}
+
+.captions { position: absolute; inset: 0; pointer-events: none; z-index: 5; }
+.cap {
+  position: absolute; left: 50%; top: calc(52px + 6vh); width: min(92vw, 920px);
+  transform: translateX(-50%); text-align: center; opacity: 0; visibility: hidden;
+}
+.cap h1, .cap h2 {
+  margin: 0; font-weight: 700; letter-spacing: -.02em; line-height: 1.06;
+  font-size: clamp(40px, 6.4vw, 88px);
+}
+.cap h2 { font-size: clamp(34px, 5.2vw, 72px); }
+.cap p { margin: 18px auto 0; max-width: 34em; color: var(--ink-2); font-size: clamp(17px, 1.6vw, 21px); line-height: 1.5; }
+.cap .actions { margin-top: 28px; display: flex; gap: 14px; justify-content: center; pointer-events: auto; flex-wrap: wrap; }
+.cap-a { opacity: 1; visibility: visible; }
+
+.button {
+  display: inline-flex; align-items: center; gap: 9px; text-decoration: none;
+  font-size: 17px; font-weight: 500; padding: 12px 22px; border-radius: 999px;
+  transition: background .2s, border-color .2s;
+}
+.button svg { width: 19px; height: 19px; }
+.button.primary { background: var(--red); color: #fff; }
+.button.primary:hover { background: var(--red-press); }
+.button.ghost { color: var(--ink); border: 1px solid rgba(255, 255, 255, .22); }
+.button.ghost:hover { border-color: rgba(255, 255, 255, .45); }
+
+.scene { position: absolute; left: 50%; top: 62%; width: 0; height: 0; transform: scale(var(--k, 1)); z-index: 3; }
+.scene > * { position: absolute; left: 0; top: 0; will-change: transform, opacity; }
+.scene > .dev { opacity: 0; }
+
+.tile {
+  width: 104px; height: 104px; border-radius: 24px; overflow: hidden;
+  box-shadow: 0 18px 40px -12px rgba(0, 0, 0, .8), inset 0 0 0 1px rgba(255, 255, 255, .12);
+}
+.tile img { width: 100%; height: 100%; }
+.tile-float { animation: float 6s ease-in-out infinite; }
+.src:nth-child(2) .tile-float { animation-delay: -1.2s; }
+.src:nth-child(3) .tile-float { animation-delay: -2.4s; }
+.src:nth-child(4) .tile-float { animation-delay: -3.6s; }
+.src:nth-child(5) .tile-float { animation-delay: -4.8s; }
+@keyframes float { 50% { transform: translateY(-10px); } }
+.src-label { margin-top: 12px; text-align: center; font-size: 15px; color: var(--ink-2); white-space: nowrap; }
+
+.hub { width: 150px; height: 150px; opacity: 0; }
+.hub img { width: 100%; height: 100%; border-radius: 34px; box-shadow: 0 0 0 1px rgba(255,255,255,.14), 0 30px 80px -10px rgba(229, 69, 93, .45), 0 0 120px rgba(255, 255, 255, .12); }
+
+.dev { margin: 0; }
+.dev figcaption { position: absolute; left: 0; right: 0; top: 100%; margin-top: 18px; text-align: center; font-size: 15px; color: var(--ink-2); opacity: 0; white-space: nowrap; }
+.screen { position: relative; overflow: hidden; background: #000; }
+.screen img { width: 100%; height: 100%; object-fit: cover; }
+.screen .alt { position: absolute; inset: 0; opacity: 0; transform: translateX(100%); }
+
+.phone { width: 224px; padding: 7px; border-radius: 40px; background: #0c0c0d; box-shadow: inset 0 0 0 1.5px #3a3a3e, inset 0 0 0 3px #111, 0 40px 80px -30px rgba(0, 0, 0, .9); }
+.phone .screen { border-radius: 33px; aspect-ratio: 1206 / 2622; }
+.tablet { width: 444px; padding: 12px; border-radius: 30px; background: #0c0c0d; box-shadow: inset 0 0 0 1.5px #3a3a3e, 0 50px 90px -30px rgba(0, 0, 0, .9); }
+.tablet .screen { border-radius: 19px; aspect-ratio: 3 / 4; }
+.car { width: 428px; padding: 14px; border-radius: 26px; background: linear-gradient(#1d1d20, #121214); box-shadow: inset 0 0 0 1px #3a3a3e, 0 40px 80px -30px rgba(0, 0, 0, .9); }
+.car .screen { border-radius: 14px; aspect-ratio: 850 / 510; }
+.mac { width: 720px; }
+.mac .screen { aspect-ratio: 16 / 10; border-radius: 2.1% / 3.36%; background: #ececec; box-shadow: 0 0 0 1px rgba(255, 255, 255, .16), 0 50px 100px -30px rgba(0, 0, 0, .9); }
+
+.hint { position: absolute; left: 50%; bottom: 28px; transform: translateX(-50%); font-size: 13px; color: var(--ink-3); z-index: 4; display: flex; flex-direction: column; align-items: center; gap: 8px; }
+.hint span { width: 1px; height: 28px; background: linear-gradient(var(--ink-3), transparent); }
+
+/* ---------- Sections ---------- */
+section.block { position: relative; padding: 160px 0; }
+.head { text-align: center; margin-bottom: 72px; }
+.head h2 { margin: 0; font-size: clamp(36px, 5.6vw, 72px); line-height: 1.06; letter-spacing: -.02em; font-weight: 700; }
+.head p { margin: 20px auto 0; max-width: 32em; font-size: clamp(17px, 1.6vw, 21px); color: var(--ink-2); }
+
+/* Unlock: an ordered fallback chain */
+.chain { list-style: none; margin: 0 auto; padding: 0; max-width: 980px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; position: relative; counter-reset: step; }
+.chain::before { content: ""; position: absolute; left: 17%; right: 17%; top: 44px; height: 2px; background: linear-gradient(90deg, rgba(255,255,255,.55), rgba(143,176,204,.6), rgba(255,255,255,.12)); }
+.chain li { position: relative; text-align: center; padding: 0 12px; counter-increment: step; }
+.chain .node {
+  width: 88px; height: 88px; margin: 0 auto 22px; border-radius: 26px; display: grid; place-items: center;
+  background: #141416; border: 1px solid var(--hair); position: relative;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.12);
+}
+.chain .node img, .chain .node > svg { width: 62px; height: 62px; border-radius: 15px; }
+.chain .node::after { content: counter(step); position: absolute; right: -8px; top: -8px; width: 26px; height: 26px; border-radius: 50%; background: var(--ink); color: #000; font-size: 13px; font-weight: 700; display: grid; place-items: center; }
+.chain h3 { margin: 0 0 6px; font-size: 21px; font-weight: 600; }
+.chain p { margin: 0 0 14px; color: var(--ink-2); font-size: 15px; }
+.state { display: inline-block; font-size: 13px; padding: 4px 11px; border-radius: 999px; border: 1px solid var(--hair); color: var(--ink-2); }
+.state.on { color: #b8f0c8; border-color: rgba(120, 220, 150, .35); background: rgba(80, 200, 120, .08); }
+.notice {
+  margin: 56px auto 0; max-width: 780px; padding: 22px 26px; border-radius: 22px;
+  background: rgba(143, 176, 204, .08); border: 1px solid rgba(143, 176, 204, .28);
+  display: grid; grid-template-columns: auto 1fr; gap: 14px; align-items: start;
+}
+.notice svg { width: 22px; height: 22px; color: var(--steel); margin-top: 2px; }
+.notice p { margin: 0; font-size: 16px; color: #dfe7ee; }
+.notice p + p { margin-top: 6px; color: var(--ink-2); font-size: 15px; }
+
+/* Feature bento with frosted artwork backdrops */
+.bento { display: grid; grid-template-columns: repeat(12, 1fr); gap: 20px; }
+.cell {
+  position: relative; overflow: hidden; isolation: isolate;
+  border-radius: 30px; padding: 32px; background: rgba(22, 22, 24, .82);
+  border: 1px solid rgba(255, 255, 255, .07);
+}
+.cell::before {
+  content: ""; position: absolute; inset: -30%; z-index: -1;
+  background-image: var(--frost, none); background-size: cover; background-position: center;
+  filter: blur(60px) saturate(1.7); opacity: .45;
+}
+.cell h3 { margin: 0; font-size: clamp(24px, 2.4vw, 32px); line-height: 1.15; font-weight: 700; letter-spacing: -.01em; }
+.cell p { margin: 10px 0 0; color: var(--ink-2); font-size: 16px; max-width: 30em; }
+.c-lyrics { grid-column: span 5; grid-row: span 2; display: flex; flex-direction: column; }
+.c-lyrics .shot { margin: 32px auto -32px; width: min(80%, 300px); border-radius: 34px 34px 0 0; overflow: hidden; box-shadow: 0 0 0 7px #0c0c0d, 0 0 0 8.5px #3a3a3e; flex: 1; min-height: 360px; }
+.c-lyrics .shot img { width: 100%; height: 100%; object-fit: cover; object-position: top; }
+.c-car { grid-column: span 7; }
+.c-car .car-shot { margin-top: 26px; border-radius: 16px; overflow: hidden; box-shadow: 0 0 0 9px #161618, 0 0 0 10px rgba(255,255,255,.1); }
+.c-sources { grid-column: span 7; display: flex; flex-direction: column; justify-content: space-between; gap: 28px; }
+.icons-row { display: flex; gap: 14px; flex-wrap: wrap; }
+.icons-row img { width: 56px; height: 56px; border-radius: 13px; box-shadow: inset 0 0 0 1px rgba(255,255,255,.1); }
+.c-small { grid-column: span 4; }
+.c-small .glyph { width: 40px; height: 40px; margin-bottom: 22px; color: var(--ink); }
+
+/* Gallery: floating screens */
+#screens { overflow-x: clip; }
+.gallery { position: relative; height: 640px; max-width: 1180px; margin: 0 auto; }
+.gallery figure {
+  position: absolute; margin: 0; width: 230px; left: 50%; top: 50%;
+  transform: translate(-50%, -50%) translate(calc(var(--x) * var(--gs, 1)), var(--y)) rotate(var(--r)) scale(var(--gs, 1));
+  transition: transform .35s cubic-bezier(.2, .8, .2, 1);
+}
+.gallery figure .phone { width: 100%; }
+.gallery figure:hover, .gallery figure:focus-within { z-index: 9; transform: translate(-50%, -50%) translate(calc(var(--x) * var(--gs, 1)), calc(var(--y) - 16px)) rotate(0deg) scale(calc(var(--gs, 1) * 1.04)); }
+.gallery figcaption { text-align: center; margin-top: 14px; font-size: 14px; color: var(--ink-2); }
+
+/* FAQ */
+.faq { max-width: 820px; margin: 0 auto; }
+.faq details { border-bottom: 1px solid var(--hair); }
+.faq summary { list-style: none; cursor: pointer; padding: 26px 40px 26px 0; position: relative; font-size: 21px; font-weight: 600; }
+.faq summary::-webkit-details-marker { display: none; }
+.faq summary::after { content: ""; position: absolute; right: 6px; top: 50%; width: 11px; height: 11px; border-right: 2px solid var(--ink-2); border-bottom: 2px solid var(--ink-2); transform: translateY(-70%) rotate(45deg); transition: transform .25s; }
+.faq details[open] summary::after { transform: translateY(-25%) rotate(-135deg); }
+.faq details p { margin: 0 0 26px; color: var(--ink-2); font-size: 17px; max-width: 40em; }
+
+/* Build */
+.build { display: grid; grid-template-columns: 1fr 1.15fr; gap: 56px; align-items: center; }
+.build h2 { margin: 0; font-size: clamp(36px, 5vw, 64px); line-height: 1.06; letter-spacing: -.02em; font-weight: 700; }
+.build p { color: var(--ink-2); font-size: 19px; margin: 18px 0 0; }
+.build ul { margin: 26px 0 0; padding: 0; list-style: none; display: grid; gap: 12px; color: var(--ink-2); font-size: 16px; }
+.build li strong { color: var(--ink); font-weight: 600; }
+.terminal { border-radius: 22px; background: #0d0d0f; border: 1px solid rgba(255,255,255,.09); overflow: hidden; box-shadow: 0 40px 80px -40px rgba(0,0,0,.9); }
+.terminal .bar { display: flex; gap: 7px; padding: 14px 16px; border-bottom: 1px solid rgba(255,255,255,.06); }
+.terminal .bar i { width: 11px; height: 11px; border-radius: 50%; background: #3a3a3d; }
+.terminal pre { margin: 0; padding: 22px 24px 26px; overflow-x: auto; font: 14px/1.85 var(--mono); color: #d7d7db; }
+.terminal .c { color: var(--ink-3); }
+code { font-family: var(--mono); font-size: .9em; }
+
+/* Closing */
+.closing { text-align: center; padding: 180px 0 150px; position: relative; overflow: hidden; isolation: isolate; }
+.closing::before {
+  content: ""; position: absolute; left: 20%; right: 20%; top: 10%; bottom: 0; z-index: -1;
+  background: url(assets/screenshots/ios-artist.jpg) center / cover;
+  filter: blur(100px) saturate(1.6); opacity: .32;
+}
+.closing .appicon { width: 128px; height: 128px; margin: 0 auto 40px; border-radius: 29px; box-shadow: 0 0 0 1px rgba(255,255,255,.14), 0 40px 120px -20px rgba(229, 69, 93, .5); }
+.closing h2 { margin: 0; font-size: clamp(44px, 7vw, 100px); letter-spacing: -.025em; line-height: 1.04; font-weight: 700; }
+.closing p { color: var(--ink-2); font-size: 21px; margin: 22px 0 40px; }
+.get {
+  display: inline-flex; align-items: center; gap: 12px; text-decoration: none; padding: 12px 22px 12px 18px;
+  border-radius: 14px; background: var(--ink); color: #000;
+}
+.get svg { width: 30px; height: 30px; }
+.get span { display: grid; text-align: left; line-height: 1.15; }
+.get small { font-size: 11px; }
+.get b { font-size: 20px; font-weight: 600; letter-spacing: -.01em; }
+
+footer { border-top: 1px solid var(--hair); padding: 40px 0 56px; color: var(--ink-3); font-size: 12px; line-height: 1.7; }
+footer .wrap { display: grid; gap: 14px; }
+footer p { margin: 0; max-width: 72em; }
+footer nav { display: flex; gap: 22px; flex-wrap: wrap; }
+footer a { color: var(--ink-2); text-decoration: none; }
+footer a:hover { text-decoration: underline; }
+
+/* ---------- Responsive ---------- */
+@media (max-width: 1000px) {
+  .bento { grid-template-columns: repeat(6, 1fr); }
+  .c-lyrics, .c-car, .c-sources, .c-small { grid-column: span 6; }
+  .c-lyrics { grid-row: auto; }
+  .build { grid-template-columns: 1fr; }
+  .gallery { height: 560px; }
+}
+@media (max-width: 734px) {
+  .nav-links { display: none; }
+  .nav .pill { margin-left: auto; }
+  section.block { padding: 110px 0; }
+  .head { margin-bottom: 48px; }
+  .chain { grid-template-columns: 1fr; gap: 40px; }
+  .chain::before { display: none; }
+  .cell { padding: 26px; border-radius: 26px; }
+  .gallery { height: 440px; }
+  .closing { padding: 130px 0 110px; }
+  .hint { display: none; }
+  .src-label { font-size: 18px; }
+}
+
+/* Reduced motion: show the story as a still composition */
+@media (prefers-reduced-motion: reduce) {
+  .story { height: auto; }
+  .stage { position: relative; }
+  .tile-float { animation: none; }
+  .gallery figure { transition: none; }
+}
+</style>
+</head>
+<body>
+
+<header class="nav">
+  <div class="wrap">
+    <a class="brand" href="#top"><img src="assets/icon.png" alt="">Miulu</a>
+    <nav class="nav-links" aria-label="页面导航">
+      <a href="#channels">多渠道</a>
+      <a href="#features">功能</a>
+      <a href="#screens">截图</a>
+      <a href="#faq">常见问题</a>
+      <a href="#build">构建</a>
+    </nav>
+    <a class="pill" href="https://github.com/sari3l/Miulu">获取源码</a>
+  </div>
+</header>
+
+<main id="top">
+  <!-- Story: five music apps merge into Miulu, Miulu opens into the app, the app splits across platforms -->
+  <section class="story" aria-label="Miulu 是什么">
+    <div class="stage">
+      <div class="wash"></div>
+      <div class="beam"></div>
+      <div class="floor"></div>
+
+      <div class="captions">
+        <div class="cap cap-a">
+          <h1>所有曲库。<br>一个播放器。</h1>
+          <p>QQ 音乐、网易云音乐、Apple Music，都在 Miulu 里听。</p>
+          <div class="actions">
+            <a class="button primary" href="https://github.com/sari3l/Miulu">
+              <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+              获取源码
+            </a>
+            <a class="button ghost" href="#channels">了解多渠道聚合</a>
+          </div>
+        </div>
+        <div class="cap cap-b"><h2>合而为一。</h2><p>不用在几个 App 之间来回切换。</p></div>
+        <div class="cap cap-c"><h2>打开，就是音乐。</h2><p>主页推荐、专辑、艺人与逐句歌词，全部用 SwiftUI 原生绘制。</p></div>
+        <div class="cap cap-d"><h2>一套代码。五个平台。</h2><p>iPhone、iPad、Mac、Apple Vision Pro 与 CarPlay。扫码登录一次，其他设备经 iCloud 钥匙串自动登录。</p></div>
+      </div>
+
+      <div class="scene" aria-hidden="true">
+        <div class="src" data-x="-380" data-y="-150" data-r="-9" data-nx="-230" data-ny="-250"><div class="tile-float"><div class="tile"><img src="assets/sources/tile-qq-music.svg" alt=""></div><div class="src-label">QQ 音乐</div></div></div>
+        <div class="src" data-x="390" data-y="-170" data-r="8" data-nx="230" data-ny="-270"><div class="tile-float"><div class="tile"><img src="assets/sources/tile-netease.svg" alt=""></div><div class="src-label">网易云音乐</div></div></div>
+        <div class="src" data-x="-590" data-y="80" data-r="6" data-nx="-270" data-ny="40"><div class="tile-float"><div class="tile"><img src="assets/sources/tile-apple-music.svg" alt=""></div><div class="src-label">Apple Music</div></div></div>
+        <div class="src" data-x="590" data-y="60" data-r="-6" data-nx="270" data-ny="20"><div class="tile-float"><div class="tile"><img src="assets/sources/tile-joox.svg" alt=""></div><div class="src-label">Joox</div></div></div>
+        <div class="src" data-x="250" data-y="220" data-r="5" data-nx="0" data-ny="290"><div class="tile-float"><div class="tile"><img src="assets/sources/tile-youtube-music.svg" alt=""></div><div class="src-label">YouTube Music</div></div></div>
+
+        <figure class="dev mac" data-dev="mac" hidden>
+          <div class="screen"><img src="assets/screenshots/mac-home.jpg" alt="Mac 版 Miulu 主页" onload="this.closest('figure').hidden=false;window.miuluLayout&&window.miuluLayout()" onerror="this.closest('figure').remove()"></div>
+          <figcaption>Mac</figcaption>
+        </figure>
+        <figure class="dev tablet" data-dev="tablet">
+          <div class="screen"><img src="assets/screenshots/ipad-home.jpg" alt="iPad 版 Miulu 主页"></div>
+          <figcaption>iPad</figcaption>
+        </figure>
+        <figure class="dev car" data-dev="car">
+          <div class="screen"><img src="assets/screenshots/carplay-now-playing.jpg" alt="CarPlay 正在播放"></div>
+          <figcaption>CarPlay</figcaption>
+        </figure>
+        <figure class="dev phone" data-dev="phone2">
+          <div class="screen"><img src="assets/screenshots/ios-now-playing.jpg" alt="iPhone 正在播放"></div>
+          <figcaption>正在播放</figcaption>
+        </figure>
+        <figure class="dev phone" data-dev="phone">
+          <div class="screen"><img src="assets/screenshots/ios-home.jpg" alt="iPhone 版 Miulu 主页"><img class="alt" src="assets/screenshots/ios-album.jpg" alt=""></div>
+          <figcaption>iPhone</figcaption>
+        </figure>
+
+        <div class="hub"><img src="assets/icon.png" alt=""></div>
+      </div>
+
+      <div class="hint" aria-hidden="true">向下滚动<span></span></div>
+    </div>
+  </section>
+
+  <!-- Multi-channel aggregation -->
+  <section class="block" id="channels">
+    <div class="wrap">
+      <div class="head">
+        <h2>多渠道聚合。</h2>
+        <p>同一首歌，Miulu 会在多个渠道里找能播放的版本：先用官方音源，放不了就按顺序换到你开启的下一个渠道。</p>
+      </div>
+      <ol class="chain">
+        <li>
+          <div class="node"><svg viewBox="0 0 62 62" aria-hidden="true"><rect width="62" height="62" rx="15" fill="#2a2a2e"/><g fill="none" stroke="#f5f5f7" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M26 42V22l16-3v18"/><circle cx="22" cy="42" r="4"/><circle cx="38" cy="37" r="4"/></g></svg></div>
+          <h3>官方音源</h3>
+          <p>按来源权重选择；从专辑或歌单播放时，先用它的原始来源。</p>
+          <span class="state">始终优先</span>
+        </li>
+        <li>
+          <div class="node"><svg viewBox="0 0 62 62" aria-hidden="true"><rect width="62" height="62" rx="15" fill="#2b3440"/><path d="M18 40V22l13 9 13-9v18" fill="none" stroke="#dfe7ee" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+          <h3>pyncmd 渠道</h3>
+          <p>公共解析服务，沿用你设置的首选音质。</p>
+          <span class="state on">默认开启</span>
+        </li>
+        <li>
+          <div class="node"><img src="assets/sources/tile-youtube-music.svg" alt=""></div>
+          <h3>YouTube Music</h3>
+          <p>按歌名、艺人、专辑与时长匹配同一录音。</p>
+          <span class="state">实验室开关，默认关闭</span>
+        </li>
+      </ol>
+      <div class="notice" role="note">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9.5"/><path d="M12 7.5v5.5M12 16.5v.01"/></svg>
+        <div>
+          <p>能否播放取决于你的网络环境（地区、代理、渠道是否可达）和设置里的渠道开关，不保证每首歌都能播放。</p>
+          <p>「设置 → 备用音源」会显示每个渠道的连接状态。失败的渠道会自动冷却，不拖慢正常播放；所有来源都失败时，自动顺延到下一首。</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Features -->
+  <section class="block" id="features">
+    <div class="wrap">
+      <div class="head">
+        <h2>细节，都在这里。</h2>
+        <p>为每天听歌的人做的小事情。</p>
+      </div>
+      <div class="bento">
+        <article class="cell c-lyrics" style="--frost:url(assets/screenshots/ios-lyrics.jpg)">
+          <h3>歌词，一句一句来。</h3>
+          <p>逐句同步，控件 5 秒后自动让开。锁屏和灵动岛也能看实时歌词。</p>
+          <div class="shot"><img src="assets/screenshots/ios-lyrics-immersive.jpg" alt="沉浸歌词界面" loading="lazy"></div>
+        </article>
+        <article class="cell c-car" style="--frost:url(assets/screenshots/carplay-now-playing.jpg)">
+          <h3>上车，接着听。</h3>
+          <p>CarPlay 直接用手机上的播放器和资料库：主页、发现、广播、资料库，收藏和循环一键切换。</p>
+          <div class="car-shot"><img src="assets/screenshots/carplay-now-playing.jpg" alt="CarPlay 正在播放界面" loading="lazy"></div>
+        </article>
+        <article class="cell c-sources" style="--frost:url(assets/screenshots/ios-discover.jpg)">
+          <div>
+            <h3>不登录，也能听。</h3>
+            <p>直接浏览 QQ 音乐和网易云音乐的公开歌单与新歌。扫码登录后，同步你的账号歌单和每日推荐。</p>
+          </div>
+          <div class="icons-row" aria-label="支持的音乐来源">
+            <img src="assets/sources/tile-qq-music.svg" alt="QQ 音乐">
+            <img src="assets/sources/tile-netease.svg" alt="网易云音乐">
+            <img src="assets/sources/tile-apple-music.svg" alt="Apple Music">
+            <img src="assets/sources/tile-joox.svg" alt="Joox">
+            <img src="assets/sources/tile-youtube-music.svg" alt="YouTube Music">
+          </div>
+        </article>
+        <article class="cell c-small">
+          <svg class="glyph" viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="9" width="22" height="24" rx="4"/><path d="M11 9V7a2 2 0 0 1 2-2h20a2 2 0 0 1 2 2v20a2 2 0 0 1-2 2h-6"/><path d="M11 18h10M11 24h7"/></svg>
+          <h3>混着收，一起听。</h3>
+          <p>Miulu 歌单不限平台，QQ 音乐和网易云的歌可以放进同一个歌单，无需登录。</p>
+        </article>
+        <article class="cell c-small">
+          <svg class="glyph" viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="7" y="17" width="26" height="18" rx="4"/><path d="M13 17v-5a7 7 0 0 1 14 0v5"/><circle cx="20" cy="26" r="2"/></svg>
+          <h3>扫一次码。</h3>
+          <p>在 Mac 上扫码登录，iPhone 通过 iCloud 钥匙串自动登录。凭证只存在你的钥匙串里。</p>
+        </article>
+        <article class="cell c-small">
+          <svg class="glyph" viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="5" width="13" height="13" rx="3.5"/><rect x="22" y="5" width="13" height="13" rx="3.5"/><rect x="5" y="22" width="30" height="13" rx="3.5"/></svg>
+          <h3>桌面上的歌。</h3>
+          <p>最近播放、为你推荐、实时歌词三种小组件，跟随浅色、深色和染色主题。</p>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <!-- Gallery -->
+  <section class="block" id="screens">
+    <div class="wrap">
+      <div class="head">
+        <h2>每一屏，都是原生。</h2>
+        <p>iPhone 17 上的 Miulu，深色模式。</p>
+      </div>
+    </div>
+    <div class="gallery">
+      <figure style="--x:-470px;--y:30px;--r:-9deg"><div class="phone"><div class="screen"><img src="assets/screenshots/ios-discover.jpg" alt="新发现" loading="lazy"></div></div><figcaption>新发现</figcaption></figure>
+      <figure style="--x:-235px;--y:-10px;--r:-4deg"><div class="phone"><div class="screen"><img src="assets/screenshots/ios-artist.jpg" alt="艺人" loading="lazy"></div></div><figcaption>艺人</figcaption></figure>
+      <figure style="--x:235px;--y:-10px;--r:4deg"><div class="phone"><div class="screen"><img src="assets/screenshots/ios-lyrics.jpg" alt="歌词" loading="lazy"></div></div><figcaption>歌词</figcaption></figure>
+      <figure style="--x:470px;--y:30px;--r:9deg"><div class="phone"><div class="screen"><img src="assets/screenshots/ios-now-playing.jpg" alt="正在播放" loading="lazy"></div></div><figcaption>正在播放</figcaption></figure>
+      <figure style="--x:0px;--y:-30px;--r:0deg;z-index:2"><div class="phone"><div class="screen"><img src="assets/screenshots/ios-album.jpg" alt="专辑" loading="lazy"></div></div><figcaption>专辑</figcaption></figure>
+    </div>
+  </section>
+
+  <!-- FAQ -->
+  <section class="block" id="faq">
+    <div class="wrap">
+      <div class="head"><h2>常见问题。</h2></div>
+      <div class="faq">
+        <details>
+          <summary>Miulu 收费吗？</summary>
+          <p>不收费。Miulu 以 GPL-3.0 协议开源，代码全部在 GitHub 上。</p>
+        </details>
+        <details>
+          <summary>一定要登录音乐账号吗？</summary>
+          <p>不用。不登录也能浏览和播放公开歌单与新歌。登录 QQ 音乐或网易云音乐后，可以同步你的账号歌单、收藏和个性化推荐。</p>
+        </details>
+        <details>
+          <summary>每首歌都能播放吗？</summary>
+          <p>不一定。除官方音源外，其他渠道依赖第三方公共服务，能否播放取决于你所在的地区、网络和代理，以及「设置 → 备用音源」和「实验室」里的开关。</p>
+        </details>
+        <details>
+          <summary>不同设备之间会同步什么？</summary>
+          <p>登录信息通过 iCloud 钥匙串同步；账号歌单跟随音乐平台账号。本地资料库和 Miulu 歌单保存在各自设备上。CarPlay 直接使用 iPhone 上的播放器和资料库。</p>
+        </details>
+        <details>
+          <summary>怎么安装？</summary>
+          <p>目前请从源码构建：用 Xcode 26.5 或更高版本打开项目即可在模拟器运行，装到真机或 Mac 需要你自己的开发者账号。</p>
+        </details>
+      </div>
+    </div>
+  </section>
+
+  <!-- Build -->
+  <section class="block" id="build">
+    <div class="wrap build">
+      <div>
+        <h2>自己构建。</h2>
+        <p>需要 macOS 与 Xcode 26.5 或更高版本。每次推送到 main，GitHub Actions 会自动构建 iOS 与 macOS 版本。</p>
+        <ul>
+          <li><strong>模拟器</strong>：选择 <code>Miulu</code> scheme 直接运行，不需要开发者账号。</li>
+          <li><strong>真机与 Mac</strong>：在 <code>Signing.local.xcconfig</code> 填写 Team ID，并换成你自己的 Bundle ID。</li>
+          <li><strong>行为检查</strong>：<code>script/check_*.sh</code> 使用本地模拟数据，无需联网。</li>
+        </ul>
+      </div>
+      <div class="terminal" role="region" aria-label="构建命令">
+        <div class="bar" aria-hidden="true"><i></i><i></i><i></i></div>
+<pre><code>git clone https://github.com/sari3l/Miulu.git
+cd Miulu
+
+<span class="c"># 真机或 Mac 构建时填写你的 Team ID</span>
+cp Configuration/Signing.local.xcconfig.example \
+   Configuration/Signing.local.xcconfig
+
+open Miulu.xcodeproj</code></pre>
+      </div>
+    </div>
+  </section>
+
+  <!-- Closing -->
+  <section class="closing">
+    <div class="wrap">
+      <img class="appicon" src="assets/icon.png" alt="Miulu 图标">
+      <h2>所有曲库。<br>一个播放器。</h2>
+      <p>开源，免费，原生。</p>
+      <a class="get" href="https://github.com/sari3l/Miulu">
+        <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+        <span><small>在 GitHub 上</small><b>获取源码</b></span>
+      </a>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <p>Miulu 是个人开发的开源学习项目，与腾讯 QQ 音乐、网易云音乐、Joox、Apple、YouTube 均无关联，文中商标归各自所有者。Miulu 不存储、不分发任何音频文件；备用音源依赖第三方公共服务，其可用性与合规性由服务提供方负责。请遵守当地法律与各平台服务条款，支持正版音乐。</p>
+    <nav aria-label="页脚">
+      <a href="https://github.com/sari3l/Miulu">GitHub</a>
+      <a href="https://github.com/sari3l/Miulu/blob/main/LICENSE">GPL-3.0 许可证</a>
+      <a href="https://github.com/sari3l/Miulu/tree/main/docs">设计文档</a>
+      <a href="https://github.com/sari3l/Miulu/issues">反馈问题</a>
+    </nav>
+  </div>
+</footer>
+
+<script>
+(() => {
+  const story = document.querySelector('.story');
+  const stage = story.querySelector('.stage');
+  const scene = story.querySelector('.scene');
+  const sources = [...scene.querySelectorAll('.src')];
+  const hub = scene.querySelector('.hub');
+  const caps = [...story.querySelectorAll('.cap')];
+  const hint = story.querySelector('.hint');
+  const beam = story.querySelector('.beam');
+  const dev = name => scene.querySelector(`[data-dev="${name}"]`);
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
+  const seg = (p, a, b) => clamp((p - a) / (b - a));
+  const lerp = (a, b, t) => a + (b - a) * t;
+  const io = t => t < .5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+  const out = t => 1 - Math.pow(1 - t, 3);
+  const mix = (c1, c2, t) => c1.map((v, i) => Math.round(lerp(v, c2[i], t)));
+  const place = (el, x, y, s = 1, r = 0, o = 1) => {
+    el.style.transform = `translate(-50%, -50%) translate(${x}px, ${y}px) rotate(${r}deg) scale(${s})`;
+    el.style.opacity = o;
+  };
+
+  // Device lineups, in design units around the scene origin: [x, y, scale].
+  const LINEUPS = {
+    wide:    { tablet: [-375, -10, 1], phone: [-65, 30, 1], phone2: [135, 0, .9], car: [405, 130, .9], extent: [1220, 620] },
+    wideMac: { mac: [-20, -70, 1], tablet: [-430, 90, .6], car: [-60, 290, .66], phone: [300, 100, .8], phone2: [470, 130, .72], extent: [1200, 740] },
+    narrow:  { tablet: [0, -300, .8], phone: [-110, 250, 1], phone2: [110, 270, .9], car: [0, 560, .85], extent: [660, 1260] },
+    narrowMac: { mac: [0, -330, .9], tablet: [-140, 140, .6], phone: [120, 150, .78], car: [0, 500, .8], extent: [700, 1300] },
+  };
+  const ART = { idle: [38, 38, 44], merge: [130, 34, 52], home: [74, 42, 40], album: [16, 80, 70], lineup: [96, 58, 30] };
+  let lineup, narrow = false, kIntro = 1, kLineup = 1;
+
+  function layout() {
+    const w = stage.clientWidth, h = stage.clientHeight;
+    const mac = dev('mac');
+    narrow = w < 760;
+    const hasMac = !!mac && !mac.hidden;
+    lineup = narrow ? (hasMac ? LINEUPS.narrowMac : LINEUPS.narrow) : (hasMac ? LINEUPS.wideMac : LINEUPS.wide);
+    const [ew, eh] = lineup.extent;
+    // The opening orbit of app icons and the final lineup fit the stage separately.
+    kIntro = narrow ? Math.min(w * .94 / 700, h * .5 / 680) : Math.min(w * .94 / 1320, h * .62 / 640, 1.1);
+    kLineup = Math.min(w * .94 / ew, h * (narrow ? .58 : .62) / eh, 1.1);
+    scene.style.top = narrow ? '63%' : '62%';
+    update();
+  }
+  window.miuluLayout = layout;
+
+  function progress() {
+    if (reduced) return 1;
+    const r = story.getBoundingClientRect();
+    return clamp(-r.top / (story.offsetHeight - innerHeight));
+  }
+
+  function update() {
+    if (!lineup) return;
+    const p = progress();
+    const L = lineup;
+
+    // 1. App icons orbit, then converge into the Miulu icon.
+    const merge = io(seg(p, .08, .30));
+    sources.forEach((el, i) => {
+      const t = clamp(merge * 1.06 - i * .012);
+      const ox = narrow ? +el.dataset.nx : +el.dataset.x, oy = narrow ? +el.dataset.ny : +el.dataset.y;
+      place(el, lerp(ox, 0, t), lerp(oy, 0, t), lerp(1, .3, t), lerp(+el.dataset.r, 0, t), 1 - seg(p, .22, .30));
+    });
+
+    // 2. Miulu appears only where the app icons land, pulses, then opens into the iPhone.
+    const appear = out(seg(p, .2, .3));
+    const pulse = Math.sin(seg(p, .27, .36) * Math.PI) * .12;
+    const open = io(seg(p, .36, .52));
+    place(hub, 0, 0, lerp(.5, 1, appear) * (1 + pulse) * lerp(1, 1.5, open), 0, reduced ? 0 : appear * (1 - seg(p, .38, .47)));
+
+    const phone = dev('phone');
+    const split = io(seg(p, .70, .88));
+    scene.style.setProperty('--k', lerp(kIntro, kLineup, io(seg(p, .62, .82))).toFixed(4));
+    const startScale = lerp(150 / 224, 1, open);
+    const px = lerp(0, L.phone[0], split), py = lerp(0, L.phone[1], split);
+    // Inside the app the phone comes closer, then steps back into the lineup.
+    const zoom = io(seg(p, .46, .56)) * (1 - io(seg(p, .70, .84)));
+    place(phone, px, py, startScale * lerp(1, L.phone[2], split) * (1 + .3 * zoom), 0, seg(p, .36, .44));
+    const inset = lerp(26.2, 0, open);
+    phone.style.clipPath = open >= 1 ? 'none' : `inset(${inset}% 0 ${inset}% 0 round ${lerp(34 / startScale, 40, open)}px)`;
+    // Push into the album like iOS navigation, then pop back for the lineup.
+    const push = io(seg(p, .56, .64)) * (1 - io(seg(p, .74, .82)));
+    const alt = phone.querySelector('.alt');
+    alt.style.transform = `translateX(${(1 - push) * 100}%)`;
+    alt.style.opacity = push > 0 ? 1 : 0;
+    alt.style.boxShadow = `-24px 0 40px rgba(0,0,0,${.6 * (1 - push)})`;
+    phone.querySelector('.screen img:not(.alt)').style.transform = `translateX(${-push * 30}%)`;
+
+    // 3. The other platforms separate out from behind the phone.
+    ['mac', 'tablet', 'car', 'phone2'].forEach((name, i) => {
+      const el = dev(name);
+      if (!el || el.hidden) return;
+      if (!L[name]) { el.style.opacity = 0; return; }
+      const [tx, ty, ts] = L[name];
+      const a = .70 + i * .025;
+      const t = io(seg(p, a, .88 + i * .02));
+      place(el, lerp(px, tx, t), lerp(py, ty, t), lerp(.45, ts, t), 0, out(seg(p, a, a + .1)));
+    });
+    const labels = out(seg(p, .88, .95));
+    scene.querySelectorAll('.dev figcaption').forEach(c => { c.style.opacity = labels; });
+
+    // Captions fade through the story.
+    const show = (el, a, b, c, d) => {
+      const o = d === undefined ? seg(p, a, b) : Math.min(seg(p, a, b), 1 - seg(p, c, d));
+      el.style.opacity = o;
+      el.style.transform = `translateX(-50%) translateY(${(1 - o) * 16}px)`;
+      el.style.visibility = o < .01 ? 'hidden' : 'visible';
+    };
+    if (reduced) {
+      show(caps[3], -1, 0);
+    } else {
+      show(caps[0], -1, 0, .12, .2);
+      show(caps[1], .24, .3, .4, .46);
+      show(caps[2], .5, .56, .66, .72);
+      show(caps[3], .82, .9);
+    }
+    hint.style.opacity = 1 - seg(p, 0, .05);
+    beam.style.opacity = 1 - seg(p, .4, .55) * .85;
+
+    // Artwork-coloured wash, like Miulu's own player background.
+    let c;
+    if (p < .36) c = mix(ART.idle, ART.merge, seg(p, .18, .32));
+    else if (p < .54) c = mix(ART.merge, ART.home, seg(p, .36, .48));
+    else if (p < .7) c = mix(ART.home, ART.album, seg(p, .54, .64));
+    else c = mix(ART.album, ART.lineup, seg(p, .72, .86));
+    stage.style.setProperty('--art', c.join(','));
+  }
+
+  // Gallery scales down with the viewport.
+  const gallery = document.querySelector('.gallery');
+  const fitGallery = () => gallery.style.setProperty('--gs', Math.min(1, gallery.clientWidth / 1180).toFixed(3));
+
+  let ticking = false;
+  addEventListener('scroll', () => {
+    if (ticking) return;
+    ticking = true;
+    requestAnimationFrame(() => { update(); ticking = false; });
+  }, { passive: true });
+  addEventListener('resize', () => { layout(); fitGallery(); });
+  layout();
+  fitGallery();
+})();
+</script>
+</body>
+</html>

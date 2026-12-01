@@ -24,21 +24,21 @@ reject_pattern() {
     fi
 }
 
-source_contract=elk/Services/MusicSourceService.swift
-account_store=elk/Accounts/MusicAccountStore.swift
-netease_service=elk/Services/Netease/NeteaseMusicService.swift
-netease_playback_policy=elk/Services/Netease/NeteasePlaybackAvailabilityPolicy.swift
-joox_service=elk/Services/Joox/JooxMusicService.swift
-joox_catalog_client=elk/Services/Joox/JooxCatalogClient.swift
-qq_service=elk/Services/QQMusic/QQMusicService.swift
-radio_view=elk/Features/Radio/Views/RadioView.swift
-music_models=elk/Models/MusicModels.swift
-artists_view=elk/Features/Library/Views/ArtistsView.swift
-artist_detail_view=elk/Features/Details/Views/ArtistDetailView.swift
-pyncmd_client=elk/Services/Unlock/PyncmdClient.swift
-unlock_service=elk/Playback/UnblockService.swift
-player_controller=elk/Playback/PlayerController.swift
-qq_fallback_policy=elk/Playback/QQPlaybackFallbackPolicy.swift
+source_contract=Miulu/Services/MusicSourceService.swift
+account_store=Miulu/Accounts/MusicAccountStore.swift
+netease_service=Miulu/Services/Netease/NeteaseMusicService.swift
+netease_playback_policy=Miulu/Services/Netease/NeteasePlaybackAvailabilityPolicy.swift
+joox_service=Miulu/Services/Joox/JooxMusicService.swift
+joox_catalog_client=Miulu/Services/Joox/JooxCatalogClient.swift
+qq_service=Miulu/Services/QQMusic/QQMusicService.swift
+radio_view=Miulu/Features/Radio/Views/RadioView.swift
+music_models=Miulu/Models/MusicModels.swift
+artists_view=Miulu/Features/Library/Views/ArtistsView.swift
+artist_detail_view=Miulu/Features/Details/Views/ArtistDetailView.swift
+pyncmd_client=Miulu/Services/Unlock/PyncmdClient.swift
+unlock_service=Miulu/Playback/UnblockService.swift
+player_controller=Miulu/Playback/PlayerController.swift
+qq_fallback_policy=Miulu/Playback/QQPlaybackFallbackPolicy.swift
 
 require_pattern 'CatalogSourcePriority.ordered\(services.keys.filter\(enabledSources.contains\)' \
     "$source_contract" \
@@ -442,13 +442,13 @@ require_pattern 'let requestedLimit = min\(limit, 99\)' \
     'pyncmd search requests must respect the current maximum result count'
 
 require_pattern 'ModelConfiguration\(' \
-    elk/App/ElkApp.swift \
+    Miulu/App/MiuluApp.swift \
     'the app must configure a persistent SwiftData store'
 require_pattern '"elk-v2"' \
-    elk/App/ElkApp.swift \
+    Miulu/App/MiuluApp.swift \
     'clean V2 data must use an independent store configuration'
 require_pattern '\.environment\(library\)' \
-    elk/App/ElkApp.swift \
+    Miulu/App/MiuluApp.swift \
     'the shared library store must be injected into the SwiftUI environment'
 
 "$project_root/script/check_qq_unlock_fallback.sh" "$@"
