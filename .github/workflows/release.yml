@@ -21,7 +21,7 @@ concurrency:
 jobs:
   dmg:
     name: Publish macOS DMG
-    runs-on: macos-26
+    runs-on: xcode-27  # macOS 27 image with Xcode 27.x; macos-26 tops out at Xcode 26.6
     timeout-minutes: 60
     env:
       TAG: ${{ inputs.tag || github.ref_name }}
