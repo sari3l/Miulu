@@ -19,6 +19,7 @@ Configuration/Signing.local.xcconfig
 .env.*
 
 # Local tooling and notes
+/docs/
 .idea/
 .codex/
 .claude/

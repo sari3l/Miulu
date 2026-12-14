@@ -1,6 +1,6 @@
 # YouTube unlock probe
 
-The native provider is integrated into Settings → 备用音源 as an opt-in experimental channel. See [the channel design and limitations](../../docs/UnlockChannels.md).
+The native provider is integrated into Settings → 备用音源 as an opt-in experimental channel.
 
 ```sh
 ./script/check_youtube_unlock.sh          # deterministic fixtures, no network

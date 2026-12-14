@@ -15,8 +15,7 @@
   <a href="https://miulu.eonsen.app">项目主页</a> ·
   <a href="#下载">下载 Mac 版</a> ·
   <a href="#从源码构建">从源码构建</a> ·
-  <a href="#常见问题">常见问题</a> ·
-  <a href="docs/">设计文档</a>
+  <a href="#常见问题">常见问题</a>
 </p>
 
 <p align="center">
@@ -159,10 +158,7 @@ Shared/                   App 与扩展共享的数据
 web/share/                分享链接落地页（Node 服务，可用 Docker 部署）
 site/                     项目主页，部署到 GitHub Pages
 script/                   构建、打包与行为检查脚本
-docs/                     设计与实现文档
 ```
-
-各模块的实现细节与验证记录见 [`docs/`](docs/)，代码组织约定见 [`docs/CodeOrganization.md`](docs/CodeOrganization.md)。
 
 ## 免责声明
 
